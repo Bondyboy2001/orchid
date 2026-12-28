@@ -24,28 +24,22 @@
 
 ## Features
 
-- **Markdown notes** — Live preview, Reading & Split views, Obsidian callouts, wikilinks, backlinks, footnotes, MathML equations, Mermaid diagrams, and tags and properties you edit in place.
-- **Finding things** — Go to any file or heading (`⌘O`), search and replace across every note (`⇧⌘F`), and jump to today's note or open tasks from the command palette.
-- **Executable notebooks** — Run Python, Julia, R, Rust, C/C++, TypeScript, and JavaScript cells on persistent Jupyter kernels (`.notebook`, `.qmd`, `.Rmd`, `.ipynb`).
-- **Typesetting & PDFs** — Side-by-side Typst and LaTeX compilation, fast native PDF viewer with highlights, search, outlines, and quoting.
-- **Languages** — Read notes in a language you're learning: click a word to translate it offline and keep it, review what's due each day, and have your own writing corrected.
-- **Code, data & sketches** — Run & compile source files (`⌘R`), view CSV/TSV/Parquet tables, edit Excalidraw drawings, browse the web in a tab, and keep website links as files.
-- **Built-in Copilot & skills** — Optional agent sidebar, local terminal, and textbook cleanup workflow.
-- **Local-first & private** — Plain files on disk compatible with Git and Obsidian. Zero telemetry.
+- **Markdown notes** with live preview, wikilinks, backlinks, maths and Mermaid diagrams.
+- **Executable notebooks** in Python, Julia, R, Rust, C/C++ and TypeScript on Jupyter kernels.
+- **Typesetting and PDFs**: side-by-side Typst and LaTeX, and a native PDF viewer with highlights.
+- **Code, data and sketches**: run source files, view CSV and Parquet tables, edit Excalidraw drawings.
+- **Built-in Copilot**: an optional agent sidebar and local terminal.
+- **Local-first**: plain files on disk, compatible with Git and Obsidian. No telemetry.
 
-See the full **[Reference Guide](docs/GUIDE.md)** for notebook details, compilation targets, Copilot skills, and vault layout.
+See the [Reference Guide](docs/GUIDE.md) for details.
 
 ## Development
 
 ```sh
-bun install                                # install JS dependencies
-QUICK=1 sh scripts/check.sh                # fmt, svelte-check, clippy, cargo test, vitest
-sh scripts/check.sh                        # full suite incl. Playwright E2E and Vite build
-sh scripts/playwright-arch.sh              # once, on Arch Linux: Playwright's browser and the libraries it lacks there
-sh scripts/web-clicks.sh                   # real clicks through the copilot over a website (after a macOS update)
-ORCHID_DIST_BUILD=1 sh scripts/install.sh  # build & install thin-LTO /Applications/Orchid.app
+bun install                   # install JS dependencies
+QUICK=1 sh scripts/check.sh   # format, lint and unit tests
+sh scripts/check.sh           # full suite with Playwright and the build
+sh scripts/install.sh         # build and install the app
 ```
-
-On Linux, `sh scripts/install.sh` puts Orchid at `~/.local/bin/orchid`, run by the system's WebKitGTK. Videos on websites need GStreamer's plugins; on Arch: `pacman -S gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav`. Translating and reading aloud need [uv](https://docs.astral.sh/uv/), which gets the translator and its voices the first time a language is used.
 
 Built with [Tauri](https://tauri.app), [Rust](https://www.rust-lang.org), and [Svelte](https://svelte.dev). Licensed under [MIT](LICENSE).

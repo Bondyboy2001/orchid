@@ -35,3 +35,13 @@ Choose `/textbook` on a converted textbook Markdown note (or attach it with `@`,
 Orchid keeps vault settings and CSS snippets in `.orchid/` at the vault root. Deleted items go to `.orchid/trash/` for seven days. The Trash view also shows entries from the older `.trash/` folder. Pasted images stay in `.attachments/` so existing links keep working.
 
 Each book or course shares one environment per language across its chapters. For example, Python files and notebooks in `Books/Stats/` use `Books/Stats/.orchid/envs/python/`. Existing `.orchid-env/` directories stay in place because installed tools can store absolute paths. A locked folder carries its own `.orchid/locked` marker. Orchid also recognizes older `.orchid-locked` markers.
+
+## Linux
+
+On Linux, `sh scripts/install.sh` puts Orchid at `~/.local/bin/orchid`, run by the system's WebKitGTK. Videos on websites need GStreamer's plugins; on Arch: `pacman -S gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav`. Translating and reading aloud need [uv](https://docs.astral.sh/uv/), which gets the translator and its voices the first time a language is used.
+
+## Other development scripts
+
+- `sh scripts/playwright-arch.sh`: once, on Arch Linux, installs Playwright's browser and the libraries it lacks there.
+- `sh scripts/web-clicks.sh`: real clicks through the copilot over a website (after a macOS update).
+- `ORCHID_DIST_BUILD=1 sh scripts/install.sh`: builds and installs a thin-LTO `/Applications/Orchid.app`.
