@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Live HTML Preview</title>
+  <style>
+    :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: radial-gradient(circle at top right, #f3e8ff, #f8fafc 60%);
+      color: #0f172a;
+    }
+    .card {
+      width: min(460px, 100%);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.35rem; }
+    p { margin: 0 0 16px; color: #475569; line-height: 1.5; font-size: 0.95rem; }
+    .controls { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    input[type="range"] { flex: 1; accent-color: #7c3aed; }
+    output { font-variant-numeric: tabular-nums; font-weight: 600; color: #6d28d9; min-width: 3ch; }
+    svg { width: 100%; height: 110px; display: block; border-radius: 10px; background: #f8fafc; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Live HTML &amp; JS Preview</h1>
+    <p>Edit this file in Orchid and the preview beside it updates as you type. Adjust the frequency slider below:</p>
+    <div class="controls">
+      <label for="freq">Harmonic</label>
+      <input id="freq" type="range" min="1" max="8" value="3" />
+      <output id="val">3</output>
+    </div>
+    <svg viewBox="0 0 400 100" aria-label="Interactive sine wave">
+      <path id="wave" fill="none" stroke="#7c3aed" stroke-width="3" stroke-linecap="round" />
+    </svg>
+  </main>
+  <script>
+    const freq = document.getElementById("freq");
+    const val = document.getElementById("val");
+    const wave = document.getElementById("wave");
+    function draw() {
+      const k = Number(freq.value);
+      val.textContent = String(k);
+      const pts = [];
+      for (let x = 0; x <= 400; x += 4) {
+        const y = 50 - Math.sin((x / 400) * Math.PI * 2 * k) * 34;
+        pts.push(`${x === 0 ? "M" : "L"}${x} ${y.toFixed(1)}`);
+      }
+      wave.setAttribute("d", pts.join(" "));
+    }
+    freq.addEventListener("input", draw);
+    draw();
+  </script>
+</body>
+</html>

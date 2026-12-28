@@ -1,0 +1,72 @@
+---
+source: crates/orchid-core/src/parse/tests.rs
+expression: parse(&text)
+input_file: crates/orchid-core/tests/fixtures/obsidian-syntax.md
+---
+aliases:
+  - Syntax Tour
+tags:
+  - tag: fixture
+  - tag: parser
+  - tag: callout-tag
+  - tag: todo
+  - tag: visible
+  - tag: café
+  - tag: 日本語/サブ
+links:
+  - kind: wiki
+    target: Plain
+    line: 7
+    col: 7
+  - kind: wiki
+    target: Folder/Pathed
+    line: 7
+    col: 18
+  - kind: wiki
+    target: Aliased
+    line: 7
+    col: 37
+  - kind: wiki
+    target: Sub
+    line: 7
+    col: 61
+  - kind: wiki
+    target: Blk
+    line: 7
+    col: 78
+  - kind: embed
+    target: diagram.png
+    line: 8
+    col: 8
+  - kind: embed
+    target: Other note
+    line: 8
+    col: 29
+  - kind: markdown
+    target: "../up/Note 1.md"
+    line: 9
+    col: 10
+  - kind: embed
+    target: assets/pic.png
+    line: 9
+    col: 36
+  - kind: wiki
+    target: Callout Link
+    line: 11
+    col: 23
+  - kind: wiki
+    target: Table Note
+    line: 18
+    col: 8
+headings:
+  - level: 1
+    text: Syntax tour
+    line: 5
+  - level: 2
+    text: Second heading
+    line: 30
+callouts:
+  - title: "Callout with [[Callout Link]] and #callout-tag"
+    line: 11
+open_tasks: 1
+body_start: 78

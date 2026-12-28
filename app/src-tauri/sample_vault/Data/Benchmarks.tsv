@@ -1,0 +1,10 @@
+Format	Viewer	Editable	Searchable
+.md / .qmd / .Rmd	Live-preview Markdown editor	Yes	Yes
+.notebook	Jupyter kernel notebook	Yes	Yes
+.ipynb	Read-only Jupyter viewer + import	View / Raw	Yes
+.typ / .tex	Source editor + live page preview	Yes	Yes
+.pdf	Native PDF viewer + annotations	Annotations	Yes
+.csv / .tsv	Windowed spreadsheet table	Yes	Yes
+.parquet	Columnar table viewer	Read-only	Metadata
+.excalidraw	Interactive Excalidraw canvas	Yes	JSON
+.html / .svg	Source editor + live web preview	Yes	Yes

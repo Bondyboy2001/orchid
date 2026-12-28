@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- macOS stops web pages loading over http:// in an app unless it says it's a browser of sorts. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <!-- How WebKit runs the pages' scripts. macOS hands __XPC_<name> to the processes an app's pages run in as
+       <name>, and JavaScriptCore ignores options it doesn't know. Functions are compiled after ~330 calls, not ~33,
+       and dropped sooner once out of use: a used notebook's page takes ~175 MB, not ~205, at the same speed
+       (measured 2026-12-25). Must be here: set from `main`, they never reach the pages. -->
+  <key>LSEnvironment</key>
+  <dict>
+    <key>__XPC_JSC_thresholdForJITAfterWarmUp</key>
+    <string>5000</string>
+    <key>__XPC_JSC_useEagerCodeBlockJettisonTiming</key>
+    <string>1</string>
+  </dict>
+</dict>
+</plist>

@@ -1,0 +1,20 @@
+{
+  "Books/My Intro.md": true,
+  "archive/TEXTBOOKS/Stats.MD": true,
+  "Intro.book.md": true,
+  "notes/Alice.Textbook.MD": true,
+  "notes.md": false,
+  "MyBooks/Guide.md": false,
+  "Books/notes.qmd": false,
+  "Books/study.notebook": false,
+  "Books/study.Notebook.md": false,
+  "Books/work.notebook/lesson.md": false,
+  "Books/intro.md.bak": false,
+  "Books/../notes.md": false,
+  "notes/../Books/Intro.md": false,
+  "Books//Intro.md": false,
+  "/Books/Intro.md": false,
+  "Books\\Intro.md": false,
+  "Books/.md": false,
+  "Books/study.ipynb.md": false
+}

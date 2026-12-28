@@ -1,0 +1,21 @@
+[package]
+name = "orchid-render"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The render server for Orchid on the phone: LaTeX, Typst and Manim compiled
+# by the same code as the desktop app's previews, over HTTP.
+[[bin]]
+name = "orchid-render"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64.workspace = true
+fastrand = "2"
+orchid-run = { path = "../orchid-run" }
+orchid-typeset = { path = "../orchid-typeset" }
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }

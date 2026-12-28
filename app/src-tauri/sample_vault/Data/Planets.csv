@@ -1,0 +1,9 @@
+Planet,Type,Distance_AU,Moons,Orbital_Period_Days,Rings
+Mercury,Terrestrial,0.39,0,88,No
+Venus,Terrestrial,0.72,0,225,No
+Earth,Terrestrial,1.00,1,365,No
+Mars,Terrestrial,1.52,2,687,No
+Jupiter,Gas Giant,5.20,95,4333,Yes
+Saturn,Gas Giant,9.58,146,10759,Yes
+Uranus,Ice Giant,19.22,28,30687,Yes
+Neptune,Ice Giant,30.05,16,60190,Yes

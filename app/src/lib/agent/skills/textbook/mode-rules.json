@@ -1,0 +1,9 @@
+{
+  "benchmark": "\\bbenchmark(?:s|ing|ed)?\\b",
+  "oneShot": "\\bone[- ]?shot\\b",
+  "limited": "\\b(?:read[- ]?only|review only|audit only|preview|dry[- ]?run|plan[- ]?only|only (?:a )?plan)\\b",
+  "automaticOnly": "\\b(?:(?:automatic|mechanical)(?: pass)? only|only (?:run )?(?:the )?(?:automatic|mechanical) pass|no manual (?:edits?|repairs?|fixes|changes))\\b",
+  "noWrite": "\\b(?:(?:without (?:fixing|editing|modifying|saving|writing)|(?:do not|don['’]t) (?:edit|modify|fix|save|write))(?! (?:the )?pdf\\b))\\b",
+  "inspect": "\\b(?:audit|review|compare|comparison|check|verify)\\b",
+  "repair": "\\b(?:fix|correct|restore|repair|clean\\s*up|extract\\b.*\\bfigure|retag|join|merge|convert|update|format|patch|manual(?:ly)?\\s+edit|end[- ]?to[- ]?end)\\b"
+}

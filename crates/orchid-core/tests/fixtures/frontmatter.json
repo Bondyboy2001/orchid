@@ -1,0 +1,77 @@
+[
+  {
+    "name": "closed by dashes",
+    "text": "---\na: 1\n---\nBody",
+    "body": "Body"
+  },
+  {
+    "name": "closed by dots",
+    "text": "---\na: 1\n...\nBody",
+    "body": "Body"
+  },
+  {
+    "name": "empty",
+    "text": "---\n---\nbody",
+    "body": "body"
+  },
+  {
+    "name": "ends the note",
+    "text": "---\na: 1\n---",
+    "body": ""
+  },
+  {
+    "name": "CRLF",
+    "text": "---\r\na: 1\r\n---\r\nBody\r\n",
+    "body": "Body\r\n"
+  },
+  {
+    "name": "BOM",
+    "text": "﻿---\na: 1\n---\nBody",
+    "body": "Body"
+  },
+  {
+    "name": "spaces after the marks",
+    "text": "--- \na: 1\n---\t \nBody",
+    "body": "Body"
+  },
+  {
+    "name": "a longer rule doesn't close it",
+    "text": "---\na: 1\n----\n---\nBody",
+    "body": "Body"
+  },
+  {
+    "name": "indented dashes don't close it",
+    "text": "---\na: |\n  ---\n---\nBody",
+    "body": "Body"
+  },
+  {
+    "name": "none",
+    "text": "No frontmatter\n---\n",
+    "body": "No frontmatter\n---\n"
+  },
+  {
+    "name": "not on the first line",
+    "text": "\n---\na: 1\n---\nBody",
+    "body": "\n---\na: 1\n---\nBody"
+  },
+  {
+    "name": "never closed",
+    "text": "---\nnever closed",
+    "body": "---\nnever closed"
+  },
+  {
+    "name": "a longer rule doesn't open it",
+    "text": "----\na: 1\n---\n",
+    "body": "----\na: 1\n---\n"
+  },
+  {
+    "name": "only a rule",
+    "text": "---",
+    "body": "---"
+  },
+  {
+    "name": "nothing",
+    "text": "",
+    "body": ""
+  }
+]

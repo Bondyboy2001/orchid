@@ -1,0 +1,50 @@
+/* Orchid's phone palette: light and dark follow the system. */
+:root {
+  --bg: #fcfcfb;
+  --sidebar: #f4f3f1;
+  --raised: #efeeeb;
+  --text: #1f1e1c;
+  --muted: #77736d;
+  --border: #e4e2de;
+  --accent: #8b5cf6;
+  --selection: color-mix(in srgb, var(--accent) 16%, transparent);
+  --active-line: color-mix(in srgb, var(--text) 3%, transparent);
+  --code-bg: #f1f0ed;
+  --code: #9a3e6f;
+  --kw: #8b3fd1;
+  --str: #2f7d4f;
+  --num: #b5521b;
+  --fn: #2563b0;
+  --danger: #c2372f;
+  --gutter: 18px;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --read-font: var(--ui);
+  --editor-font: var(--ui);
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --read-size: 17px;
+  --editor-size: 17px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1a1c;
+    --sidebar: #222225;
+    --raised: #2a2a2e;
+    --text: #e8e6e3;
+    --muted: #96928c;
+    --border: #333337;
+    --accent: #a78bfa;
+    --code-bg: #26262a;
+    --code: #e38ab8;
+    --kw: #c39bff;
+    --str: #8fd3a5;
+    --num: #f2a26b;
+    --fn: #8ab8ff;
+    --danger: #ff6b61;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { background: var(--bg); color: var(--text); font-family: var(--ui); -webkit-text-size-adjust: 100%; }
+button { cursor: pointer; }

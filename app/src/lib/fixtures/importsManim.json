@@ -1,0 +1,13 @@
+{
+  "import numpy as np\nfrom manim import *\n": true,
+  "import manim as m": true,
+  "import manim, numpy": true,
+  "from manim.utils import color": true,
+  "\tfrom  manim import Scene": true,
+  "import manim\r\nx = 1": true,
+  "import manimlib\n# from manim import *": false,
+  "import numpy, manim": false,
+  "": false,
+  "try:\n    from manim import Scene\nexcept ImportError: pass": true,
+  "print('from manim import *')": false
+}

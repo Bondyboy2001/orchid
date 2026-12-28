@@ -1,0 +1,99 @@
+[package]
+name = "orchid-app"
+version = "0.1.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "orchid_app"
+# No doc tests, and the binary has no tests: two fewer test builds to link.
+doctest = false
+
+[[bin]]
+name = "orchid-app"
+test = false
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+roxmltree = "0.21.3"
+dom_query = "0.30"
+base64.workspace = true
+crossbeam-channel.workspace = true
+# `killpg`, so stopping a run also stops the processes it started.
+libc.workspace = true
+orchid-api = { path = "../../crates/orchid-api" }
+orchid-cells = { path = "../../crates/orchid-cells" }
+orchid-run = { path = "../../crates/orchid-run" }
+orchid-sites = { path = "../../crates/orchid-sites" }
+orchid-typeset = { path = "../../crates/orchid-typeset" }
+orchid-core = { path = "../../crates/orchid-core" }
+orchid-tables = { path = "../../crates/orchid-tables" }
+parking_lot.workspace = true
+percent-encoding.workspace = true
+# Nonces for live web pages and names for scratch folders.
+fastrand = "2"
+# The Terminal tab (`terminals.rs`).
+portable-pty = "0.9"
+# macOS's own TLS (Security.framework): no C crypto library to build.
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+# Omit Tauri's "compression" feature so embedded frontend assets are served
+# straight from rodata without brotli decompression on every launch.
+tauri = { version = "2.13", default-features = false, features = ["common-controls-v6", "dbus", "dynamic-acl", "protocol-asset", "unstable", "wry", "x11"] }
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+ts-rs = { workspace = true, optional = true }
+url.workspace = true
+walkdir.workspace = true
+zstd = { version = "0.14", default-features = false }
+tree-sitter = "0.27.2"
+tree-sitter-bash = "0.25.1"
+regex = "1"
+# Which language a text is in, for learning languages.
+whatlang = "0.16"
+similar = "3.2"
+toml = "1"
+tree-sitter-java = "0.23.5"
+unicode-normalization = "0.1"
+hayro-interpret = "0.9"
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKPreferences", "WKWebViewConfiguration"] }
+fdeflate = "0.3.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Checks the translator's downloads.
+sha2 = "0.11"
+webkit2gtk = "3"
+gtk = "0.19"
+# The clipboard, for `orchid://new?clipboard` links. Wayland hands it only to
+# the focused window, which Orchid isn't yet, except through data-control.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+# Linux starts a new process for each link and launch; macOS hands them to the
+# running app itself.
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
+
+[features]
+# Export TypeScript bindings for the command types (`npm run bindings`).
+ts = ["dep:ts-rs", "orchid-api/ts", "orchid-typeset/ts", "orchid-run/ts", "orchid-core/ts", "orchid-cells/ts", "orchid-tables/ts"]
+
+[dev-dependencies]
+tauri = { version = "2.13", default-features = false, features = ["test"] }
+orchid-run = { path = "../../crates/orchid-run", features = ["test-support"] }
+tempfile.workspace = true
+
+[package.metadata.cargo-machete]
+# `build.rs` calls `tauri_build::build()`; machete can't see build-script use.
+ignored = ["tauri-build"]

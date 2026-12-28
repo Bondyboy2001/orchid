@@ -1,0 +1,7 @@
+[env]
+# What `tauri build` sets (tauri.conf.json minimumSystemVersion). Without it here,
+# a plain `cargo build --release` and an app build each threw out ~50 of the
+# other's dependencies (tauri, SQLite, tree-sitter…), ~40 s every switch.
+MACOSX_DEPLOYMENT_TARGET = "11.0"
+# Where `ts-rs` writes TypeScript bindings (`cargo test --features ts export_bindings`).
+TS_RS_EXPORT_DIR = { value = "packages/shared/src/gen", relative = true }

@@ -1,0 +1,10 @@
+.DS_Store
+target/
+node_modules/
+dist/
+.svelte-check/
+test-results/
+playwright-report/
+__pycache__/
+*.pyc
+.claude/settings.local.json

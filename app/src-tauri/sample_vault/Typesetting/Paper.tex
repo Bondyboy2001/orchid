@@ -1,0 +1,28 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+\title{Live \LaTeX{} in Orchid}
+\author{Orchid Sample Vault}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Overview}
+Orchid compiles \texttt{.tex} files in the background whenever a TeX distribution (such as MacTeX or BasicTeX) is installed, displaying the rendered pages right beside the editor with SyncTeX jump-to-source support.
+
+\section{Equations}
+The Fourier transform pair:
+\begin{equation}
+  \hat{f}(\xi) = \int_{-\infty}^{\infty} f(x)\, e^{-2\pi i x \xi}\, dx,
+  \qquad
+  f(x) = \int_{-\infty}^{\infty} \hat{f}(\xi)\, e^{2\pi i x \xi}\, d\xi.
+\end{equation}
+
+Euler--Lagrange equation for a functional $S[q] = \int L(t, q, \dot{q})\, dt$:
+\begin{equation}
+  \frac{\partial L}{\partial q} - \frac{d}{dt}\left(\frac{\partial L}{\partial \dot{q}}\right) = 0.
+\end{equation}
+
+\end{document}

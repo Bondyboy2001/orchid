@@ -1,0 +1,33 @@
+[package]
+name = "orchid-typeset"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+orchid-api = { path = "../orchid-api" }
+hayro-syntax = { version = "0.9", default-features = false, features = ["std"] }
+url.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Typst files: compiled to PDF as they're typed.
+typst = "0.15.1"
+typst-kit = { version = "0.15.1", features = ["datetime", "scan-fonts", "system-files"] }
+# Typst's own fonts, packed by build.rs.
+brotli-decompressor = "6.3"
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+ts-rs = { workspace = true, optional = true }
+
+[build-dependencies]
+brotli = "9.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+ts = ["dep:ts-rs"]

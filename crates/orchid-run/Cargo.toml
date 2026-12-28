@@ -1,0 +1,32 @@
+[package]
+name = "orchid-run"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+# Notebook cells: a Jupyter client (pure-Rust ZeroMQ, no system libzmq).
+jupyter-protocol = "2.0"
+jupyter-zmq-client = { version = "3.0", features = ["tokio-runtime"] }
+# `killpg`, so stopping a run also stops the processes it started.
+libc.workspace = true
+orchid-api = { path = "../orchid-api" }
+orchid-cells = { path = "../orchid-cells" }
+parking_lot.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+similar = "3.2"
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+toml = "1"
+url.workspace = true
+tree-sitter = "0.27.2"
+ts-rs = { workspace = true, optional = true }
+tempfile.workspace = true
+walkdir.workspace = true
+
+[features]
+ts = ["dep:ts-rs"]
+# Helpers other crates' tests use.
+test-support = []

@@ -1,0 +1,27 @@
+/* Claude's faces, read from the installed Claude app (the asset protocol may
+   read that folder: `lib.rs`), never copied into Orchid. Without the app a
+   stack falls through to the system's sans or Source Serif (`fonts.ts`). */
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("asset://localhost/%2FApplications%2FClaude.app%2FContents%2FResources%2Ffonts%2FAnthropicSans-Romans-Variable-25x258.ttf") format("truetype");
+  font-weight: 300 800;
+  font-style: normal;
+}
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("asset://localhost/%2FApplications%2FClaude.app%2FContents%2FResources%2Ffonts%2FAnthropicSans-Italics-Variable-25x258.ttf") format("truetype");
+  font-weight: 300 800;
+  font-style: italic;
+}
+@font-face {
+  font-family: "Anthropic Serif";
+  src: url("asset://localhost/%2FApplications%2FClaude.app%2FContents%2FResources%2Ffonts%2FAnthropicSerif-Romans-Variable-25x258.ttf") format("truetype");
+  font-weight: 300 800;
+  font-style: normal;
+}
+@font-face {
+  font-family: "Anthropic Serif";
+  src: url("asset://localhost/%2FApplications%2FClaude.app%2FContents%2FResources%2Ffonts%2FAnthropicSerif-Italics-Variable-25x258.ttf") format("truetype");
+  font-weight: 300 800;
+  font-style: italic;
+}

@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "tight-leading",
+        "value": "*",
+        "files": [
+          "/Users/hb/projects/orchid/output/settings-concepts.html"
+        ],
+        "createdAt": "2026-11-25T02:19:19.030Z",
+        "reason": "Claude: throwaway mockup copying Orchid's own 1.4 UI line height from app.css"
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "/Users/hb/projects/orchid/output/settings-concepts.html"
+        ],
+        "createdAt": "2026-11-25T02:19:19.069Z",
+        "reason": "Claude: mockup draws app dialogs on a backdrop; the font sample card inside a dialog is the concept being shown"
+      }
+    ]
+  }
+}

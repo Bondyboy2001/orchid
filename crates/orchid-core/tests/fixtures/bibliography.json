@@ -1,0 +1,36 @@
+[
+  {
+    "name": "BibTeX",
+    "text": "@misc{k1,\n}\n@article{ k2 ,}",
+    "keys": [
+      "k1",
+      "k2"
+    ]
+  },
+  {
+    "name": "Hayagriva",
+    "text": "smith20:\r\n  type: book\nB:2: \na:\n",
+    "keys": [
+      "smith20",
+      "B:2",
+      "a"
+    ]
+  },
+  {
+    "name": "BibTeX wins, any letters in a key",
+    "text": "misc:\n@article { 文字-42 , title={A}}\n@bad{,}",
+    "keys": [
+      "文字-42"
+    ]
+  },
+  {
+    "name": "no spaces in a key",
+    "text": "@book{key with space,}",
+    "keys": []
+  },
+  {
+    "name": "nothing",
+    "text": "",
+    "keys": []
+  }
+]

@@ -1,0 +1,1131 @@
+/* Keep embedded frames from stealing pointer events during sidebar/pane resize drags. */
+html.resizing iframe {
+  pointer-events: none;
+}
+
+/* The window's page never bounces: a sideways swipe over something that can't
+   scroll that way would drag the whole app with it. */
+html {
+  overscroll-behavior: none;
+}
+
+/* Fonts and layout. */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-text: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-mono: Menlo, "SF Mono", ui-monospace, monospace;
+  /* Text sizes (Settings → Appearance; `fonts.ts`): every interface size is
+     scaled by --ui-scale; notes' text is --text-size, and what is scaled
+     with it by --text-scale (its size over the default); code is
+     --code-size, and what is scaled with it --code-scale. */
+  --ui-scale: 1;
+  /* Every icon, everywhere: worked out here, so a note's or a code block's own
+     --ui-scale never changes it. */
+  --icon-size: calc(16px * var(--ui-scale));
+  /* Text weight, and macOS font smoothing ("auto" draws fuller strokes than
+     "antialiased"). */
+  --text-weight: 500;
+  --font-smoothing: auto;
+  --text-size: 16px;
+  --code-size: 14px;
+  --text-scale: 1;
+  --code-scale: 1;
+  /* Layout: the title-bar strip, taller with a larger interface size (the
+     traffic lights stay at its top), and the room the traffic lights take. */
+  --bar-height: calc(40px * max(1, var(--ui-scale)));
+  --traffic-lights: 88px;
+  /* Behind an HTML preview: white as in a browser. */
+  --page-canvas: #ffffff;
+  /* Pages laid out on it (PDFs, Typst previews, scenes): the room between
+     and around them, and their shadow. */
+  --page-gap: 12px;
+  --page-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  /* Heading sizes, a step down each level (notes and copilot replies).
+     Headings are flush left at every level; each level carries its own
+     colour (--h1 … --h6 in each theme below) so they still read apart. */
+  --h1-size: 1.9em;
+  --h2-size: 1.55em;
+  --h3-size: 1.32em;
+  --h4-size: 1.16em;
+  --h5-size: 1.05em;
+  --h6-size: 0.94em;
+  /* Corner radii: small (keycaps, marks), medium (buttons, rows, fields),
+     large (menus, cards), extra large (dialogs), 2xl (the copilot box,
+     its message bubbles). */
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 13px;
+  --radius-xl: 16px;
+  /* A file's card, and the desk showing round it. */
+  --radius-card: 12px;
+  --desk-gap: 8px;
+  /* Spacing, one scale for every list, menu and panel. Sizes are before
+     the interface scale: use them as calc(var(--row) * var(--ui-scale)).
+     A row: sidebar lists, menus, tab rails; a large row: modal lists, the
+     empty tab, the vault picker. Fields are search boxes; icon buttons are
+     icon-only buttons in rows and toolbars. */
+  --row: 32px;
+  --row-lg: 44px;
+  --row-pad: 10px;
+  --row-pad-lg: 16px;
+  --list-pad: 6px;
+  --field: 32px;
+  --icon-button: 28px;
+  --gap: 8px;
+  --gap-lg: 12px;
+}
+
+/* What a note shows of its own is sized with the note's text: inside a note
+   the interface scale is the text's. A code block's buttons and its output
+   go with the code instead (--code-scale). The find bar, outside its text,
+   keeps the interface's. */
+.cm-content {
+  --ui-scale: var(--text-scale);
+}
+/* The look: File colours. The window is one flat desk; each open file is a
+   card on it, its tab and header in the colour of the file's kind
+   (`data-hue`, set from `fileHue` in fileIcons.ts). Nothing is outlined:
+   buttons and fields are soft fills, what's chosen takes the colour in force
+   (--accent, which `data-hue` sets). A theme is only a palette for it: light
+   here, the dark ones below. */
+:root {
+  color-scheme: light;
+  --hue-note: #0a6fb5;
+  --hue-notebook: #7b3fc4;
+  --hue-language: #a92d74;
+  --hue-pdf: #c8412b;
+  --hue-data: #1a7f4b;
+  --hue-code: #0d7680;
+  --hue-copilot: #b25c00;
+  --hue-other: #56636a;
+  --bg: #ffffff;
+  --bg-alt: #f1f3f3;
+  --bg-sidebar: #e9ecec;
+  --bg-active: #dcdfdf;
+  --bg-raised: #ffffff;
+  --fg: #171a1b;
+  --fg-muted: #40474a;
+  --fg-faint: #545d61;
+  --border: #c0c7c9;
+  --accent: #0a6fb5;
+  --on-accent: #fff;
+  --accent-soft: #dbeaf5;
+  --danger: #c4281c;
+  --warn: #9a5200;
+  --success: #1a7f4b;
+  --code-keyword: #7b3fc4;
+  --code-operator: #5b656a;
+  --code-string: #a8401f;
+  --code-number: #0b7a52;
+  --code-function: #0a6fb5;
+  --code-property: #0d7680;
+  --code-type: #8a5a00;
+  --code-meta: #b0306f;
+  --code-comment: #627176;
+  --code-block-bg: #f3f7fb;
+  --code-block-border: transparent;
+  --code-block-drop: 0 0 transparent;
+  /* A cell's output: a well joined under the code, a shade deeper. */
+  --output-bg: #e6ebee;
+  --output-shade: 0 0 transparent;
+  --code-inline-fg: #40474a;
+  --code-inline-bg: rgba(20, 35, 40, 0.07);
+  --code-inline-border: transparent;
+  --md-list: #0a6fb5;
+  --h1: #09629f;
+  --h2: #074b7b;
+  --h3: #40474a;
+  --icon-orange: #c9601c;
+  --icon-yellow: #b98a00;
+  --icon-teal: #0d7680;
+  --icon-blue: #0a6fb5;
+  --icon-purple: #7b3fc4;
+  --icon-pink: #b0306f;
+  --icon-grey: #56636a;
+  --icon-red: var(--danger);
+  --icon-green: #1a7f4b;
+  --file-base: #0a6fb5;
+  --selection: rgba(10, 111, 181, 0.28);
+  --scrim: rgba(20, 30, 35, 0.32);
+  --shadow-menu: 0 0 0 0.5px rgba(20, 30, 35, 0.16), 0 10px 30px rgba(20, 30, 35, 0.2);
+  --shadow-modal: 0 0 0 0.5px rgba(20, 30, 35, 0.14), 0 24px 64px rgba(20, 30, 35, 0.28);
+  --shadow-float: 0 0 0 0.5px rgba(20, 30, 35, 0.14), 0 3px 12px rgba(20, 30, 35, 0.18);
+  --shadow-card: 0 0 0 0.5px rgba(20, 30, 35, 0.1), 0 2px 8px -2px rgba(20, 30, 35, 0.14);
+  --bg-hover: rgba(20, 35, 40, 0.07);
+  --mark: rgba(255, 208, 0, 0.55);
+  --find-match: rgba(240, 190, 50, 0.5);
+  --find-match-current: rgba(230, 125, 40, 0.65);
+  --code-keyword-weight: 700;
+  --code-operator-weight: 400;
+  /* The parts: a button's or field's fill, the same pointed at, and the chip
+     a chosen one in a set stands on. */
+  --soft: rgba(20, 35, 40, 0.075);
+  --soft-hover: rgba(20, 35, 40, 0.13);
+  --chip: #ffffff;
+  --chip-shadow: 0 0.5px 1px rgba(20, 30, 35, 0.16), 0 1px 4px rgba(20, 30, 35, 0.12);
+}
+:root {
+  --md-bold: var(--h1);
+  --md-italic: var(--fg);
+  --math: var(--h2);
+  --h4: var(--h3);
+  --h5: var(--h3);
+  --h6: var(--fg-muted);
+  --heading-weight: 700;
+  --code-block-radius: 10px;
+  --code-block-pad: 0.85em;
+  --code-block-inset: 1.2em;
+  --code-inline-radius: 5px;
+}
+
+/* What the dark palettes share. */
+html[data-dark] {
+  color-scheme: dark;
+  --scrim: rgba(0, 0, 0, 0.5);
+  --shadow-menu: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 3px 12px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
+  --bg-hover: rgba(255, 255, 255, 0.067);
+  --mark: rgba(255, 208, 0, 0.3);
+  --find-match: rgba(224, 172, 0, 0.35);
+  --find-match-current: rgba(233, 151, 63, 0.55);
+  --code-keyword-weight: 500;
+  --code-inline-fg: var(--fg);
+  --code-inline-bg: rgba(255, 255, 255, 0.08);
+  --font-smoothing: antialiased;
+  --soft: rgba(255, 255, 255, 0.075);
+  --soft-hover: rgba(255, 255, 255, 0.13);
+  --chip: rgba(255, 255, 255, 0.15);
+  --chip-shadow: none;
+  --md-list: var(--accent);
+  --file-base: var(--accent);
+  --icon-orange: var(--hue-copilot);
+  --icon-teal: var(--hue-code);
+  --icon-blue: var(--hue-note);
+  --icon-purple: var(--hue-notebook);
+  --icon-green: var(--hue-data);
+  --icon-grey: var(--fg-faint);
+  --icon-yellow: var(--code-type);
+  --icon-pink: var(--code-meta);
+}
+/* A picture in dark ink on nothing (imageInk.ts): the white page it was made for. */
+html[data-dark] img[data-dark-ink] {
+  background: var(--ink-page) center / contain no-repeat;
+}
+
+/* File colours dark. */
+html[data-theme="hues-dark"] {
+  --hue-note: #92c1fd;
+  --hue-notebook: #cbaef3;
+  --hue-language: #f2a5cd;
+  --hue-pdf: #f6a3b1;
+  --hue-data: #82d2a8;
+  --hue-code: #65d0dc;
+  --hue-copilot: #f0b788;
+  --hue-other: #b5bed2;
+  --bg: #1d2027;
+  --bg-alt: #242830;
+  --bg-sidebar: #171a20;
+  --bg-active: #2b2f38;
+  --bg-raised: #272a32;
+  --fg: #e0e3e8;
+  --fg-muted: #b6bac5;
+  --fg-faint: #9095a2;
+  --border: #3f444e;
+  --accent: #92c1fd;
+  --on-accent: #15171d;
+  --accent-soft: #223145;
+  --danger: #f68389;
+  --warn: #eaba83;
+  --success: #95d6ab;
+  --code-keyword: #d0b6f5;
+  --code-operator: #b6bac5;
+  --code-string: #9ad5a5;
+  --code-number: #f0b788;
+  --code-function: #9dc7fe;
+  --code-property: #78d5e0;
+  --code-type: #dfc07f;
+  --code-meta: #ecaed7;
+  --code-comment: #9095a2;
+  --code-block-bg: #242830;
+  --output-bg: #181b22;
+  --h1: #92c1fd;
+  --h2: #b5d5fe;
+  --h3: #d3e6fe;
+  --selection: rgba(146, 193, 253, 0.28);
+}
+
+/* Obsidian's palette: neutral charcoal, its violet for the app's own parts. */
+html[data-theme="obsidian"] {
+  --hue-note: #82aaff;
+  --hue-notebook: #b08cff;
+  --hue-language: #f07ab8;
+  --hue-pdf: #ff7b80;
+  --hue-data: #44cf6e;
+  --hue-code: #53dfdd;
+  --hue-copilot: #e9973f;
+  --hue-other: #b3b3b3;
+  --bg: #1e1e1e;
+  --bg-alt: #282828;
+  --bg-sidebar: #161616;
+  --bg-active: #363636;
+  --bg-raised: #292929;
+  --fg: #dadada;
+  --fg-muted: #b3b3b3;
+  --fg-faint: #929292;
+  --border: #404040;
+  --accent: #b08cff;
+  --on-accent: #181421;
+  --accent-soft: #352c4b;
+  --danger: #ff6f74;
+  --warn: #f59e0b;
+  --success: #44cf6e;
+  --code-keyword: #fa99cd;
+  --code-operator: #ff6f74;
+  --code-string: #44cf6e;
+  --code-number: #b08cff;
+  --code-function: #e0de71;
+  --code-property: #53dfdd;
+  --code-type: #53dfdd;
+  --code-meta: #e9973f;
+  --code-comment: #929292;
+  --code-block-bg: #282828;
+  --output-bg: #171717;
+  --h1: #82aaff;
+  --h2: #aac5ff;
+  --h3: #cddcff;
+  --selection: rgba(138, 92, 245, 0.35);
+}
+
+/* Neovim's palette: slate blue, with pink, violet, cyan and green. */
+html[data-theme="neovim"] {
+  --hue-note: #8fb4ff;
+  --hue-notebook: #caa6fa;
+  --hue-language: #ff79c6;
+  --hue-pdf: #ff8089;
+  --hue-data: #58e690;
+  --hue-code: #8be9fd;
+  --hue-copilot: #ffb86c;
+  --hue-other: #b5c1df;
+  --bg: #2c303c;
+  --bg-alt: #363b4a;
+  --bg-sidebar: #232732;
+  --bg-active: #444c65;
+  --bg-raised: #383d4d;
+  --fg: #f8f8f2;
+  --fg-muted: #c0cae4;
+  --fg-faint: #9dacd0;
+  --border: #4d5875;
+  --accent: #caa6fa;
+  --on-accent: #221b31;
+  --accent-soft: #4a4562;
+  --danger: #ff8089;
+  --warn: #ffb86c;
+  --success: #58e690;
+  --code-keyword: #ff91cc;
+  --code-operator: #ff91cc;
+  --code-string: #f1fa8c;
+  --code-number: #caa6fa;
+  --code-function: #58e690;
+  --code-property: #8be9fd;
+  --code-type: #8be9fd;
+  --code-meta: #caa6fa;
+  --code-comment: #9dacd0;
+  --code-block-bg: #363b4a;
+  --output-bg: #252936;
+  --h1: #8fb4ff;
+  --h2: #b4ccff;
+  --h3: #d4e1ff;
+  --selection: rgba(109, 144, 215, 0.4);
+}
+
+[data-hue="note"] { --hue: var(--hue-note); }
+[data-hue="notebook"] { --hue: var(--hue-notebook); }
+[data-hue="language"] { --hue: var(--hue-language); }
+[data-hue="pdf"] { --hue: var(--hue-pdf); }
+[data-hue="data"] { --hue: var(--hue-data); }
+[data-hue="code"] { --hue: var(--hue-code); }
+[data-hue="copilot"] { --hue: var(--hue-copilot); }
+[data-hue="other"] { --hue: var(--hue-other); }
+[data-hue] {
+  --hue-tint: color-mix(in srgb, var(--hue) 20%, #fff);
+  --accent: var(--hue);
+  --accent-soft: var(--hue-tint);
+  --md-list: var(--hue);
+  --h1: color-mix(in srgb, var(--hue) 88%, #000);
+  --h2: color-mix(in srgb, var(--hue) 68%, #000);
+  --h3: #40474a;
+  --h4: var(--h3);
+  --h5: var(--h3);
+  --md-bold: var(--h1);
+  --math: var(--h2);
+  --code-block-bg: color-mix(in srgb, var(--hue) 6%, #fff);
+  --output-bg: color-mix(in srgb, var(--hue) 12%, #fff);
+}
+/* Mixed with white the orange turns to mud. */
+[data-hue="copilot"] {
+  --hue-tint: #ffe3c4;
+}
+html[data-dark] [data-hue] {
+  --hue-tint: color-mix(in srgb, var(--hue) 17%, var(--bg));
+  --h1: var(--hue);
+  --h2: color-mix(in srgb, var(--hue) 68%, #fff);
+  --h3: color-mix(in srgb, var(--hue) 40%, #fff);
+  --code-block-bg: color-mix(in srgb, var(--hue) 5%, var(--bg-alt));
+  --output-bg: color-mix(in srgb, var(--hue) 1.5%, var(--bg-sidebar));
+}
+/* The strips that carry a file's colour: its tab, its header, its row. */
+.tab[data-hue].active,
+.pane[data-hue] :is(.view-header, .pdf-view > .toolbar, .web-viewer > .toolbar),
+.tree .row[data-hue].active { background: var(--hue-tint); }
+.tab[data-hue]:not(.active) { color: color-mix(in srgb, var(--hue) 45%, var(--fg-muted)); }
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: calc(13px * var(--ui-scale))/1.4 var(--font-ui);
+  font-weight: var(--text-weight);
+  -webkit-font-smoothing: var(--font-smoothing);
+}
+/* The interface's text scales; the root's doesn't, so layouts in rem keep
+   their size. */
+html {
+  font-size: 13px;
+}
+* {
+  box-sizing: border-box;
+}
+@layer cursor {
+  *,
+  *::before,
+  *::after {
+    cursor: var(--resize-cursor, default) !important;
+  }
+}
+input::selection,
+textarea::selection {
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+/* Line icons (Icon.svelte & cells.ts): defined in the eager startup stylesheet
+   so cached startup-snapshot icons never flash solid black before lazy CSS or
+   CodeMirror's injected theme loads. */
+svg.icon {
+  display: block;
+  width: var(--icon-size, 16px);
+  height: var(--icon-size, 16px);
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#startup-snapshot .cm-cell-host,
+#startup-snapshot .cm-fold-toggle,
+#startup-snapshot .cm-error-ruler {
+  display: none;
+}
+#startup-snapshot .cm-editor svg {
+  fill: none;
+  stroke: currentColor;
+  max-width: 16px;
+  max-height: 16px;
+}
+
+/* A small square button holding one icon (toolbars, title bar). */
+.icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--icon-button) * var(--ui-scale));
+  height: calc(var(--icon-button) * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.icon-button:hover {
+  color: var(--fg);
+}
+/* Pressed, or its panel or menu open: the bare icon in the colour in force. */
+.icon-button:is([aria-pressed="true"], [aria-selected="true"], [aria-expanded="true"], .pressed, .current) {
+  color: var(--accent);
+}
+/* A button that makes a kind of file wears that kind's colour. */
+.icon-button[data-hue] {
+  color: var(--hue);
+}
+/* A button with words: a soft fill, no outline. `.primary` and `.danger` are
+   full in their colour. Pointing at one changes nothing; pressing it does. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap);
+  min-height: calc(var(--row) * var(--ui-scale));
+  padding: 0 calc(14px * var(--ui-scale));
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.button.primary,
+.button.danger {
+  --button: var(--accent);
+  background: var(--button);
+  color: var(--on-accent);
+}
+.button.danger {
+  --button: var(--danger);
+}
+.button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.button:focus-visible {
+  outline-offset: 2px;
+}
+/* A choice between a few: bare, the chosen one in the colour in force. */
+.segmented {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 2px;
+}
+.segmented > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: calc(var(--icon-button) * var(--ui-scale));
+  padding: 0 calc(11px * var(--ui-scale));
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.segmented > .icon-button {
+  padding: 0;
+}
+.segmented > button:hover {
+  background: none;
+  color: var(--fg);
+}
+.segmented > button:is([aria-checked="true"], [aria-pressed="true"]) {
+  color: var(--accent);
+}
+.segmented > button[aria-checked="true"] {
+  font-weight: 600;
+}
+.icon-button:disabled {
+  background: none;
+  color: var(--fg-faint);
+  cursor: default;
+}
+/* One keyboard focus ring for every button; a component that shows focus
+   another way (a menu item's fill) sets its own. */
+button:focus-visible,
+.icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Every close (×) button warns red on hover. */
+button:has(> [data-icon="x"]):hover {
+  color: var(--danger);
+}
+
+/* Modal overlays (switcher, palette, pickers, settings) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--scrim);
+}
+.modal {
+  position: fixed;
+  z-index: 41;
+  top: 14vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(44rem * var(--ui-scale)), 92vw);
+  max-height: 66vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+.modal-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--list-pad);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.modal-list button {
+  position: relative;
+  width: 100%;
+  min-height: calc(var(--row-lg) * var(--ui-scale));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 4px var(--row-pad-lg);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.modal-list button.selected {
+  background: var(--accent-soft);
+  color: var(--h1);
+  font-weight: 600;
+}
+.modal-list .hint {
+  color: var(--fg-muted);
+  padding: 8px 10px;
+  text-align: center;
+}
+/* The big two-pane dialogs (Settings, Note history, Trash): one size, wide
+   and nearly the window's height. */
+:root {
+  --dialog-top: 5vh;
+  --dialog-width: 72rem;
+  --dialog-height: 90vh;
+}
+/* A rail of rows by day beside a pane (Note history, Trash). */
+.modal.rail-dialog {
+  outline: none;
+  top: var(--dialog-top);
+  width: min(calc(var(--dialog-width) * var(--ui-scale)), 94vw);
+  height: var(--dialog-height);
+  max-height: none;
+  flex-direction: row;
+  background: var(--bg-sidebar);
+}
+.rail-dialog .rail {
+  width: calc(11rem * var(--ui-scale));
+  flex-shrink: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.rail-dialog .rail ul {
+  overflow: visible;
+  outline: none;
+}
+.rail-dialog .day {
+  display: flex;
+  align-items: flex-end;
+  height: calc(var(--row-lg) * var(--ui-scale));
+  padding: 0 var(--row-pad) 6px;
+  color: var(--fg-muted);
+  font-weight: 600;
+}
+/* A rail's rows, as Settings' tabs: the list's look, at the sidebar height. */
+.rail-dialog .rail button {
+  justify-content: flex-start;
+  gap: var(--gap);
+  min-height: calc(var(--row) * var(--ui-scale));
+  padding: 0 var(--row-pad);
+  color: var(--fg);
+}
+.rail-dialog .rail button:not(.selected):hover {
+  color: var(--accent);
+}
+.rail-dialog ul:focus-visible .selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* One with its file's name across the top (Note history): the rail and
+   pane under it, the close button in the title. */
+.modal.rail-dialog.titled {
+  flex-direction: column;
+}
+.rail-dialog.titled .pane header {
+  padding-right: 24px;
+}
+.rail-dialog > .close {
+  position: absolute;
+  z-index: 1;
+  /* Level with the pane header's buttons. */
+  top: calc(var(--desk-gap) + var(--gap-lg));
+  right: 20px;
+}
+.rail-dialog .pane {
+  flex: 1;
+  min-width: 0;
+  margin: var(--desk-gap) var(--desk-gap) var(--desk-gap) 0;
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.rail-dialog .pane header {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  /* Clear of the close button. */
+  padding: var(--gap-lg) calc(var(--icon-button) * var(--ui-scale) + 14px) var(--gap-lg) 24px;
+}
+/* Buttons side by side sit 2px apart, as in Settings and the toolbars. */
+.rail-dialog .pane header .icon-button + .icon-button {
+  margin-left: calc(2px - var(--gap-lg));
+}
+.rail-dialog .pane h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(15px * var(--ui-scale));
+  font-weight: 600;
+}
+/* The pane's text: a version's changes, a deleted note. */
+.rail-dialog .pane-text {
+  flex: 1;
+  overflow: auto;
+  padding: 0 24px 24px;
+  font: calc(var(--text-size) * 0.9) / 1.6 var(--font-mono);
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.rail-dialog .none {
+  margin: auto;
+  color: var(--fg-muted);
+}
+/* A key as a keycap: shortcuts in lists and fields. */
+.key {
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--soft);
+  color: var(--fg-muted);
+  font: 500 calc(12px * var(--ui-scale))/1 var(--font-ui);
+}
+.keys {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* Right-click menus (file tree, editor) */
+.context-menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 12rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--list-pad);
+  background: var(--bg-raised);
+  border-radius: calc(var(--radius-md) + var(--list-pad));
+  box-shadow: var(--shadow-menu);
+}
+.context-menu > button {
+  display: flex;
+  align-items: center;
+  min-height: calc(var(--row) * var(--ui-scale));
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 0 var(--row-pad);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.context-menu > button:hover {
+  color: var(--accent);
+}
+/* The item the arrow keys are on. */
+.context-menu > button:focus-visible {
+  outline: none;
+  background: var(--accent-soft);
+}
+/* Items that delete something: red, on a light red tint under the arrow keys. */
+.context-menu > button.danger {
+  color: var(--danger);
+}
+.context-menu > button.danger:hover {
+  color: var(--danger);
+}
+.context-menu > button.danger:focus-visible {
+  background: color-mix(in srgb, var(--danger) 14%, var(--bg));
+}
+/* The space between a context menu's sections; none at the edges or where
+   conditional items leave two together. */
+.context-menu > .menu-sep {
+  height: 8px;
+}
+.context-menu > .menu-sep:first-child,
+.context-menu > .menu-sep:last-child,
+.context-menu > .menu-sep + .menu-sep {
+  display: none;
+}
+/* A row of bare icons inside a context menu (e.g. cell alignment). */
+.context-menu > .menu-strip {
+  display: flex;
+  gap: 2px;
+}
+.context-menu > .menu-strip > button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(var(--icon-button) * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.context-menu > .menu-strip > button:is(:hover, :focus-visible) {
+  color: var(--fg);
+}
+.context-menu > .menu-strip > button[aria-checked="true"] {
+  color: var(--accent);
+}
+/* A menu with a checkable item indents every direct item, like macOS.
+   Both radios and toggles use the same clean checkmark (no bulky box). */
+.context-menu:has(> [aria-checked]) > button::before {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.25em;
+  margin-right: 0.2em;
+  content: "";
+  font-size: 0.92em;
+  font-weight: 650;
+  color: var(--accent);
+}
+/* As specific as the rule above, or its empty content would win. */
+.context-menu:has(> [aria-checked]) > [aria-checked="true"]::before {
+  content: "✓";
+}
+
+/* Something is working: a small turning ring. It turns with Reduce Motion on
+   too, as the system's own spinners do: a still one reads as hung. */
+.spinner {
+  width: calc(11px * var(--ui-scale));
+  height: calc(11px * var(--ui-scale));
+  border: 1.6px solid var(--mark);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A PDF ink as a dot in its button (the PDF toolbar, the annotations'
+   filter): as wide as an icon's drawing (20 of its 24 units), scaled with
+   it; the chosen one wears a ring, around it in --ring. */
+.colour-dot {
+  width: calc(16px * 20 / 24 * var(--ui-scale));
+  height: calc(16px * 20 / 24 * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 15%, transparent);
+  transition: transform 0.12s;
+}
+:hover:not(:disabled) > .colour-dot {
+  transform: scale(1.1);
+}
+[aria-checked="true"] > .colour-dot {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 15%, transparent),
+    0 0 0 2px var(--ring, var(--bg-alt)),
+    0 0 0 3.5px var(--fg-muted);
+}
+
+/* Maths, in notes and copilot replies (`math/render.ts`): Latin Modern Math's
+   lowercase letters are 0.431em tall, shorter than any text font's, so a
+   formula is sized to make them a touch taller than the text's around it
+   (`ex` in font-size is the surrounding font's), in the theme's maths colour. */
+math {
+  font-size: calc(1.2ex / 0.431);
+  color: var(--math);
+}
+
+/* Diagrams, in notes and copilot replies (`diagram/render.ts`): Pele's
+   SVG in the theme's colours and the note's fonts (which it measured its
+   labels in), centred like display maths. */
+.pele {
+  --pele-bg: var(--bg);
+  --pele-fg: var(--fg);
+  --pele-muted: var(--fg-muted);
+  --pele-line: var(--fg-muted);
+  --pele-border: var(--fg-muted);
+  --pele-surface: var(--code-block-bg);
+  --pele-surface-alt: var(--bg-alt);
+  --pele-accent: var(--accent);
+  --pele-critical: var(--danger);
+  --pele-error: var(--danger);
+  --pele-font: var(--font-text);
+  --pele-font-mono: var(--font-mono);
+  --pele-radius: var(--radius-md);
+  display: block;
+  width: 100%;
+}
+.diagram-box {
+  max-width: 100%;
+  margin: 0 auto;
+}
+/* A diagram over the whole window (`diagram/viewer.ts`), on the page's
+   colour, its buttons bare in the top right. */
+.diagram-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--bg);
+}
+.diagram-viewer-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+.diagram-viewer-stage.dragging {
+  cursor: grabbing;
+}
+.diagram-viewer-stage > svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.diagram-viewer-tools {
+  position: absolute;
+  top: calc(var(--row-pad) * var(--ui-scale));
+  right: calc(var(--row-pad) * var(--ui-scale));
+  display: flex;
+  gap: 2px;
+}
+.diagram-viewer-tools svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A quote, in notes (livePreview.ts) and copilot replies: italic, a large
+   quote mark hanging off its first line, a `— Someone` line upright and
+   quieter. */
+.quote {
+  --quote-indent: 2.4em;
+  padding-left: var(--quote-indent);
+  font-style: italic;
+  font-size: 1.06em;
+  color: var(--fg);
+}
+.quote-first {
+  position: relative;
+  padding-top: 0.35em;
+}
+.quote-first::before {
+  content: "\201C";
+  position: absolute;
+  text-indent: 0;
+  left: 0.15em;
+  top: 0.02em;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 3.2em;
+  font-style: normal;
+  line-height: 1;
+  color: var(--accent);
+  opacity: 0.5;
+  pointer-events: none;
+}
+.quote-cite {
+  font-style: normal;
+  color: var(--fg-muted);
+  padding-top: 0.3em;
+}
+.quote-cite-text {
+  font-size: 0.83em;
+}
+
+/* A task's checkbox (`app/src/lib/taskBox.ts`): a rounded square in the list
+   colour, filled with the accent once ticked, half filled in progress, a dash
+   when cancelled. Clicking it is the editor's (theme.ts `.cm-task`). */
+.task-box {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.95em;
+  height: 0.95em;
+  vertical-align: -0.13em;
+  text-indent: 0;
+  border: 1.5px solid color-mix(in srgb, var(--md-list) 55%, var(--fg-faint));
+  border-radius: 0.24em;
+  background: var(--bg);
+  margin-right: 0.35em;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+.task-box svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.task-box path {
+  display: none;
+}
+.task-box[data-state="done"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.task-box[data-state="done"] path:first-child {
+  display: inline;
+  stroke: var(--bg);
+}
+/* Drawn in only when just ticked, not each time a ticked box is shown. */
+.task-box.ticked path:first-child {
+  stroke-dasharray: 23;
+  animation: task-tick 180ms ease-out;
+}
+.task-box[data-state="partial"] {
+  border-color: var(--accent);
+  background: linear-gradient(90deg, var(--accent) 50%, var(--bg) 50%);
+}
+.task-box[data-state="cancelled"] {
+  border-color: var(--fg-faint);
+}
+.task-box[data-state="cancelled"] path:last-child {
+  display: inline;
+  stroke: var(--fg-muted);
+}
+@keyframes task-tick {
+  from {
+    stroke-dashoffset: 23;
+  }
+}
+/* A done or cancelled task's text: faded, with a solid line through it all,
+   code and links included. */
+.task-struck,
+.task-struck * {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--fg-muted);
+  text-decoration-thickness: max(1.5px, 0.09em);
+  text-decoration-skip-ink: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-box,
+  .task-box.ticked path:first-child {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* File kinds with no logo of their own take a theme colour (fileIcons.ts);
+   each icon's holder sets `color: var(--tone, …)`. */
+[data-tone="drawing"] {
+  --tone: var(--h2);
+}
+[data-tone="notebook"] {
+  --tone: var(--hue-notebook);
+}
+[data-tone="language"] {
+  --tone: var(--hue-language);
+}
+[data-tone="base"] {
+  --tone: var(--file-base);
+}
+
+/* A block that can't render (a diagram, maths, an SVG) shows its source
+   with this label (renderError.ts). */
+.render-error {
+  color: var(--danger);
+  font-family: var(--font-ui);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  user-select: none;
+}
+/* TeX that doesn't parse: its source, in red (math/render.ts). */
+.temml-error {
+  color: var(--danger);
+  white-space: pre-line;
+}
+.temml-error + .render-error {
+  margin-left: 0.75em;
+}
+/* External link icon next to web URLs across all themes (editor links,
+   bare URLs, table cells, copilot replies, and link previews). */
+:is(
+  .cm-link[data-href^="http://"],
+  .cm-link[data-href^="https://"],
+  .md a[href^="http://"],
+  .md a[href^="https://"]
+):not(:has(.cm-embed, img))::after {
+  content: "";
+  display: inline-block;
+  width: 0.78em;
+  height: 0.78em;
+  margin-left: 0.2em;
+  vertical-align: -0.06em;
+  background-color: var(--fg-muted);
+  opacity: 0.75;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M10 14 21 3'/%3E%3Cpath d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M10 14 21 3'/%3E%3Cpath d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+:is(
+  .cm-link[data-href^="http://"],
+  .cm-link[data-href^="https://"],
+  .md a[href^="http://"],
+  .md a[href^="https://"]
+):not(:has(.cm-embed, img)):hover::after {
+  opacity: 1;
+}
+
+/* Words of a language being learned, over a note being read (reading.ts). */
+::highlight(learning) {
+  background-color: color-mix(in srgb, var(--hue-language) 17%, transparent);
+}
+::highlight(word-hover) {
+  background-color: var(--soft-hover);
+}
+::highlight(word-shown) {
+  background-color: var(--hue-language);
+  color: var(--bg);
+}

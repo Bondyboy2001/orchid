@@ -1,0 +1,19 @@
+{
+  "Python": "python",
+  " py ": "python",
+  "ipython": "python",
+  "jl": "julia",
+  "R": "r",
+  "rs": "rust",
+  "c": "c",
+  "c++": "cpp",
+  "c++20": "cpp",
+  "xcpp": "cpp",
+  "xcpp23": "cpp",
+  "node": "javascript",
+  "hs": "haskell",
+  "C#": "csharp",
+  "lean4": "lean",
+  "shell": "bash",
+  "Fortran": "fortran"
+}

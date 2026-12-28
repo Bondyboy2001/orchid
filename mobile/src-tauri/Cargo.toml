@@ -1,0 +1,36 @@
+[package]
+name = "orchid-mobile"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Orchid for iPhone and iPad: the same Rust core (vault, index, search) as the
+# desktop app, under a phone-sized UI in ../src. TeX, Typst and Manim go to
+# orchid-render (crates/orchid-render), since a phone can't run them.
+[lib]
+name = "orchid_mobile_lib"
+# staticlib for the Xcode project, cdylib for Android, rlib for `main.rs`.
+crate-type = ["staticlib", "cdylib", "rlib"]
+doctest = false
+
+[[bin]]
+name = "orchid-mobile"
+test = false
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+base64.workspace = true
+orchid-core = { path = "../../crates/orchid-core" }
+parking_lot.workspace = true
+# Notes to HTML for the reading view, in Rust: faster than a JS parser on a phone.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html", "simd"] }
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.13", default-features = false, features = ["compression", "wry", "protocol-asset"] }
+
+[package.metadata.cargo-machete]
+ignored = ["tauri-build"]

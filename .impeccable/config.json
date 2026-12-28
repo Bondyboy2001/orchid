@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "app/src/lib/ui/FileTree.svelte"
+        ],
+        "createdAt": "2026-12-12T11:07:22.100Z",
+        "reason": "Agent: The inset marks the open file when multi-selection overrides its background. Keyboard focus has a separate outline."
+      }
+    ]
+  }
+}

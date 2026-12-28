@@ -1,0 +1,401 @@
+[
+  {
+    "headings": [
+      [
+        1,
+        "One",
+        0
+      ],
+      [
+        2,
+        "Two",
+        2
+      ],
+      [
+        6,
+        "Six",
+        3
+      ]
+    ],
+    "name": "ATX levels",
+    "text": "# One\ntext\n## Two\n###### Six\n####### seven"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Title",
+        0
+      ],
+      [
+        2,
+        "Two",
+        2
+      ],
+      [
+        3,
+        "Indented",
+        3
+      ]
+    ],
+    "name": "closing hashes, block ids, indent",
+    "text": "# Title ^h1\n\n## Two ##\n   ### Indented\n    # code, not a heading"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Real",
+        2
+      ]
+    ],
+    "name": "tags are not headings",
+    "text": "#tag\n#2024\n# Real"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Yes",
+        6
+      ]
+    ],
+    "name": "fenced code",
+    "text": "```\n# not\n```\n~~~js\n# nor\n~~~\n# Yes"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "after",
+        4
+      ]
+    ],
+    "name": "longer fences",
+    "text": "````\n```\n# inside\n````\n# after"
+  },
+  {
+    "headings": [],
+    "name": "unclosed fence",
+    "text": "```\n# inside"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Body",
+        4
+      ]
+    ],
+    "name": "frontmatter",
+    "text": "---\ntitle: x\n# not a heading\n---\n# Body"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "A",
+        2
+      ]
+    ],
+    "name": "not frontmatter",
+    "text": "\n---\n# A\n---"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Big",
+        0
+      ],
+      [
+        2,
+        "Smaller",
+        3
+      ]
+    ],
+    "name": "setext",
+    "text": "Big\n===\n\nSmaller\n---\n\n---\nafter a rule"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "One",
+        0
+      ],
+      [
+        2,
+        "Two",
+        1
+      ]
+    ],
+    "name": "CRLF",
+    "text": "# One\r\n## Two\r\n"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "After math",
+        3
+      ]
+    ],
+    "name": "display math",
+    "text": "$$\nx = 1\n$$\n# After math"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Later",
+        3
+      ]
+    ],
+    "name": "unclosed display math",
+    "text": "$$\nunclosed\n\n# Later"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "inside math?",
+        1
+      ]
+    ],
+    "name": "heading lines inside $$",
+    "text": "$$\n# inside math?\n$$"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "The bold l and it gone",
+        0
+      ]
+    ],
+    "name": "inline markup is dropped",
+    "text": "# The **bold** [l](x.md) and *it* ~~gone~~"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Q",
+        0
+      ],
+      [
+        1,
+        "I",
+        2
+      ],
+      [
+        1,
+        "N",
+        4
+      ]
+    ],
+    "name": "headings in containers",
+    "text": "> # Q\n\n- # I\n\n1. # N"
+  },
+  {
+    "headings": [],
+    "name": "a list item can't become a setext heading",
+    "text": "Para\n- item\n==="
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Code x here $y$ end",
+        0
+      ]
+    ],
+    "name": "code spans and inline math",
+    "text": "# Code `x` here $y$ end"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "[[Wiki|alias]] link",
+        0
+      ]
+    ],
+    "name": "wikilinks stay as written",
+    "text": "# [[Wiki|alias]] link"
+  },
+  {
+    "headings": [
+      [
+        2,
+        "Two line",
+        0
+      ]
+    ],
+    "name": "multi-line setext",
+    "text": "Two\nline\n---"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "",
+        0
+      ],
+      [
+        1,
+        "",
+        1
+      ],
+      [
+        1,
+        "",
+        2
+      ],
+      [
+        2,
+        "",
+        3
+      ]
+    ],
+    "name": "empty headings",
+    "text": "#\n# \n#  #\n## ##"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Heading right after",
+        1
+      ]
+    ],
+    "name": "heading interrupts a paragraph",
+    "text": "Text\n# Heading right after"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "inside comment",
+        1
+      ]
+    ],
+    "name": "comments are not special",
+    "text": "%%\n# inside comment\n%%"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "after html",
+        4
+      ]
+    ],
+    "name": "html blocks",
+    "text": "<div>\n# in html\n</div>\n\n# after html"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Setext",
+        0
+      ]
+    ],
+    "name": "setext with block id",
+    "text": "Setext ^sid\n==="
+  },
+  {
+    "headings": [
+      [
+        1,
+        "A # escaped & Tom <3 A",
+        0
+      ]
+    ],
+    "name": "escapes and entities",
+    "text": "# A \\# escaped &amp; Tom &lt;3 &#65;"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "after table",
+        2
+      ]
+    ],
+    "name": "tables",
+    "text": "| a |\n|---|\n# after table"
+  },
+  {
+    "headings": [],
+    "name": "setext under a table",
+    "text": "| a | b |\n| - | - |\n| 1 | 2 |\n---"
+  },
+  {
+    "headings": [],
+    "name": "indented code after a paragraph",
+    "text": "para\n    # still para\n\n    # code"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "alt https://e.com x",
+        0
+      ]
+    ],
+    "name": "images and autolinks",
+    "text": "# ![alt](p.png) <https://e.com> <b>x</b>"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "heading",
+        1
+      ]
+    ],
+    "name": "lazy blockquote",
+    "text": "> quote\n# heading"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Tabbed",
+        0
+      ],
+      [
+        2,
+        "a^b",
+        1
+      ]
+    ],
+    "name": "a tab before a block id",
+    "text": "# Tabbed\t^id\n## a^b"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Body",
+        3
+      ]
+    ],
+    "name": "frontmatter closed by dots, spaces after",
+    "text": "--- \na: 1\n... \n# Body"
+  },
+  {
+    "headings": [
+      [
+        1,
+        "Body",
+        2
+      ]
+    ],
+    "name": "empty frontmatter",
+    "text": "---\n---\n# Body"
+  }
+]

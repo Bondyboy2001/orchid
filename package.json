@@ -1,0 +1,20 @@
+{
+  "name": "orchid-workspace",
+  "private": true,
+  "workspaces": [
+    "app",
+    "mobile",
+    "packages/*"
+  ],
+  "scripts": {
+    "check:app": "cd app && bun run check",
+    "check:mobile": "cd mobile && bun run check",
+    "verify": "sh ./scripts/check.sh"
+  },
+  "overrides": {
+    "katex": "^0.18.2",
+    "lodash-es": "^4.18.0",
+    "nanoid@<4": "^3.3.18",
+    "nanoid@>=4 <5.1.16": "^5.1.16"
+  }
+}

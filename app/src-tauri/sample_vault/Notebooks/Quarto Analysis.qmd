@@ -1,0 +1,15 @@
+# Quarto Document (`.qmd`)
+
+Orchid treats `.qmd` files as executable Markdown notes: `{python}` and `{r}` code chunks run inline just like notebook cells, while prose, math, and callouts stay live-previewed.
+
+> [!info] Computational Markdown
+> Edit the parameters below and press `⇧Enter` inside the chunk to re-run the calculation.
+
+``` {python}
+samples = [12.4, 15.1, 13.8, 16.0, 14.7, 15.5]
+mean = sum(samples) / len(samples)
+variance = sum((x - mean) ** 2 for x in samples) / (len(samples) - 1)
+print(f"n = {len(samples)}, mean = {mean:.2f}, std = {variance ** 0.5:.2f}")
+```
+
+Return to [[Welcome]] or compare with [[Notebooks/R Markdown Demo.Rmd|R Markdown Demo]].

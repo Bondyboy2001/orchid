@@ -1,0 +1,12 @@
+---
+source: crates/orchid-core/src/parse/tests.rs
+expression: parse(&text)
+input_file: crates/orchid-core/tests/fixtures/frontmatter-only.md
+---
+aliases: []
+tags: []
+links: []
+headings: []
+callouts: []
+open_tasks: 0
+body_start: 28

@@ -1,0 +1,23 @@
+[package]
+name = "orchid-tables"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes = "1"
+memchr = "2"
+orchid-api = { path = "../orchid-api" }
+parking_lot.workspace = true
+parquet = { version = "60", default-features = false, features = ["snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8"] }
+rayon = "1"
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+ts = ["dep:ts-rs"]

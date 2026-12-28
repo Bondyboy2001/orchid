@@ -1,0 +1,28 @@
+# Notebook Demo
+
+Code blocks in a `.notebook` file run directly on a real Jupyter kernel (supporting Python, Julia, R, Rust, C++, C, TypeScript, and JavaScript). Click **Run** on a cell or press `⇧Enter` to execute it.
+
+You can also export any `.notebook` to a standard `.ipynb` Jupyter notebook or a Pluto.jl `.jl` notebook from the Command Palette (`⌘P`).
+
+```python
+import math
+
+angles = [0, 30, 45, 60, 90]
+values = [(deg, round(math.sin(math.radians(deg)), 4), round(math.cos(math.radians(deg)), 4)) for deg in angles]
+for deg, s, c in values:
+    print(f"{deg:>3}° | sin = {s:.4f} | cos = {c:.4f}")
+```
+
+```python
+# State persists across cells in the same kernel session
+sin_sum = sum(s for _, s, _ in values)
+cos_sum = sum(c for _, _, c in values)
+print(f"Sum of sin = {sin_sum:.4f}, Sum of cos = {cos_sum:.4f}")
+```
+
+```python
+# Quick ASCII bar chart using the computed sine values
+for deg, s, _ in values:
+    bar = "█" * int(round(s * 24))
+    print(f"{deg:>3}° | {bar:<24} {s:.2f}")
+```

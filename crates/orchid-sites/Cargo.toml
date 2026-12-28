@@ -1,0 +1,10 @@
+[package]
+name = "orchid-sites"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+memchr = "2"
+url.workspace = true

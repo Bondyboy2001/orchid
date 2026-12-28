@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Orchid",
+  "mainBinaryName": "Orchid",
+  "version": "0.1.1",
+  "identifier": "dev.orchid.app",
+  "build": {
+    "beforeDevCommand": "bun run --bun dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run --bun build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost; img-src 'self' asset: http://asset.localhost data: https: http://localhost:7070/api/figures/ http://127.0.0.1:7070/api/figures/; media-src 'self' asset: http://asset.localhost; frame-src 'self' asset: http://asset.localhost page: widget:; style-src 'self' 'unsafe-inline'; font-src 'self' data: asset: http://asset.localhost",
+      "devCsp": null,
+      "assetProtocol": { "enable": true, "scope": [] }
+    }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["orchid"] } },
+    "updater": { "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFNjY5OEIyRjlFMTU0ODUKUldTRlZPSDVzcGhtYnRna04vazhRUU11YVFzVStCOHROT0tvMVgrLzc3dWlrSWlHN2wvV3FtU2UK", "endpoints": [] }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "publisher": "Harry Bond",
+    "category": "Productivity",
+    "copyright": "Copyright © 2026 Harry Bond",
+    "shortDescription": "Notes, executable notebooks, and PDF viewer",
+    "longDescription": "Local-first Markdown notes, executable Jupyter-compatible notebooks, LaTeX and Typst typesetting, and PDF viewer.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

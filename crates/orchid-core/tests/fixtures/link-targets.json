@@ -1,0 +1,19 @@
+[
+  { "raw": "Plan", "markdown": false, "file": "Plan", "subpath": "" },
+  { "raw": " Plan#Next Steps", "markdown": false, "file": "Plan", "subpath": "Next Steps" },
+  { "raw": "Plan\\", "markdown": false, "file": "Plan", "subpath": "" },
+  { "raw": "#Heading", "markdown": false, "file": "", "subpath": "Heading" },
+  { "raw": "Note#^blk", "markdown": false, "file": "Note", "subpath": "^blk" },
+  { "raw": "a%20b", "markdown": false, "file": "a%20b", "subpath": "" },
+  { "raw": "My%20Note.md#top", "markdown": true, "file": "My Note.md", "subpath": "top" },
+  { "raw": "<My Note.md>", "markdown": true, "file": "My Note.md", "subpath": "" },
+  { "raw": "<C%23 x.md#^blk>", "markdown": true, "file": "C# x.md", "subpath": "^blk" },
+  { "raw": "C%23%20notes.md", "markdown": true, "file": "C# notes.md", "subpath": "" },
+  { "raw": "C#%20notes.md", "markdown": true, "file": "C", "subpath": "notes.md" },
+  { "raw": "My%20Note.md#My%20Heading", "markdown": true, "file": "My Note.md", "subpath": "My Heading" },
+  { "raw": "bad%zz.md", "markdown": true, "file": "bad%zz.md", "subpath": "" },
+  { "raw": "a%20b%zz.md", "markdown": true, "file": "a b%zz.md", "subpath": "" },
+  { "raw": "100%.md", "markdown": true, "file": "100%.md", "subpath": "" },
+  { "raw": "caf%C3%A9.md", "markdown": true, "file": "café.md", "subpath": "" },
+  { "raw": "half%C3.md", "markdown": true, "file": "half�.md", "subpath": "" }
+]

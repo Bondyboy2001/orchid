@@ -1,0 +1,12 @@
+[package]
+name = "orchid-diff-wasm"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+similar = { version = "3.2", default-features = false }

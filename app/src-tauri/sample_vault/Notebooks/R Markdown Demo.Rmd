@@ -1,0 +1,10 @@
+# R Markdown Document (`.Rmd`)
+
+Orchid supports `.Rmd` files natively. Prose renders with full Markdown, math ($\bar{x} = \frac{1}{n}\sum_{i=1}^n x_i$), and callouts, while `{r}` chunks can be executed directly when an R kernel (`IRkernel`) is installed.
+
+``` {r}
+x <- c(2, 4, 6, 8, 10)
+cat("Mean:", mean(x), "\nSD:", round(sd(x), 3), "\n")
+```
+
+See also [[Notebooks/Quarto Analysis.qmd|Quarto Analysis]] and [[Notebooks/Notebook Demo.notebook|Notebook Demo]].

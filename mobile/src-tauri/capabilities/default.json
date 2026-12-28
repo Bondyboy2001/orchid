@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "The phone UI's window: core events only; every vault call is an Orchid command.",
+  "windows": ["main"],
+  "platforms": ["iOS", "android", "macOS", "linux", "windows"],
+  "permissions": ["core:default"]
+}

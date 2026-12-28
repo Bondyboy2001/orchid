@@ -1,0 +1,275 @@
+[workspace]
+resolver = "3"
+members = ["crates/orchid-api", "crates/orchid-sites", "crates/orchid-run", "crates/orchid-typeset", "crates/orchid-cells", "crates/orchid-core", "crates/orchid-gen", "crates/orchid-render", "crates/orchid-tables", "crates/orchid-stroke-wasm", "crates/orchid-paste-wasm", "crates/orchid-diff-wasm", "crates/orchid-text-wasm", "app/src-tauri", "mobile/src-tauri"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+# Versions shared by more than one crate.
+[workspace.dependencies]
+base64 = "0.23"
+crossbeam-channel = "0.5"
+libc = "0.2"
+percent-encoding = "2.3"
+parking_lot = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "gzip", "brotli"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3.27"
+tokio = "1"
+ts-rs = "12"
+url = "2"
+walkdir = "2.5"
+
+# Dependencies (tantivy, SQLite, nucleo) are lightly optimised even in debug
+# builds and carry no debug info. Measured on a 5k-note vault: first index
+# 1.2 s → 0.7 s and the quick switcher 6× faster in `tauri dev`; a clean
+# build 47 s → 91 s (once; dependencies rarely rebuild); target/ 3.1 → 1.6 GB.
+# Orchid's own crates keep fast incremental rebuilds.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# Orchid's own crates and test binaries: file:line in backtraces, not full
+# variable info, which made each test binary several times larger.
+[profile.dev]
+debug = "line-tables-only"
+
+# Incremental release builds: no cross-crate LTO, no symbols. Measured against thin LTO
+# (budget example, 20k notes, interleaved): the same speed bar warm open,
+# ~5% (4 ms) slower; a rebuild after an app change in ~28 s instead of ~65 s
+# (thin LTO's link alone took 28 s). Fat LTO was no faster than thin.
+# `lto = "off"`, not `false`: false still runs thin LTO between each Orchid
+# crate's own 16 units, which redid most of orchid-app after any edit. Measured
+# 2026-12-22 (interleaved, 3 rounds, busy Mac): a one-line app edit 30 → 14 s,
+# 77 → 10 s of CPU; budget example (10k notes) first index +2%, the rest within
+# noise; the binary 0.4 MB larger.
+[profile.release]
+opt-level = "z"
+lto = "off"
+strip = true
+codegen-units = 64
+# Orchid's own crates only (Cargo never builds dependencies incrementally):
+# `bun run app` after a frontend or command change recompiles in ~4 s instead
+# of ~28 s, `tauri build` after a one-line core edit 9.4 s → 7.8 s, and the
+# budget example (20k notes, interleaved) showed no slower check. Here rather
+# than per crate: a package override drops the profile's `strip` for that
+# crate, which left 19 MB of symbols in the app.
+incremental = true
+
+# Dependencies rarely rebuild, so they take the slower, smaller codegen:
+# the app is 5.7 MB smaller, Typst compiles no slower.
+[profile.release.package."*"]
+opt-level = "z"
+codegen-units = 1
+
+[profile.release.package.orchid-core]
+opt-level = 3
+
+[profile.release.package.orchid-tables]
+opt-level = 3
+
+# Local installs keep the large Tauri glue crate at -O1 for fast incremental
+# rebuilds; hot crates (orchid-core, orchid-typeset, orchid-cells, orchid-tables)
+# stay at -O3, and [profile.dist] builds orchid-app at -O3 for public releases.
+[profile.release.package.orchid-app]
+opt-level = 1
+# A package override drops the profile's strip.
+strip = true
+
+# Typst's live compiles and the notebook's cell analysis (tree-sitter). Measured
+# 2026-12-05 (interleaved, 5 rounds, same-command builds) against all of these
+# at "z": a 40-section Typst file's warm recompile 29.9 → 17.2 ms (cold 117 →
+# 60 ms), 400 Python cells analysed 58.5 → 37.9 ms, for 4.0 MB of binary.
+# Subsets tried: Typst's core crates + tree-sitter alone (+3.2 MB) only reach
+# 22.5 ms; the rest (krilla and kurbo, which write the PDF) is the last 22%
+# for 0.4 MB. The two Orchid crates alone gained 0% and ~5%.
+[profile.release.package.orchid-typeset]
+opt-level = 3
+
+[profile.release.package.orchid-cells]
+opt-level = 3
+
+[profile.release.package.typst]
+opt-level = 3
+
+[profile.release.package.typst-library]
+opt-level = 3
+
+[profile.release.package.typst-layout]
+opt-level = 3
+
+[profile.release.package.typst-realize]
+opt-level = 3
+
+[profile.release.package.typst-syntax]
+opt-level = 3
+
+[profile.release.package.typst-eval]
+opt-level = 3
+
+[profile.release.package.typst-pdf]
+opt-level = 3
+
+[profile.release.package.typst-utils]
+opt-level = 3
+
+[profile.release.package.comemo]
+opt-level = 3
+
+[profile.release.package.krilla]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.ttf-parser]
+opt-level = 3
+
+[profile.release.package.icu_segmenter]
+opt-level = 3
+
+[profile.release.package.hypher]
+opt-level = 3
+
+[profile.release.package.kurbo]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.tree-sitter-python]
+opt-level = 3
+
+[profile.release.package.snap]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
+
+[profile.release.package.simdutf8]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.hayro-syntax]
+opt-level = 3
+
+[profile.release.package.hayro-interpret]
+opt-level = 3
+
+[profile.release.package.zip]
+opt-level = 3
+
+[profile.release.package.similar]
+opt-level = 3
+
+[profile.release.package.tantivy]
+opt-level = 3
+
+[profile.release.package.tantivy-bitpacker]
+opt-level = 3
+
+[profile.release.package.tantivy-columnar]
+opt-level = 3
+
+[profile.release.package.tantivy-common]
+opt-level = 3
+
+[profile.release.package.tantivy-fst]
+opt-level = 3
+
+[profile.release.package.tantivy-sstable]
+opt-level = 3
+
+[profile.release.package.tantivy-stacker]
+opt-level = 3
+
+[profile.release.package.rusqlite]
+opt-level = 3
+
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.release.package.aho-corasick]
+opt-level = 3
+
+[profile.release.package.regex-automata]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.zstd-sys]
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.pulldown-cmark]
+opt-level = 3
+
+[profile.release.package.nucleo-matcher]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+# Inflating and deflating (gzipped downloads, PDFs, PNGs, Parquet).
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.parquet]
+opt-level = 3
+
+# Brotli decompression (used by reqwest and parquet).
+[profile.release.package.brotli-decompressor]
+opt-level = 3
+
+# `--profile profiling`: release speed with symbols for `sample` / Instruments.
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = "line-tables-only"
+
+# Public releases (and installs with ORCHID_DIST_BUILD=1) use thin LTO for a smaller binary.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+incremental = false
+
+[profile.dist.package.orchid-app]
+opt-level = 3
+strip = true
+
+# `--profile wasm-release`: full LTO + single CGU + abort-on-panic for small,
+# fast WebAssembly binaries (scripts/build-wasm.sh).
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+incremental = false
+
+[profile.wasm-release.package.orchid-text-wasm]
+opt-level = 3
+
+[profile.wasm-release.package.orchid-diff-wasm]
+opt-level = 3
+
+[profile.wasm-release.package.orchid-stroke-wasm]
+opt-level = 3
