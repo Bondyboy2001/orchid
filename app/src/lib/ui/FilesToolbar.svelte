@@ -6,7 +6,7 @@
   let { app }: { app: Orchid } = $props();
 </script>
 
-<div class="toolbar">
+<div class="toolbar" data-pills>
   <button class="icon-button" data-hue="note" aria-label="New note" onclick={() => app.runCommand("new-note")}><Icon name="new-note" /></button>
   <button class="icon-button" data-hue="notebook" aria-label="New notebook" onclick={() => app.runCommand("new-notebook")}><Icon name="notebook" /></button>
   <button class="icon-button" data-hue="code" aria-label="New source file" onclick={() => app.runCommand("new-source-file")}><Icon name="code" /></button>

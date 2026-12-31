@@ -5,4 +5,9 @@
  * page's top left: the Typst/LaTeX preview lays these over the page's image
  * (invisibly) so its text can be selected and copied.
  */
-export type PdfTextRun = { text: string, x: number, y: number, width: number, height: number, };
+export type PdfTextRun = { text: string, x: number, y: number, width: number, height: number, 
+/**
+ * Where each word (between spaces) starts and ends, in turn; empty when
+ * that can't be told.
+ */
+words: Array<number>, };

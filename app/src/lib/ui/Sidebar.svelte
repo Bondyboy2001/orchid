@@ -15,7 +15,7 @@
   // are no tabs, else in a row under them), then the panel itself. Its toggle
   // is in the panes' bar. What the panels hold is the caller's. Its panel is
   // built when it first opens; closed after that, it stays mounted but
-  // hidden, so opening it again slides it in instead of building it anew; its
+  // hidden, so opening it again shows it at once instead of building it anew; its
   // contents keep their open width while the column grows or shrinks.
   import { onMount, untrack, type Snippet } from "svelte";
   import type { Sidebar } from "../state/sidebar.svelte";
@@ -94,7 +94,7 @@
       <div class="bar" data-tauri-drag-region bind:this={bar}>
         <span class="lead" data-tauri-drag-region bind:this={lead}></span>
         {#if tabs.length > 1}
-          <div class="tabs" role="tablist" aria-label={label}>
+          <div class="tabs" role="tablist" aria-label={label} data-pills>
             {#each tabs as tab (tab.id)}
               <button
                 role="tab"
@@ -156,10 +156,8 @@
     height: calc(var(--bar-height) - 2px);
     background: var(--hue-tint);
   }
-  /* Hidden once it has finished sliding shut; shown at once as it opens. */
   .sidebar.closed {
     visibility: hidden;
-    transition: visibility 0s var(--sidebar-slide, 0s);
   }
   /* Its contents skipped too, not just unseen: a reply streaming into a
      shut copilot was still laid out and animated. Opening it scrolls the

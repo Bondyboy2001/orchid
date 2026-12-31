@@ -106,11 +106,11 @@
 <style>
   .turn-edits {
     margin-top: 10px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
+    background: var(--soft);
     overflow: hidden;
     font-family: var(--font-ui);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     line-height: 1.4;
     user-select: none;
     -webkit-user-select: none;
@@ -121,17 +121,11 @@
     align-items: center;
     padding: 2px 4px;
   }
-  .head {
-    background: var(--soft);
-  }
-  .file-row {
-    border-top: 1px solid var(--border);
-  }
   .show, .undo, .file {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: calc(28px * var(--ui-scale));
+    min-height: calc(var(--icon-button) * var(--ui-scale));
     padding: 0 8px;
     border: 0;
     border-radius: var(--radius-md);
@@ -168,7 +162,6 @@
   }
   .status {
     padding: 8px 12px;
-    border-top: 1px solid var(--border);
     color: var(--fg-muted);
   }
   .chevron {
@@ -183,14 +176,14 @@
     max-height: 320px;
     overflow: auto;
     scrollbar-width: thin;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     user-select: text;
     -webkit-user-select: text;
   }
   .stats {
     flex-shrink: 0;
     font-family: var(--font-mono);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     white-space: nowrap;
   }
   .add {

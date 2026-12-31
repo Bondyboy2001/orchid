@@ -87,7 +87,7 @@
     {/if}
     <!-- Nothing to learn in words that only go. -->
     {#if card.word && added}
-      <button class="button" onclick={() => void languages.remove(card)}>Remove from {name}</button>
+      <button class="button deletes" onclick={() => void languages.remove(card)}>Remove from {name}</button>
     {:else if card.word}
       <button class="button" class:primary={!card.fix} onclick={() => void languages.add(card)}><Icon name="plus" />Add to {name}</button>
     {/if}
@@ -104,7 +104,7 @@
     background: var(--bg-raised);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-menu);
-    font: calc(14px * var(--ui-scale)) / 1.5 var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) / 1.5 var(--font-ui);
     color: var(--fg);
   }
   .top {

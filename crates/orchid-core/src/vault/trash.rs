@@ -42,6 +42,17 @@ fn ms(at: SystemTime) -> u64 {
         .as_millis() as u64
 }
 
+/// What `path`'s file or folder is called in its item's folder. Dot-names
+/// there are Orchid's own notes (`.from`, `.images`) or Finder's.
+fn stored_name(path: &str) -> String {
+    let name = paths::file_name(path);
+    if name.starts_with('.') {
+        format!("_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// The trashed file or folder in an item's folder.
 fn item(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir)
@@ -171,7 +182,7 @@ impl Inner {
         let from = dir.join(FROM);
         let moved = fs::write(&from, path)
             .map_err(io_err(&from))
-            .and_then(|()| fs::rename(abs, dir.join(paths::file_name(path))).map_err(io_err(abs)));
+            .and_then(|()| fs::rename(abs, dir.join(stored_name(path))).map_err(io_err(abs)));
         if moved.is_err() {
             let _ = fs::remove_dir_all(&dir);
         }

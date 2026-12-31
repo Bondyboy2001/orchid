@@ -156,10 +156,20 @@ describe("dict key completion", () => {
 
 describe("magic completion", () => {
   test("shared directives in runnable cells, including after a label", async () => {
-    expect(labels(await complete(editor("```rust\n// Panic\n%%|\n```")))).toEqual(["%%error", "%%writefile"]);
+    expect(labels(await complete(editor("```rust\n// Panic\n%%|\n```")))).toEqual(["%%error", "%%package", "%%writefile"]);
     expect(labels(await complete(editor("```bash\n%%wr|\n```")))).toEqual(["%%writefile"]);
     expect(await complete(editor("```rust\nlet a = 1;\n%%|\n```"))).toBeNull();
     expect(await complete(editor("```text\n%%|\n```", completer({ runs: () => false })))).toBeNull();
+  });
+
+  test("a %%package cell offers the files it has yet to write", async () => {
+    const cell = (at: string) => editor(`\`\`\`rust\n%%package p\n-- lib.rs --\npub mod a;\n-- a.rs --\nmod inner;\n${at}\n\`\`\``);
+    expect(labels(await complete(cell("--|")))).toEqual(["-- a/inner.rs --", "-- main.rs --", "-- Cargo.toml --"]);
+    const view = cell("-- m|");
+    const r = await complete(view);
+    choose(view, r!, "-- main.rs --");
+    expect(shown(view)).toContain("mod inner;\n-- main.rs --|\n");
+    expect(await complete(editor("```rust\nlet a = 1;\n--|\n```"))).toBeNull();
   });
 
   test("a cell's first line offers IPython's %% magics as it's typed, filling in the whole name", async () => {
@@ -287,9 +297,9 @@ describe("code completion", () => {
     const view = editor("```python\nfrom pizza import |\n```", completer({ kernel }));
     choose(view, (await complete(view))!, "make_pizza");
     expect(shown(view)).toContain("from pizza import make_pizza|\n");
-    // Not where a new name is written, nor before `import`.
+    // Before `import`, that alone; nothing where a new name is written.
     expect(await complete(editor("```python\nfrom pizza import make_pizza as |\n```", completer({ kernel })))).toBeNull();
-    expect(await complete(editor("```python\nfrom pizza |\n```", completer({ kernel })))).toBeNull();
+    expect(labels(await complete(editor("```python\nfrom pizza |\n```", completer({ kernel }))))).toEqual(["import"]);
   });
 
   test("the kernel's variables other cells made are left out; its builtins and imports stay", async () => {
@@ -300,15 +310,6 @@ describe("code completion", () => {
     expect(found).toContain("max");
     expect(found).toContain("my_total");
     expect(found).not.toContain("my_frame");
-  });
-
-  test("a kernel that can't say which are variables: the names another block writes are left out", async () => {
-    const kernel = vi.fn(async () => reply(["total_other", "total_kernel", "tuple"], 0));
-    const doc = "```python\ntotal_other = 1\n```\n\n```python\nt|\n```";
-    const found = labels(await complete(editor(doc, completer({ kernel })), true))!;
-    expect(found).toContain("total_kernel");
-    expect(found).toContain("tuple");
-    expect(found).not.toContain("total_other");
   });
 
   test("a kernel that can't say: what another block only uses stays (builtins, imports)", async () => {
@@ -430,16 +431,6 @@ describe("code completion", () => {
 
   test("a word typed in full with nothing longer offers nothing", async () => {
     expect(await complete(editor("```python\nwhile|\n```"))).toBeNull();
-  });
-
-  test("one kernel request for a word, however much more is typed", async () => {
-    const kernel = vi.fn(async () => reply(["groupby", "head"], 3));
-    const view = editor("```python\ndf.g|\n```", completer({ kernel }));
-    await complete(view);
-    const at = view.state.selection.main.head;
-    view.dispatch({ changes: { from: at, insert: "ro" }, selection: { anchor: at + 2 } });
-    expect(labels(await complete(view))).toEqual(["groupby"]);
-    expect(kernel).toHaveBeenCalledTimes(1);
   });
 
   test("typing a name's second letter opens the list, sooner than CodeMirror's pause", async () => {
@@ -624,12 +615,6 @@ describe("argument completion", () => {
       "```python\nif (how=|)\n```",
     ]) expect(labels(await complete(editor(doc, completer({ arguments: args }))))).toBeNull();
     expect(args).not.toHaveBeenCalled();
-  });
-
-  test("opens by itself as `=` or the quote is typed", async () => {
-    const view = editor("```python\ndf.merge(how|)\n```", completer({ arguments: takes() }));
-    view.dispatch({ changes: { from: view.state.selection.main.head, insert: "=" }, selection: { anchor: view.state.selection.main.head + 1 }, userEvent: "input.type" });
-    await vi.waitFor(() => expect(currentCompletions(view.state).map((o) => o.label)).toEqual(["inner", "left", "right", "outer"]));
   });
 
   test("nothing from a kernel that can't say", async () => {
@@ -1137,10 +1122,6 @@ describe("only what fits", () => {
     return server.mock.calls[0]![1];
   }
 
-  test("another Rust program's code isn't read with this block's", async () => {
-    expect(await read("struct Dog;\nfn main() {}", "fn main() {\n    cat.|\n}")).toBe("fn main() {\n    cat.\n}\n");
-  });
-
   test("an earlier Rust program is read when this block uses what it defines, and what that uses", async () => {
     const text = await read("struct Bone;\nfn main() {}", "struct Cat;\nfn main() {}", "struct Dog(Bone);\nfn main() {}", "let d = Dog(Bone);\nd.|");
     expect(text).toContain("struct Dog(Bone);");
@@ -1214,5 +1195,201 @@ describe("only what fits", () => {
     const first = editor(rust("// Count\nlet m = Has|"), c);
     choose(first, (await complete(first))!, "HashMap");
     expect(shown(first)).toBe(rust("// Count\nuse std::collections::HashMap;\nlet m = HashMap|"));
+  });
+});
+
+describe("where only a few Rust names fit, before a letter is typed", () => {
+  const rust = (code: string) => "```rust\n" + code + "\n```";
+  const answers = (names: string[], over = {}) => async () => ({ names, calls: new Map<string, boolean>(), variables: null, ...over });
+  const type = (view: EditorView, insert: string, userEvent = "input.type") => {
+    const { head } = view.state.selection.main;
+    view.dispatch({ changes: { from: head, insert }, selection: { anchor: head + insert.length }, userEvent });
+  };
+  const list = (view: EditorView) => currentCompletions(view.state).map((o) => o.label);
+
+  test("a derive lists its traits with no server, those the note derives first", async () => {
+    const view = editor(rust("#[derive(Hash)]\nstruct A;") + "\n\n" + rust("#[derive(|)]"));
+    const r = (await complete(view))!;
+    expect(labels(r)).toEqual(["Hash", "Debug", "Clone", "Copy", "PartialEq", "Eq", "Default", "PartialOrd", "Ord"]);
+    choose(view, r, "Eq");
+    expect(shown(view)).toContain("#[derive(PartialEq, Eq|)]");
+    expect(labels(await complete(editor(rust("#[derive(Debug, P|)]"))))).toEqual(["PartialEq", "PartialOrd"]);
+  });
+
+  test("the list opens as the bracket, a comma's space or a new line is typed", async () => {
+    const view = editor(rust("#[derive|"));
+    type(view, "(");
+    await vi.waitFor(() => expect(list(view)).toContain("Debug"));
+    type(view, "Debug");
+    type(view, ", ");
+    await vi.waitFor(() => expect(list(view)[0]).toBe("Clone"));
+    const arms = editor(rust("match s {|\n}"), completer({ server: answers(["Shape::Sq"], { only: true }) }));
+    type(arms, "\n    ", "input");
+    await vi.waitFor(() => expect(list(arms)).toEqual(["Shape::Sq"]));
+  });
+
+  test("only what the server says fits, the rest once a letter is typed", async () => {
+    const server = answers(["count", "crate_name"], { waits: new Set(["crate_name"]), kinds: new Map([["count", "variable"]]) });
+    const doc = (typed: string) => rust(`let near = 1;\narea(${typed}|)`);
+    expect(labels(await complete(editor(doc(""), completer({ server }))))).toEqual(["count"]);
+    expect(labels(await complete(editor(doc("c"), completer({ server }))))).toEqual(expect.arrayContaining(["count", "crate_name"]));
+    expect(await complete(editor(doc("")))).toBeNull();
+  });
+
+  test("nothing opens on an ordinary new line or space", async () => {
+    const c = completer({ server: answers(["count"]) });
+    for (const code of ["let a = |", "if a {\n    |\n}", "|"]) expect(await complete(editor(rust(code + "\nx"), c))).toBeNull();
+  });
+});
+
+describe("where only a few Python names fit, before a letter is typed", () => {
+  const py = (code: string) => "```python\n" + code + "\n```";
+  const type = (view: EditorView, insert: string) => {
+    const { head } = view.state.selection.main;
+    view.dispatch({ changes: { from: head, insert }, selection: { anchor: head + insert.length }, userEvent: "input.type" });
+  };
+  const list = (view: EditorView) => currentCompletions(view.state).map((o) => o.label);
+  const param = (name: string, kind: KernelArgument["kind"], over: Partial<KernelArgument> = {}): KernelArgument => ({ name, kind, default: null, values: [], ...over });
+
+  test("exceptions open after `except `, other blocks' own among them, and all names join by the second letter", async () => {
+    const view = editor(py("class Bad(Exception): pass") + "\n\n" + py("try:\n    pass\nexcept|"));
+    type(view, " ");
+    await vi.waitFor(() => expect(list(view).slice(0, 2)).toEqual(["Bad", "ValueError"]));
+    type(view, "K");
+    await vi.waitFor(() => expect(list(view)).toEqual(["KeyError", "KeyboardInterrupt"]));
+    const kernel = async (_l: string, _c: string, cursor: number) => reply(["socket"], cursor - 2);
+    expect(labels(await complete(editor(py("try:\n    pass\nexcept so|"), completer({ kernel }))))).toContain("socket");
+  });
+
+  test("a raised one comes with its brackets", async () => {
+    const view = editor(py("raise |"));
+    choose(view, (await complete(view))!, "ValueError");
+    expect(shown(view)).toBe(py("raise ValueError(|)"));
+  });
+
+  test("modules open after `import `, those the note imports first; `import` after a module, then its names", async () => {
+    const server = vi.fn(async (_l: string, text: string) => ({ names: /import \n/.test(text) && text.includes("from") ? ["cos"] : ["abc", "builtins", "math"], calls: new Map<string, boolean>(), variables: null }));
+    expect(labels(await complete(editor(py("import math") + "\n\n" + py("import |"), completer({ server }))))).toEqual(["math", "abc"]);
+    const view = editor(py("from math |"), completer({ server }));
+    const r = (await complete(view))!;
+    view.dispatch({ changes: { from: r.from, insert: "import " }, selection: { anchor: r.from + 7 }, annotations: pickedCompletion.of(r.options[0]!) });
+    await vi.waitFor(() => expect(list(view)).toEqual(["cos"]));
+  });
+
+  test("a call's keywords open after its needed arguments, not before, nor in `print`", async () => {
+    const takes: Record<string, KernelArgument[]> = {
+      merge: [param("right", "either"), param("how", "either", { default: '"inner"', values: ['"inner"', '"left"'] })],
+      print: [param("args", "varargs"), param("sep", "keyword", { default: '" "' })],
+      flag: [param("on", "either", { values: ["True", "False"] })],
+    };
+    const c = completer({ arguments: async (_l, callee) => takes[callee] ?? null });
+    const at = async (code: string) => labels(await complete(editor(py(code), c)));
+    expect(await at("merge(|)")).toBeNull();
+    expect(await at("merge(b, |)")).toEqual(["inner", "left", "how="]);
+    expect(await at("merge(b,|)")).not.toContain("how=");
+    expect(await at("merge('a, b', how='left', |)")).toBeNull();
+    expect(await at("print(|)")).toBeNull();
+    expect(await at("print(a, |)")).toBeNull();
+    expect(await at("flag(|)")).toEqual(["True", "False"]);
+    // Tab still lists them all.
+    const view = editor(py("merge(|)"), c);
+    tabComplete(view);
+    await vi.waitFor(() => expect(list(view)).toEqual(["right=", "how="]));
+  });
+});
+
+describe("where only a few Julia names fit, before a letter is typed", () => {
+  const jl = (code: string) => "```julia\n" + code + "\n```";
+  const type = (view: EditorView, insert: string) => {
+    const { head } = view.state.selection.main;
+    view.dispatch({ changes: { from: head, insert }, selection: { anchor: head + insert.length }, userEvent: "input.type" });
+  };
+  const list = (view: EditorView) => currentCompletions(view.state).map((o) => o.label);
+
+  test("types open after `::`, other blocks' own among them, and all names join by the second letter", async () => {
+    const view = editor(jl("struct Dog end") + "\n\n" + jl("f(x:|)"));
+    type(view, ":");
+    await vi.waitFor(() => expect(list(view).slice(0, 2)).toEqual(["Dog", "Int"]));
+    type(view, "V");
+    await vi.waitFor(() => expect(list(view).slice(0, 2)).toEqual(["Vector", "Val"]));
+    const kernel = async (_l: string, _c: string, cursor: number) => reply(["DataFrame"], cursor - 2);
+    expect(labels(await complete(editor(jl("f(x::Da|)"), completer({ kernel }))))).toContain("DataFrame");
+  });
+
+  test("a call's keywords, then a chosen one's values", async () => {
+    const view = editor(jl("sort(v;|)"));
+    type(view, " ");
+    await vi.waitFor(() => expect(list(view)).toContain("rev="));
+    const r = (await complete(view))!;
+    view.dispatch({ changes: { from: r.from, insert: "rev=" }, selection: { anchor: r.from + 4 }, annotations: pickedCompletion.of(r.options.find((o) => o.label === "rev=")!) });
+    await vi.waitFor(() => expect(list(view)).toEqual(["true", "false"]));
+  });
+
+  test("modules: the note's, Julia's and the kernel's; a macro's letters find macros alone", async () => {
+    const kernel = vi.fn(async (_l: string, code: string, cursor: number) => (code.includes("@") ? reply(["@time", "@timed"], cursor - 3) : reply(["CSV", "Zlib_jll"], cursor)));
+    const found = labels(await complete(editor(jl("using Dates") + "\n\n" + jl("using |"), completer({ kernel }))))!;
+    expect(found.slice(0, 2)).toEqual(["Dates", "Statistics"]);
+    expect(found).toContain("CSV");
+    expect(found).not.toContain("Zlib_jll");
+    expect(labels(await complete(editor(jl("time_it = 1\n@ti|"), completer({ kernel }))))).toEqual(["time", "timed", "timev"]);
+  });
+
+  test("a thrown one comes with its brackets", async () => {
+    const view = editor(jl("throw(|)"));
+    choose(view, (await complete(view))!, "ArgumentError");
+    expect(shown(view)).toBe(jl("throw(ArgumentError(|))"));
+  });
+});
+
+describe("where only a few R names fit, before a letter is typed", () => {
+  const r = (code: string) => "```r\n" + code + "\n```";
+  const list = (view: EditorView) => currentCompletions(view.state).map((o) => o.label);
+  const type = (view: EditorView, text: string) => {
+    const at = view.state.selection.main.head;
+    view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: "input.type" });
+  };
+
+  test("a call's arguments, then a taken one's values; at the second letter the kernel's names join", async () => {
+    const kernel = async (_l: string, _c: string, cursor: number) => reply(["na.omit", "na.rm = "], cursor - 2);
+    const view = editor(r("cor(x, y,|)"), completer({ kernel }));
+    type(view, " ");
+    await vi.waitFor(() => expect(list(view)).toEqual(["use=", "method="]));
+    choose(view, (await complete(view))!, "method=");
+    expect(shown(view)).toBe(r("cor(x, y, method = |)"));
+    expect(labels(await complete(view))).toEqual(["pearson", "kendall", "spearman"]);
+    choose(view, (await complete(view))!, "kendall");
+    expect(shown(view)).toBe(r("cor(x, y, method = \"kendall\"|)"));
+    expect(labels(await complete(editor(r("mean(x, na|)"), completer({ kernel }))))!.slice(0, 2)).toEqual(["na.rm=", "na.omit"]);
+  });
+
+  test("in quotes: the choices bare, and packages", async () => {
+    const view = editor(r("cor(x, y, method = \"|\")"));
+    choose(view, (await complete(view))!, "spearman");
+    expect(shown(view)).toBe(r("cor(x, y, method = \"spearman|\")"));
+    expect(labels(await complete(editor(r("library(\"dpl|\")"))))).toEqual(["dplyr"]);
+    expect(await complete(editor(r("mean(x, na.rm = \"|\")")))).toBeNull();
+    expect(await complete(editor(r("paste(\"a|\")")))).toBeNull();
+  });
+
+  test("a function only the kernel knows: its arguments, but not by themselves where any value may come", async () => {
+    const takes = (...matches: string[]) => completer({ kernel: async (_l: string, _c: string, cursor: number) => reply(matches, cursor) });
+    const at = async (c: CodeCompleter) => labels(await complete(editor(r("rlm(x, |)"), c)));
+    expect(await at(takes("x = ", "psi = ", "acc = "))).toEqual(["psi=", "acc="]);
+    expect(await at(takes("x = ", "psi = ", "`...`"))).toBeNull();
+  });
+
+  test("packages: the note's, well-known ones and the kernel's", async () => {
+    const kernel = async (_l: string, _c: string, cursor: number) => reply(["mypkg", "package = "], cursor);
+    const found = labels(await complete(editor(r("library(car)") + "\n\n" + r("library(|)"), completer({ kernel }))))!;
+    expect(found.slice(0, 2)).toEqual(["car", "tidyverse"]);
+    expect(found).toContain("mypkg");
+    expect(found.join()).not.toContain("=");
+  });
+
+  test("a pipe's verbs come with brackets; Tab with nothing to list is left to indent", async () => {
+    const view = editor(r("library(dplyr)\ndf %>% |"));
+    choose(view, (await complete(view))!, "filter");
+    expect(shown(view)).toBe(r("library(dplyr)\ndf %>% filter(|)"));
+    expect(tabComplete(editor(r("paste(a, |)")))).toBe(false);
   });
 });

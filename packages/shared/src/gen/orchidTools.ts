@@ -10,13 +10,9 @@ export const ORCHID_TOOLS = {
   note_links: { title: "Read note links", kind: "read", window: false },
   pdf_annotations: { title: "Read PDF annotations", kind: "read", window: true },
   read_pdf_pages: { title: "Read PDF pages", kind: "read", window: false },
-  extract_pdf_figure: { title: "Extract PDF figure", kind: "read", window: false },
   run_all_blocks: { title: "Run all code blocks", kind: "execute", window: true },
   restart_kernel: { title: "Restart kernel", kind: "execute", window: true },
   outline: { title: "Read outline", kind: "read", window: true },
   open_in_orchid: { title: "Open in Orchid", kind: "other", window: true },
   orchid_help: { title: "Read Orchid's guide", kind: "read", window: true },
-  audit_textbook_note: { title: "Check textbook", kind: "read", window: false },
-  fix_textbook_note: { title: "Clean up textbook", kind: "edit", window: false },
-  repair_textbook_passages: { title: "Repair textbook passages", kind: "edit", window: false },
 } as const;

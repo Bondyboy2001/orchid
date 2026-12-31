@@ -15,6 +15,11 @@ try {
         var parts = scrolled[i].getAttribute("data-snap-scroll").split(",");
         scrolled[i].scrollTop = Number(parts[0]) || 0;
         scrolled[i].scrollLeft = Number(parts[1]) || 0;
+        var line = scrolled[i].querySelector("[data-snap-top]");
+        if (line) {
+          scrolled[i].scrollTop +=
+            line.getBoundingClientRect().top - scrolled[i].getBoundingClientRect().top - Number(line.getAttribute("data-snap-top"));
+        }
       }
       setTimeout(function () {
         host.remove();

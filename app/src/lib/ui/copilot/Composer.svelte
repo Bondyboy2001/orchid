@@ -432,7 +432,7 @@
 <style>
   .composer {
     --ui-scale: var(--text-scale);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     flex-shrink: 0;
     padding: 4px 10px 6px;
   }
@@ -497,16 +497,15 @@
     max-width: min(100%, calc(240px * var(--ui-scale)));
     height: calc(26px * var(--ui-scale));
     padding: 0 4px 0 8px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-md);
-    background: var(--bg);
+    background: var(--soft);
     color: var(--fg);
     font-family: var(--font-ui);
   }
   /* An open file left out: offered to be sent again. */
   .context.left-out {
     padding-right: 8px;
-    border-style: dashed;
+    border: 1px dashed var(--border);
     background: none;
     color: var(--fg-muted);
     font: inherit;
@@ -518,13 +517,13 @@
   .page {
     flex-shrink: 0;
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .context .name {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   /* An image: the picture itself, in a square. */
   .context.image {
@@ -589,6 +588,8 @@
   .send,
   .stop {
     flex-shrink: 0;
+    width: var(--icon-box);
+    height: var(--icon-box);
   }
   .attach.on {
     background: var(--soft-hover);
@@ -634,7 +635,7 @@
     width: auto;
     padding: 0 var(--row-pad);
     font: inherit;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   .usage {
     display: flex;
@@ -648,7 +649,7 @@
     background: none;
     color: var(--danger);
     font: inherit;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     cursor: pointer;
   }
   .usage:enabled:hover {
@@ -697,7 +698,6 @@
     overflow-y: auto;
     scrollbar-width: thin;
     background: var(--bg-raised);
-    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-menu);
   }
@@ -731,6 +731,6 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     color: var(--fg-faint);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
 </style>

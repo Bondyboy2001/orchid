@@ -67,7 +67,13 @@ export function groupHighlightRects(
     blockId: r.blockId,
   });
 
-  const boxes = selected.filter(isValidRect).map(toPx).sort((a, b) => a.y - b.y || a.x - b.x);
+  // Text printed several times over itself, as some programs do for bold, is one box
+  const places = new Set<string>();
+  const isFirst = (r: HighlightBoxInput) => {
+    const place = [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 8)).join() + `,${r.blockId}`;
+    return !places.has(place) && Boolean(places.add(place));
+  };
+  const boxes = selected.filter(isValidRect).map(toPx).filter(isFirst).sort((a, b) => a.y - b.y || a.x - b.x);
   if (!boxes.length) return [];
 
   const obstacles = unselected.filter(isValidRect).map(toPx);
@@ -216,7 +222,8 @@ function runSliceRects(
   }
 
   // Several boxes for mixed-direction text; a run with a known font is always a single one
-  if (node && node.isConnected && !run.hanging && !run.font && frameBounds && frameBounds.width > 0 && frameBounds.height > 0) {
+  // A host that cuts text up in place leaves a shorter node here
+  if (node && node.isConnected && to <= node.length && !run.hanging && !run.font && frameBounds && frameBounds.width > 0 && frameBounds.height > 0) {
     const range = node.ownerDocument.createRange();
     range.setStart(node, from);
     range.setEnd(node, to);
@@ -343,6 +350,43 @@ export function computePageHighlightGeometry(
     rects: groupedLogical.map(toScreen),
     obstacles: unselectedLogical.map(toScreen),
   };
+}
+
+/** Widest gap between two runs of a line that is a space, in line heights. */
+const MAX_WORD_GAP = 1.5;
+
+/**
+ * The selected letters' own boxes in logical page coordinates, without the padding and grouping of
+ * the drawn highlight: one per run, reaching to the next run of its line when only a space is between.
+ */
+export function computePageTextBoxes(
+  layout: PageLayout,
+  start: { runIndex: number; offset: number },
+  end: { runIndex: number; offset: number },
+  dom?: PageDomIndex | null,
+  frameBounds?: FrameBounds,
+): NormalizedRect[] {
+  const boxes: NormalizedRect[] = [];
+  let last: { run: LayoutRun; box: NormalizedRect; whole: boolean } | null = null;
+  const aspect = frameBounds && frameBounds.width > 0 ? frameBounds.height / frameBounds.width : 1;
+  forEachRunSlice(
+    layout,
+    start.runIndex,
+    start.offset,
+    end.runIndex,
+    end.offset,
+    (run, from, to) => {
+      const rects = runSliceRects(run, from, to, dom?.nodesByRun.get(run.runIndex), frameBounds, layout.mainRotation);
+      if (last?.whole && last.run.lineId === run.lineId && !run.vertical && !run.rtl && from === 0 && rects.length) {
+        const gap = rects[0].x - rectRight(last.box);
+        if (gap > 0 && gap < last.box.height * MAX_WORD_GAP * aspect) last.box.width += gap;
+      }
+      for (const rect of rects) boxes.push({ ...rect });
+      last = rects.length ? { run, box: boxes[boxes.length - 1], whole: to === run.text.length } : null;
+    },
+    { includeBackground: start.runIndex === end.runIndex },
+  );
+  return boxes;
 }
 
 /** Backwards-compatible convenience returning only grouped rects. */

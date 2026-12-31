@@ -1,11 +1,12 @@
 import type { ChangeDesc, Range, Text } from "@codemirror/state";
-import { closeHoverTooltips, Decoration, EditorView } from "@codemirror/view";
+import { Decoration, EditorView } from "@codemirror/view";
 import { blankCode, fenceReader, hasFence } from "../noteText";
 import { isFollowClick } from "../platform";
 import { blockTargetStart } from "../state/navigation";
 import { isTextWasmReady, preloadTextWasm, tryScanReferencesWasm } from "../wasm/textWasm";
 import { flashRange } from "./flash";
 import { carriedIndex, changedLines, firstIndex, mapped } from "./mapped";
+import { closeAt, opensMathBlock } from "./syntax";
 
 interface Target {
   from: number;
@@ -193,14 +194,15 @@ export function scanLines(lines: Iterable<string>, found: ReferenceCollector) {
     offset += line.length + 1;
     if (fenced(line)) continue;
     const opening = /^[ \t>]*\$\$/.exec(line);
-    if (math < 0 && opening) math = start + opening[0].length - 2;
+    const opens = math < 0 && !!opening && opensMathBlock(line, opening[0].length - 2);
+    if (opens) math = start + opening[0].length - 2;
     if (math >= 0) {
       const tag = equation.exec(line);
       if (tag) found.formulaTag(math, tag[1] ?? tag[2]);
       for (const m of line.matchAll(eqLabel)) found.formulaLabel(math, m[1]);
-      const end = start + line.trimEnd().length;
-      if (end >= math + 4 && line.trimEnd().endsWith("$$")) {
-        found.formulaEnd(end - 2);
+      const close = closeAt(line, opens ? opening[0].length : 0);
+      if (close >= 0) {
+        found.formulaEnd(start + close);
         math = -1;
       }
       continue;
@@ -409,7 +411,7 @@ export const crossReferenceClicks = EditorView.domEventHandlers({
       history.set(view, ref);
       origins.set(target, history);
       const scrollPos = key.startsWith("F:") ? figureTopPos(doc, target.from) : target.from;
-      flashRange(view, target.from, target.to, [closeHoverTooltips, EditorView.scrollIntoView(scrollPos, { y: "center" })]);
+      flashRange(view, target.from, target.to, [EditorView.scrollIntoView(scrollPos, { y: "center" })]);
     }
     return true;
   },

@@ -311,6 +311,16 @@ test("an embed's URL is known at once once resolved, until files change", async 
   expect(knownEmbedUrl!("pic.png", "wiki")).toBeUndefined();
 });
 
+test("a text block isn't read as LaTeX, whose alias `tex` is in the word", async () => {
+  const inside = async (fence: string) => {
+    const doc = `\`\`\`${fence}\n$ cargo run 3\n\`\`\`\n`;
+    await preloadLanguages(doc, "a.md", false);
+    return ensureSyntaxTree(editor(doc).state, doc.length, 5000)!.resolveInner(doc.indexOf("cargo") + 1, 1).name;
+  };
+  for (const plain of ["text", "txt", "plaintext"]) expect(await inside(plain), plain).toBe("CodeText");
+  expect(await inside("latex")).not.toBe("CodeText");
+});
+
 test("a note's code languages, or a source file's, load before its editor draws", async () => {
   const note = "Text\n\n```rust\nfn main() {}\n```\n\n> ```go\n> package main\n> ```\n";
   const waiting = preloadLanguages(note, "a.md", false);
@@ -345,4 +355,9 @@ test("labelled Python writefile targets with quotes, append flags and implicit e
     const { state } = editor(doc);
     expect(ensureSyntaxTree(state, doc.length, 500)?.resolveInner(doc.indexOf("for x"), 1).name).toBe(expected);
   }
+});
+
+test("an address straight after a colon is an address, not an emoji code", () => {
+  const tree = ensureSyntaxTree(editor("See:https://e.com/a(b)").state, 22, 1000)!;
+  expect(tree.resolveInner(10, 1).name).toBe("URL");
 });

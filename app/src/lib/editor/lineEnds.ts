@@ -25,9 +25,8 @@ function markers(view: EditorView): RectangleMarker[] {
   const scroller = scrollDOM.getBoundingClientRect();
   const left = scroller.left - scrollDOM.scrollLeft;
   const top = scroller.top - scrollDOM.scrollTop;
-  // Where full-line highlights end, as drawSelection works it out.
-  const line = contentDOM.querySelector(".cm-line");
-  const right = contentDOM.getBoundingClientRect().right - (line ? parseInt(getComputedStyle(line).paddingRight) || 0 : 0);
+  // Where full-line highlights end: a plain line's padding (vite.ts selectionLayerPatches).
+  const right = contentDOM.getBoundingClientRect().right - 2;
   for (const to of candidates) {
     const end = view.coordsAtPos(to, -1);
     if (!end || end.left >= right) continue;

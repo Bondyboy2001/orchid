@@ -1,5 +1,5 @@
 // The agent programs the copilot runs (Devin, opencode for the model
-// served on the Omarchy PC, Command Code, Antigravity, and Codex, over
+// served on the Omarchy PC, Command Code, Antigravity, Codex and Claude, over
 // the Agent Client Protocol on stdio), the
 // models each may use, and its settings (the same for every vault).
 import type { ConfigChoice } from "./acp";
@@ -20,6 +20,9 @@ export interface AgentPreset {
   /** It passes the model an embedded file's text with no name or edges, so
    *  Orchid writes them round it. */
   bareEmbeds?: boolean;
+  /** It leaves MCP tools' schemas in files, which the model reads (a step)
+   *  before its first call of each: Orchid's instructions give them instead. */
+  toolsInFiles?: boolean;
   /** How to install it (shown when it isn't found). */
   install: string;
   /** How to sign in (shown when it says it needs to). */
@@ -114,6 +117,7 @@ const ANTIGRAVITY: AgentPreset = {
   id: "antigravity",
   name: "Antigravity",
   command: "agy acp",
+  toolsInFiles: true,
   install: "brew install --cask antigravity-cli",
   login: "agy login",
   prefix: "agy/",
@@ -132,8 +136,42 @@ const CODEX: AgentPreset = {
   offers: (models) => models,
 };
 
+/** The newest version of each family ("Opus 5.6", not "Opus 5.5"), and no
+ *  "Default", which is one of them again. */
+function newestVersions(models: ConfigChoice[]): ConfigChoice[] {
+  const newest = new Map<string, { model: ConfigChoice; version: number[] }>();
+  for (const model of models) {
+    if (model.value === "default") continue;
+    const digits = /\d+(?:\.\d+)*/.exec(model.name)?.[0] ?? "";
+    const family = model.name.replace(digits, "");
+    const version = digits.split(".").map(Number);
+    const other = newest.get(family)?.version;
+    const [major, minor = 0] = version;
+    if (!other || major > other[0] || (major === other[0] && minor > (other[1] ?? 0))) newest.set(family, { model, version });
+  }
+  return [...newest.values()].map(({ model }) => model);
+}
+
+/** Claude Code (`claude-agent-acp`): signed in with `claude auth login`. It
+ *  runs the installed `claude`, whose models are current, not the adapter's
+ *  own copy. The user's settings (CLAUDE.md, hooks, plugins) and their
+ *  account's connectors stay out, and of its tools it keeps those of use
+ *  here: every request describes them all (41k tokens, not 8k), and Orchid
+ *  allows whatever is asked. */
+export const CLAUDE: AgentPreset = {
+  id: "claude",
+  name: "Claude",
+  command: "claude-agent-acp",
+  env: { CLAUDE_CODE_EXECUTABLE: "claude", ENABLE_TOOL_SEARCH: "false", ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+  sessionMeta: { claudeCode: { options: { settingSources: [], tools: ["Bash", "Read", "Edit", "Write", "WebFetch", "WebSearch"] } } },
+  install: "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
+  login: "claude auth login",
+  prefix: "claude/",
+  offers: newestVersions,
+};
+
 /** In the order their models are listed. */
-export const AGENTS: AgentPreset[] = [DEVIN, OPENCODE, COMMAND_CODE, ANTIGRAVITY, CODEX];
+export const AGENTS: AgentPreset[] = [DEVIN, OPENCODE, COMMAND_CODE, ANTIGRAVITY, CODEX, CLAUDE];
 
 /** A model in the picker: its agent's id and the agent's own value. */
 export function modelKey(agent: string, value: string): string {
@@ -174,6 +212,8 @@ export interface CopilotSettings {
   unavailable: string[];
   /** User-configured ACP agents (e.g. Claude Code, Codex, Gemini CLI, local endpoints). */
   customAgents?: CustomAgentConfig[];
+  /** Agents turned off in Settings (ids): never started, their models not listed. */
+  off?: string[];
 }
 
 /** Built-in presets plus any user-configured custom ACP agents. */
@@ -190,6 +230,13 @@ export function allAgents(settings?: Pick<CopilotSettings, "customAgents">): Age
       offers: (models) => models,
     }));
   return [...AGENTS, ...custom];
+}
+
+/** The agents not turned off (all of them, should none be left). */
+export function agentsOn(settings: Pick<CopilotSettings, "customAgents" | "off">): AgentPreset[] {
+  const all = allAgents(settings);
+  const on = all.filter((a) => !settings.off?.includes(a.id));
+  return on.length ? on : all;
 }
 
 /** Bump when the models `offers` builds change (added, renamed, filtered
@@ -218,6 +265,7 @@ export function loadSettings(storage: KeyValueStore | null): CopilotSettings {
     const surveyedAt = record<number>(saved.surveyedAt);
     const staleCatalog = saved.catalogVersion !== CATALOG_VERSION;
     const recentModels = strings(saved.recentModels);
+    const off = strings(saved.off);
     const efforts = staleCatalog ? {} : record<ConfigChoice[]>(saved.efforts);
     return {
       agent,
@@ -231,6 +279,7 @@ export function loadSettings(storage: KeyValueStore | null): CopilotSettings {
       unavailable: strings(saved.unavailable),
       ...(recentModels.length ? { recentModels } : {}),
       ...(customAgents?.length ? { customAgents } : {}),
+      ...(off.length ? { off } : {}),
     };
   } catch {
     return freshSettings();

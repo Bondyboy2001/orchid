@@ -144,7 +144,9 @@ export function pinchZoom(scroller: HTMLElement, sheet: HTMLElement, zoom: Pinch
       const gaps = gapsTo[i] - gapsTo[at];
       const pageTop = anchorTop + gaps + (pagesTo[i] - pagesTo[at]) * p.by;
       const page = pages[i];
-      if (pageTop < top + height && pageTop + heights[i] * p.by > top) {
+      // In view where it belongs, or where the stretch alone would put it.
+      const stretched = pageTop + gaps * (p.by - 1);
+      if (Math.min(pageTop, stretched) < top + height && Math.max(pageTop, stretched) + heights[i] * p.by > top) {
         page.style.transform = `translateY(${gaps * (1 / p.by - 1)}px)`;
         moved.add(page);
       } else if (moved.delete(page)) page.style.transform = "";

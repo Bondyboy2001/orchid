@@ -12,41 +12,6 @@ async function openNotebook(page: Page, text: string, name = "Stats") {
 
 const outputs = (page: Page) => page.locator(".cell-output");
 
-test("environment setup selects the open file's folder and offers native languages", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.externalWrite("Native/main.cc", "int main() { return 0; }\n"));
-  await tree(page).getByRole("button", { name: "Native", exact: true }).click();
-  await tree(page).getByRole("button", { name: "main.cc", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "main Close main", selected: true })).toBeVisible();
-  await runCommand(page, "Configure environment");
-
-  const dialog = page.getByRole("dialog", { name: "Environment" });
-  const languages = dialog.getByRole("radiogroup", { name: "Language" });
-  await expect(dialog.getByText("Native", { exact: true })).toBeVisible();
-  await expect(languages.getByRole("radio", { name: "C++", exact: true })).toBeChecked();
-  await expect(dialog.getByLabel("C++ standard")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Customize" }).click();
-  await expect(dialog.getByLabel("C++ standard")).toHaveValue("c++20");
-  await languages.getByRole("radio", { name: "C", exact: true }).click();
-  await expect(dialog.getByLabel("C standard")).toHaveValue("c17");
-  await languages.getByRole("radio", { name: "Rust", exact: true }).click();
-  await expect(dialog.getByLabel("Rust edition")).toHaveValue("2024");
-  await dialog.getByLabel("Crates (one per line)").fill("serde");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-
-  const settings = await page.evaluate(() => window.__orchidMock!.folderEnvSettings("Native", "rust"));
-  expect(settings).toEqual({ version: "2024", packages: "serde", detected: [], configured: true });
-
-  await page.evaluate(() => window.__orchidMock!.externalWrite("Native/Examples.notebook", "---\nlanguage: rust\n---\n\n```rust\n```\n"));
-  await openNote(page, "Examples");
-  await runCommand(page, "Configure environment");
-  await expect(languages.getByRole("radio", { name: "Rust", exact: true })).toBeChecked();
-  await expect(dialog.getByRole("list", { name: "Crates" }).getByText("serde", { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Customize" }).click();
-  await expect(dialog.getByLabel("Crates (one per line)")).toHaveValue("serde");
-});
-
 test("unfolding the last notebook heading keeps it in place", async ({ page }) => {
   const intro = Array.from({ length: 50 }, (_, i) => `Paragraph ${i}\n\n`).join("");
   const cells = Array.from({ length: 30 }, (_, i) => fence(`value${i} = ${i}`)).join("");
@@ -111,18 +76,6 @@ test("a cell waiting for input doesn't hold up the cells after it; answered, wha
   await expect(uses.locator(".body")).toHaveText("42\n");
 });
 
-test("switching languages keeps a headerless notebook headerless", async ({ page }) => {
-  await openNotebook(page, "# Sums\n\n" + fence("x = 1"));
-  await page.getByRole("button", { name: "Python", exact: true }).click();
-  const picker = page.getByRole("dialog", { name: "Notebook language" });
-  for (const name of ["Rust", "C", "C++"]) {
-    await expect(picker.getByRole("button", { name, exact: true })).toBeVisible();
-  }
-  await picker.getByRole("button", { name: "Julia" }).click();
-  await expect(page.getByRole("button", { name: "Julia", exact: true })).toBeVisible();
-  await expect.poll(() => fileText(page, "Stats.notebook")).toBe("# Sums\n\n```julia\nx = 1\n```\n\n");
-});
-
 test("a large notebook opens and scrolls quickly", async ({ page }) => {
   const cells = Array.from({ length: 400 }, (_, i) => `v${i} = ${i}\nprint(v${i})`);
   await openDemo(page);
@@ -154,20 +107,6 @@ test("a notebook looks like Pluto: no reading view, no fences, output under its 
   await expect(page.locator(".cm-content")).toHaveAttribute("contenteditable", "true");
 });
 
-test("typing can't break a cell's fences; Backspace in an empty cell leaves it", async ({ page }) => {
-  await openNotebook(page, notebook("x = 1", ""));
-  await page.locator(".cm-content").getByText("x = 1").click();
-  await page.keyboard.press("Home");
-  await page.keyboard.press("Backspace");
-  const empty = (await page.locator(".cm-codeblock-first").last().boundingBox())!;
-  await page.mouse.click(empty.x + empty.width / 3, empty.y + empty.height / 2);
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("```python\nx = 1\n```\n\n```python\n\n```");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.press("Backspace");
-  await expect(page.locator(".cm-line.cm-codeblock")).toHaveCount(2);
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("```python\nx = 1\n```\n\n```python\n\n```");
-});
-
 test("clicking into an empty cell shows the caret there", async ({ page }) => {
   await openNotebook(page, notebook("x = 1", ""));
   await page.locator(".cm-content").getByText("x = 1").click();
@@ -193,7 +132,7 @@ test("the text around the cells is edited as a note's: click anywhere and type",
   await page.keyboard.press("Enter");
   await page.keyboard.type("Some *words*.");
   await expect.poll(() => fileText(page, "Stats.notebook")).toBe(
-    "---\nlanguage: python\n---\n# Sums so far\n\n```python\nx = 1\n```\n\n```python\ny = 2\n```\n\n## Next\nSome *words*.",
+    "---\nlanguage: python\n---\n\n# Sums so far\n\n```python\nx = 1\n```\n\n```python\ny = 2\n```\n\n## Next\nSome *words*.",
   );
   // Off the caret's line, the heading is drawn as one.
   await expect(page.locator(".cm-content .cm-line", { hasText: "Next" })).not.toContainText("##");
@@ -205,7 +144,7 @@ test("the text around the cells is edited as a note's: click anywhere and type",
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("End");
   await page.keyboard.type("A");
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("```python\nx = 1A\n```\n\nbetween\n\n```python\ny = 2\n```");
+  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("```python\nx = 1A\n```\nbetween\n```python\ny = 2\n```");
   // A fence typed in text would swallow the cells below: it's refused.
   await page.locator(".cm-content").getByText("words").click();
   await page.keyboard.press("End");
@@ -230,15 +169,6 @@ test("a notebook normally hides its frontmatter, and typing goes only into cells
   await page.keyboard.type("Z");
   await expect.poll(() => fileText(page, "Stats.notebook")).toContain("---\nQ\n# Sums\n\n```python\nx = 1\n```");
   expect(await fileText(page, "Stats.notebook")).not.toContain("Z");
-});
-
-test("typing before the caret is put anywhere goes after the frontmatter", async ({ page }) => {
-  // Just opened, the caret is at the start of the file.
-  await openNotebook(page, notebook("x = 1"));
-  await expect(page.locator(".cm-content")).toBeFocused();
-  await page.keyboard.type("W");
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("---\nW\n# Sums\n");
-  await expect(page.locator(".cm-content")).not.toContainText("language");
 });
 
 test("a click anywhere on a line of code puts the caret on it, under an output", async ({ page }) => {
@@ -271,10 +201,10 @@ test("a heading typed above a new notebook's cell stays, even one naming the not
   const cell = (await page.locator(".cm-codeblock-first").boundingBox())!;
   await page.mouse.click(cell.x + 40, cell.y - 10);
   await page.keyboard.type("# Exercises");
-  // Leaving it tidies its blank lines; a notebook shows no title above it,
-  // so a heading naming it is its own.
+  // A notebook shows no title above it, so a heading naming it is its own.
+  await page.keyboard.press("ControlOrMeta+s");
   await tree(page).getByRole("button", { name: "Welcome", exact: true }).click();
-  await expect.poll(() => fileText(page, "exercises.notebook")).toBe("# Exercises\n\n```python\n\n```\n");
+  await expect.poll(() => fileText(page, "exercises.notebook")).toBe("\n# Exercises\n\n```python\n\n```\n");
   // And it stays when the notebook is opened again.
   await openNote(page, "exercises");
   await expect(page.locator(".cm-content")).toContainText("Exercises");
@@ -293,34 +223,7 @@ test("a notebook left for another note in its tab opens again where it was left"
   await tree(page).getByRole("button", { name: "Welcome", exact: true }).click();
   await openNote(page, "Long");
   await page.keyboard.type("1");
-  // (Leaving it tidies its blank lines.)
-  const lines = (t: string) => t.replace(/\n+/g, "\n");
-  await expect.poll(async () => lines(await fileText(page, "Long.notebook"))).toBe(lines(before.replace("§", "§1")));
-});
-
-test("a cell is formatted when the caret leaves it, and saved so", async ({ page }) => {
-  await openNotebook(page, notebook("x=1+2", "y = 3"));
-  await page.locator(".cm-content").getByText("x=1+2").click();
-  await page.keyboard.press("End");
-  await page.keyboard.type("*4");
-  await expect(page.locator(".cm-content")).toContainText("x=1+2*4"); // not while in it
-  await page.locator(".cm-content").getByText("y = 3").click();
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("```python\nx = 1 + 2 * 4\n```");
-});
-
-test("markdown prose outside code cells is formatted when the caret leaves it", async ({ page }) => {
-  await openNotebook(page, notebook("x = 1", "y = 2"));
-  await page.locator(".cm-content").getByText("Sums").click();
-  await page.keyboard.press("End");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("Intro");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("- • item");
-  // Not tidied while the caret is still in that prose span.
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("# Sums\nIntro\n- • item");
-  // Moving into a code cell tidies the edited prose span.
-  await page.locator(".cm-content").getByText("x = 1").click();
-  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("# Sums\n\nIntro\n- item\n\n```python\nx = 1\n```");
+  await expect.poll(() => fileText(page, "Long.notebook")).toBe(before.replace("§", "§1"));
 });
 
 test("a long notebook's code is coloured without waiting for the background parser", async ({ page }) => {
@@ -342,4 +245,38 @@ test("a long notebook's code is coloured without waiting for the background pars
   const code = page.locator(".cm-line", { hasText: "return" });
   await expect(code.filter({ hasText: "text 14" }).last()).toBeInViewport();
   await expect.poll(() => code.last().locator("span[class]").count()).toBeGreaterThan(0);
+});
+
+test("a cell's language button makes it text, which never runs, and back", async ({ page }) => {
+  await openNotebook(page, "```python\nx = 41\n```\n\n```python\nfail\n```\n\n```python\ny = 1\n```\n");
+  await page.locator(".cell-run").nth(1).click();
+  await expect(outputs(page)).toHaveCount(1);
+  await expect(page.locator(".cell-language .logo")).toHaveCount(3);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-nb1.png` });
+
+  await page.locator(".cell-language").nth(1).click();
+  const dialog = page.getByRole("dialog", { name: "Block language" });
+  await expect(dialog.getByRole("option").first()).toHaveText("Text");
+  await expect(dialog.getByRole("option", { name: "TOML" })).toHaveCount(1);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-nb2.png` });
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(outputs(page)).toHaveCount(0);
+  await expect(page.locator(".cell-run")).toHaveCount(2);
+  // Drawn as a cell still: its fence stays out of sight.
+  await expect(page.locator(".cm-content")).not.toContainText("```");
+  await expect.poll(() => fileText(page, "Stats.notebook")).toContain("\n\n```text\nfail\n```\n\n");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-nb3.png` });
+
+  await runCommand(page, "Run all cells");
+  await expect(outputs(page)).toHaveCount(2);
+
+  await page.locator(".cm-content").getByText("fail").click();
+  await page.keyboard.type("z");
+  await runCommand(page, "Change block language");
+  await expect(dialog.getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("rust");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".cell-run").nth(1)).toBeVisible();
+  await expect.poll(() => fileText(page, "Stats.notebook")).toMatch(/```rust\n.*z.*\n```\n/);
 });

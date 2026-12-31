@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { discardPdfs, flushPdfs, holdPdfs, pdfFor, pdfGeneration, raisePdf, trackPdf, trackPdfFlush, waitPdfWrite, writePdf } from "./pdfPanes";
+import { discardPdfs, flushPdfs, holdPdfs, pdfFor, pdfGeneration, raisePdf, reloadPdf, trackPdf, trackPdfFlush, waitPdfWrite, writePdf } from "./pdfPanes";
+import type { Backend } from "../ipc";
 import type { PdfHandle } from "../pdf/host";
 
 /** A PDF view's handle; `log` records what is asked of it, as `name:what`. */
@@ -11,7 +12,7 @@ function view(name: string, log: string[]): PdfHandle {
     discard: async () => void log.push(`${name}:discard`),
     keep: () => void log.push(`${name}:keep`),
     fileChanged: (bytes) => void log.push(`${name}:reload ${bytes.join()}`),
-    hold: (ms, grow) => void log.push(`${name}:hold ${ms} ${grow}`),
+    hold: (ms) => void log.push(`${name}:hold ${ms}`),
     page: () => 1,
     goTo: () => {},
     pageTexts: async () => [],
@@ -50,11 +51,11 @@ describe("PDFs on screen", () => {
     expect(pdfFor("Paper.pdf")).toBeNull();
   });
 
-  test("a sidebar sliding holds every PDF on screen, one under another too", () => {
+  test("a sidebar being dragged holds every PDF on screen, one under another too", () => {
     const log: string[] = [];
     const stops = [trackPdf("Paper.pdf", view("left", log)), trackPdf("Paper.pdf", view("right", log), false), trackPdf("Book.pdf", view("book", log))];
-    holdPdfs(250, 260);
-    expect(log.sort()).toEqual(["book:hold 250 260", "left:hold 250 260", "right:hold 250 260"]);
+    holdPdfs(250);
+    expect(log.sort()).toEqual(["book:hold 250", "left:hold 250", "right:hold 250"]);
     for (const stop of stops) stop();
   });
 
@@ -160,5 +161,20 @@ describe("PDFs on screen", () => {
     finishFlush();
     await wait;
     expect(log).toEqual(["flush:done", "wait:done"]);
+  });
+
+  test("a PDF changed by something else is shown anew in every view, after a write under way", async () => {
+    const log: string[] = [];
+    const [left, right] = [view("left", log), view("right", log)];
+    const stops = [trackPdf("Synced.pdf", left), trackPdf("Synced.pdf", right)];
+    const backend = { pdfOpenRange: async () => ({ length: 2, initialData: Uint8Array.of(8, 9) }) } as unknown as Backend;
+    const before = pdfGeneration("Synced.pdf");
+    const write = writePdf("Synced.pdf", left, async () => Uint8Array.of(1));
+    await Promise.all([write, reloadPdf(backend, "Synced.pdf")]);
+    expect([log[0], ...log.slice(1).sort()]).toEqual(["right:reload 1", "left:reload 8,9", "right:reload 8,9"]);
+    expect(pdfGeneration("Synced.pdf")).toBe(before + 2);
+    for (const stop of stops) stop();
+    await reloadPdf(backend, "Synced.pdf"); // not on screen: nothing to do
+    expect(pdfGeneration("Synced.pdf")).toBe(before + 2);
   });
 });

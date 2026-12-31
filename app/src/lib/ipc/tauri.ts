@@ -3,9 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { errorMessage } from "../primitives/errorMessage";
 import { decodeTypeset } from "@orchid/shared/typeset";
 import {
-  type AgentExit, type LeanReading, type BatchCellResult, type CopilotToolCall, type CopilotToolsCommand, type Backend, BackendError, type CellExit, type CellOutput, type CmdError, type CsvEdit, type DeadLink, type ExportedOutputs, type FolderEnv, type Formatted, type Heading, type HeadingMatch, type Imported, type JupyterNotebook, type KernelArgument, type KernelCompletions, type LinkHealth, type LspExit, type LspServer, type MatchCount, type MergeWriteOutcome, type NoteVersion, type OpenRequest, type RenameReport, type ReplaceReport, type ResolvedLink, type Reverted, type RunExit, type Trashed, type TurnFile,
+  type AgentExit, type LeanReading, type BatchCellResult, type CopilotToolCall, type CopilotToolsCommand, type Backend, BackendError, type CellExit, type CellOutput, type CmdError, type CsvEdit, type DeadLink, type ExportedOutputs, type Formatted, type Heading, type HeadingMatch, type Imported, type JupyterNotebook, type KernelArgument, type KernelCompletions, type LinkHealth, type LspExit, type LspServer, type MatchCount, type MergeWriteOutcome, type NoteVersion, type OpenRequest, type RenameReport, type ReplaceReport, type ResolvedLink, type Reverted, type RunExit, type Trashed, type TurnFile,
   type RunOutput, type Scene, type ScreenPoint, type WindowPlace, type SearchHit, type ExactSearch, type SwitchMatch, type Symbols, type TableMeta, type TableWindow, type TagCount, type TreeEntry,
-  type BrowserTarget, type PagePlace, type PdfAnnotationEntry, type PdfOutlineEntry, type PdfPageSize, type PdfPagesResult, type PdfContext, type TextbookPreview, type PdfTextRun, type SourcePlace,
+  type BrowserTarget, type PagePlace, type PdfAnnotationEntry, type PdfOutlineEntry, type PdfPageSize, type PdfPagesResult, type PdfContext, type PdfTextRun, type SourcePlace,
   type VaultEvent, type VaultInfo, type TerminalTheme, type WriteOutcome, type StateScope, type VaultStateFiles, type CssSnippet, type DiagnosticsReport,
   type LiveWeb, type LiveWebAsk, type LiveWebClip, type LiveWebFound, type LiveWebSaved, type LiveWebState,
 } from "./backend";
@@ -38,10 +38,12 @@ function watchDragScale() {
 /** Listen to an event emitted to this window only (without eagerly bundling
  *  `@tauri-apps/api/window` + `webview` into the startup chunk). */
 function listenWindow<T>(event: string, handler: (e: { payload: T }) => void) {
-  const label = (globalThis as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } })
-    .__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main";
-  return listen<T>(event, handler, { target: { kind: "WebviewWindow", label } });
+  return listen<T>(event, handler, { target: { kind: "WebviewWindow", label: windowLabel() } });
 }
+
+const windowLabel = () =>
+  (globalThis as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } })
+    .__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main";
 
 const toBackendError = (e: unknown) => new BackendError(isCmdError(e) ? e : { kind: "internal", message: errorMessage(e) });
 
@@ -163,13 +165,9 @@ export class TauriBackend implements Backend {
     const raw = utf8.decode(await call<ArrayBuffer>("bibliography_keys", { path }));
     return raw ? raw.split("\n") : [];
   }
-  noteHashes(paths: string[]) { return call<(string | null)[]>("note_hashes", { paths }); }
   async readNoteLines(path: string, line: number, limit?: number) {
     const data = await call<ArrayBuffer>("read_note_lines", { path, line, limit });
     return new TextDecoder("utf-8", { ignoreBOM: true }).decode(data);
-  }
-  reformatOutputs(note: string, changes: { at: number; language: string; code: string; out: string }[]) {
-    return call<void>("reformat_outputs", { note, changes });
   }
   async readNote(path: string) {
     const raw = utf8.decode(await (take(this.startupFiles()?.notes, path) ?? call<ArrayBuffer>("read_note", { path })));
@@ -204,8 +202,10 @@ export class TauriBackend implements Backend {
     // it's still the one opened; if it isn't, the whole file.
     const check = Math.min(kept, KEPT_CHECK);
     const from = kept - check;
-    if (kept > 0 && (await callRaw<boolean>("replace_file", bytes.subarray(from), { ...headers, from: String(from), check: String(check) }))) return;
-    await callRaw<boolean>("replace_file", bytes, headers);
+    type Done = "no" | "written" | "merged";
+    const done = kept > 0 ? await callRaw<Done>("replace_file", bytes.subarray(from), { ...headers, from: String(from), check: String(check) }) : "no";
+    if (done !== "no") return done === "merged";
+    return (await callRaw<Done>("replace_file", bytes, kept > 0 ? { ...headers, "keep-added": "1" } : headers)) === "merged";
   }
   importFile(src: string, destDir: string) { return call<Imported>("import_file", { src, destDir }); }
   trashRemovedImages() { return call<void>("trash_removed_images"); }
@@ -275,6 +275,11 @@ export class TauriBackend implements Backend {
       if (e.payload.length > 0) listener(e.payload);
     });
   }
+  async onPdfWritten(listener: (path: string) => void) {
+    return listen<{ path: string; window: string }>("pdf-written", ({ payload }) => {
+      if (payload.window !== windowLabel()) listener(payload.path);
+    });
+  }
   async onQuitRequested(listener: () => void) {
     return listenWindow("quit-requested", () => listener());
   }
@@ -283,9 +288,6 @@ export class TauriBackend implements Backend {
   pastePlain() { return call<void>("paste_plain"); }
   richPaste(html: string) { return call<string | null>("rich_paste", { html }); }
   pasteAsterFigures(path: string, keys: string[]) { return call<Record<string, string>>("paste_aster_figures", { path, keys }); }
-  textbookPreview(path: string, text: string, removeOutputs: boolean) {
-    return call<TextbookPreview>("textbook_preview", { path, text, removeOutputs });
-  }
   openWindow(path: string, place?: WindowPlace) {
     return call<string>("open_window", { path, place });
   }
@@ -305,14 +307,6 @@ export class TauriBackend implements Backend {
     return `page://localhost/${path.split("/").map(encodeURIComponent).join("/")}`;
   }
   mediaUrl(path: string) { return convertFileSrc(path); }
-  folderEnvSettings(path: string, language: string) {
-    return call<FolderEnv>("folder_env_settings", { path, language });
-  }
-
-  setupFolderEnv(path: string, language: string, version: string, packages: string) {
-    return call<void>("setup_folder_env", { path, language, version, packages });
-  }
-
   runFile(path: string, runId: number, onOutput: (output: RunOutput) => void, compile = false) {
     return call<RunExit>("run_file", { path, runId, compile, onOutput: channelTo(onOutput) });
   }
@@ -346,6 +340,9 @@ export class TauriBackend implements Backend {
   printPage(path: string) {
     return call<ArrayBuffer>("print_page", { path }).then((buf) => new Uint8Array(buf));
   }
+  printHtml(html: string) {
+    return call<ArrayBuffer>("print_html", { html }).then((buf) => new Uint8Array(buf));
+  }
   cellLanguages() { return call<string[]>("cell_languages"); }
   runCell(note: string, language: string, code: string, cellId: number, onOutput: (output: CellOutput) => void, ahead?: string[], answers?: string[], was?: string, rustWarnings?: boolean) {
     return call<CellExit>("run_cell", { note, language, code, cellId, ahead: ahead ?? null, answers: answers ?? null, was: was ?? null, rustWarnings, onOutput: channelTo(onOutput) });
@@ -372,15 +369,8 @@ export class TauriBackend implements Backend {
   analyzeCells(language: string, codes: string[]) { return call<(Symbols | null)[]>("analyze_cells", { language, codes }); }
   formatCode(path: string, language: string, code: string, cell: boolean, wait = true) { return call<string | null>("format_code", { path, language, code, cell, wait }); }
   formatCells(path: string, language: string, codes: string[], wait = true) { return call<Formatted[]>("format_cells", { path, language, codes, wait }); }
-  formatFolderBatch(path: string, language: string, codes: string[]) {
-    return call<Formatted[] | null>("format_cells", { path, language, codes, folderBatch: true });
-  }
   formatConfig(path: string) { return call<string>("format_config", { path }); }
-  async loadOutputs(note: string, snapshot = false) {
-    if (snapshot) {
-      const data = await call<ArrayBuffer>("load_outputs", { note, snapshot });
-      return data.byteLength ? utf8.decode(data) : null;
-    }
+  async loadOutputs(note: string) {
     const buf = await (take(this.startupFiles()?.outputs, note) ?? call<ArrayBuffer>("load_outputs", { note }));
     return buf.byteLength === 0 ? null : utf8.decode(buf);
   }
@@ -537,6 +527,7 @@ export class TauriBackend implements Backend {
   websiteClipSave(folder: string, title: string, markdown: string) {
     return call<string>("website_clip_save", { folder, title, markdown });
   }
+  websiteClipFinish(path: string) { return call<void>("website_clip_finish", { path }); }
   vaultAvailable() { return call<boolean>("vault_available"); }
   rescan() { return call<void>("rescan"); }
   async setZoom(factor: number) {

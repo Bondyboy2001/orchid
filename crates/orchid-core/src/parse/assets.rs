@@ -93,32 +93,36 @@ pub(crate) fn clean_local_target(
     }
 }
 
-/// Extract a top-level `source:` PDF filename/path from YAML frontmatter
-/// (e.g. `source: "Understanding Deep Learning.pdf"`).
+/// The local file a note's frontmatter says it is of: a top-level `link:` or
+/// `source:`, as `[text](path)`, `[[name]]` or a plain name or path.
 pub(crate) fn extract_frontmatter_source(text: &str) -> Option<String> {
     let fm = frontmatter::split(text)?;
-    for line in fm.yaml.lines() {
-        let Some(rest) = line.strip_prefix("source:") else {
-            continue;
-        };
-        let raw = rest.trim();
-        let unquoted = raw
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+    fm.yaml.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if !key.eq_ignore_ascii_case("link") && !key.eq_ignore_ascii_case("source") {
+            return None;
+        }
+        let raw = value.trim();
+        let raw = ['"', '\'']
+            .iter()
+            .find_map(|&q| raw.strip_prefix(q)?.strip_suffix(q))
             .unwrap_or(raw)
             .trim();
-        if let Some(target) = clean_local_target(unquoted, false, false) {
-            return Some(target);
+        if let Some((_, path)) = raw.split_once("](") {
+            return clean_local_target(path.strip_suffix(')')?, true, false);
         }
-    }
-    None
+        let name = raw
+            .strip_prefix("[[")
+            .and_then(|r| r.strip_suffix("]]"))
+            .map_or(raw, |r| r.split('|').next().unwrap_or(r));
+        clean_local_target(name, false, false)
+    })
 }
 
 /// Extract all Markdown image/link targets (including reference-style images
 /// `![alt][ref]` and query-string URLs), HTML media/embed/link targets,
 /// Obsidian wikilinks/embeds (`![[...]]`, `[[...]]`), and any frontmatter
-/// `source:` value in a single pass, skipping code blocks and inline code.
+/// `link:` or `source:` value in a single pass, skipping code blocks and inline code.
 pub(crate) fn extract_note_assets(text: &str) -> (Vec<AssetRef>, Option<String>) {
     let source = extract_frontmatter_source(text);
     let base = frontmatter::split(text).map_or(0, |fm| fm.body_start);

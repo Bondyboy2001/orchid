@@ -291,8 +291,6 @@ export class QuickSwitcher {
   #recent: () => string[];
   #files: () => readonly string[];
   #seq = 0;
-  #timer: ReturnType<typeof setTimeout> | null = null;
-  #cancelWait: (() => void) | null = null;
 
   constructor(backend: Backend, recent: () => string[], files: () => readonly string[]) {
     this.#backend = backend;
@@ -331,12 +329,6 @@ export class QuickSwitcher {
   async setQuery(query: string) {
     this.query = query;
     const seq = ++this.#seq;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
-    this.#cancelWait?.();
-    this.#cancelWait = null;
     // Those that still match stay till the answer comes, so the list doesn't
     // jump with every letter.
     this.headings = query.trim().length < 2 ? [] : this.headings.filter((h) => matchSpans(query, h.text));
@@ -349,15 +341,6 @@ export class QuickSwitcher {
     // frontmatter aliases and its own ranking.
     this.items = localSwitchItems(query, this.#files(), 50);
     this.selected = 0;
-    const proceed = await new Promise<boolean>((resolve) => {
-      this.#cancelWait = () => resolve(false);
-      this.#timer = setTimeout(() => {
-        this.#timer = null;
-        this.#cancelWait = null;
-        resolve(true);
-      }, 45);
-    });
-    if (!proceed || seq !== this.#seq) return;
     await Promise.all([this.#askFiles(query, seq), this.#askHeadings(query, seq)]);
   }
 

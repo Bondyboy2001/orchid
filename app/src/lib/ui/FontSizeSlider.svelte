@@ -125,7 +125,7 @@
     text-align: center;
   }
   .a.small {
-    font-size: 11px;
+    font-size: var(--type-xs);
   }
   .a.big {
     font-size: 17px;

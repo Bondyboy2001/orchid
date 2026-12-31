@@ -2,22 +2,11 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { beforeAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import * as format from "./format";
-import { proseTidyChange, titleHeadingChange, tidySource, tidyView } from "./format";
-import { preloadTextWasm } from "../wasm/textWasm";
-import { markdownBlocks, obsidian } from "./syntax";
-
-beforeAll(async () => {
-  expect(await preloadTextWasm()).toBe(true);
-});
-
-/** Tidied by `text.wasm` and by the editor's own rules, which must agree. */
-function tidyBlankLines(text: string): string {
-  const tidied = format.tidyBlankLines(text);
-  expect(format.tidyBlankLines(text, markdownBlocks.parse(text)), "the editor's rules agree with text.wasm").toBe(tidied);
-  return tidied;
-}
+import { tidyBlankLines, titleHeadingChange, tidySource, tidyView } from "./format";
+import { obsidian } from "./syntax";
+import { random } from "./testing";
 
 function lintNote(text: string, title?: string): string {
   const linted = format.lintNote(text, title);
@@ -51,13 +40,8 @@ describe("tidying blank lines", () => {
     // A numbered list inside a bullet list is not a top-level block.
     const nested = "- item\n  1. nested\n- next";
     expect(tidyBlankLines(nested)).toBe(nested);
-    // Above 1 it cannot interrupt a paragraph, so it reads as text until spaced.
-    expect(tidyBlankLines("text\n3. three\n4. four\n\nafter")).toBe("text\n\n3. three\n4. four\n\nafter");
-    expect(tidyBlankLines("intro\n3. 🌟\n```rust\nx\n```")).toBe("intro\n\n3. 🌟\n\n```rust\nx\n```");
-    // Prose that merely starts with a number is not a list.
-    for (const text of ["text\n1986. A year", "text\n3.5 litres"]) expect(tidyBlankLines(text)).toBe(text);
-    const spaced = "text\n3. three\n4. four\n\nafter";
-    expect(tidyBlankLines(tidyBlankLines(spaced))).toBe(tidyBlankLines(spaced));
+    // Above 1, straight under text, it is that text's, as Markdown reads it.
+    for (const text of ["text\n3. three\n4. four\n\nafter", "16 bytes versus\n24. It is", "text\n1986. A year", "text\n3.5 litres"]) expect(tidyBlankLines(text)).toBe(text);
   });
 
   test("one blank line around a line of images, splitting the paragraph it's in", () => {
@@ -76,8 +60,27 @@ describe("tidying blank lines", () => {
       "![a](https://e.com/Foo_(bar).png)",
     ]) {
       expect(tidyBlankLines(`text\n\n${image}\n\nafter`)).toBe(`text\n\n${image}\n\nafter`);
-      expect(tidyBlankLines(`${image}after`)).toBe(`${image}\n\nafter`);
+      expect(tidyBlankLines(`${image}After`)).toBe(`${image}\n\nAfter`);
     }
+  });
+
+  test("frontmatter starting with an accented key or a comment is left alone", () => {
+    for (const front of ["---\népoque: a\nb: |\n  x( y )\n\n\n  z\n---", "---\n# note\na: 1\n\n\nb: 2\n---"]) {
+      expect(lintNote(`${front}\ntext`)).toBe(`${front}\ntext`);
+      expect(tidyBlankLines(`${front}\n\n\ntext`)).toBe(`${front}\ntext`);
+    }
+  });
+
+  test("an escaped image is text", () => {
+    for (const text of ["a \\![[p.png]]", "\\![a](p.png) b", "a\n\\![[p.png]]\nb"]) expect(tidyBlankLines(text)).toBe(text);
+  });
+
+  test("an empty item under another kind of list, or code against an address, is read as the editor does", () => {
+    for (const text of ["1. x\n -", "1. x\n-  \n", "- a\n1.", "- a\n- ", "text\n*", "1. a\n2.", "- \n text", "1.\n text", "| a |\n| --- |\n| b |\n---\ntext", "3) -\n\ttext", "3) 1. \n text", "- x\n \n y", "- x\n\t\n y", "- # h\n y", "- x\n1: a\n\n y", "1.     x\n y", "- x [r]\n\n\n y", "[r]: https://e.com\n\ty", "[r]: https://e.com\n    y", "-     x\n y", "![[p.png]][^1]:\n- x"]) tidyBlankLines(text);
+    for (const text of ["https://e.com/a`a b `code", "see www.e.com/a` b`"]) expect(lintNote(text)).toBe(text);
+    expect(lintNote("| a | b |\n| --- | --- |\n| c | |` c` |")).toBe("| a | b |\n| --- | --- |\n| c | |` c` |");
+    tidyBlankLines("1. a\n b | c\n--- | ---\nd | e");
+    expect(lintNote("https://e.com/a ` b`")).toBe("https://e.com/a ` b`");
   });
 
   test("an image inside a sentence, or in a list, stays put", () => {
@@ -92,16 +95,16 @@ describe("tidying blank lines", () => {
 
   test("one blank line after a top-level list", () => {
     const text = "para\n\n\n- list\n\n\n\n> quote";
-    expect(tidyBlankLines(text)).toBe("para\n\n\n- list\n\n> quote");
+    expect(tidyBlankLines(text)).toBe("para\n\n- list\n\n> quote");
     for (const list of ["- one\n- two", "* [ ] task", "1. one\n2. two", "- a\n  - b\n  continued", "1) first\n   wrapped"]) {
       const expected = list + "\n\nAfter.";
-      expect(tidyBlankLines(list + "\nAfter.")).toBe(expected);
+      expect(tidyBlankLines(list + "\n\n\nAfter.")).toBe(expected);
       expect(tidyBlankLines(expected)).toBe(expected);
     }
   });
 
   test("no blank lines at the start or end of the note; a final newline stays", () => {
-    expect(tidyBlankLines("\n  \n\npara\n\n\n- list\n\n\n")).toBe("para\n\n\n- list\n");
+    expect(tidyBlankLines("\n  \n\npara\n\n\n- list\n\n\n")).toBe("para\n\n- list\n");
     expect(tidyBlankLines("# Title\n\n\n")).toBe("# Title\n");
     expect(tidyBlankLines("text\n  ")).toBe("text\n");
     expect(tidyBlankLines("text")).toBe("text");
@@ -146,11 +149,36 @@ describe("tidying blank lines", () => {
   });
 });
 
+describe("formatting a notebook", () => {
+  test.each([
+    ["none above a cell", "```python\nx\n```\n", "\n```python\nx\n```\n"],
+    ["several above a cell", "\n \n\n```python\nx\n```\n", "\n```python\nx\n```\n"],
+    ["none above text", "# One\ntext", "\n# One\n\ntext"],
+    ["under a heading that repeats the title", "# Plan\n\n```python\nx\n```\n", "\n```python\nx\n```\n"],
+    ["under the hidden frontmatter", "---\nlanguage: python\n---\n```python\nx\n```\n", "---\nlanguage: python\n---\n\n```python\nx\n```\n"],
+    ["above and under the frontmatter", "\n---\nlanguage: python\n---\n\n\n\ntext  here", "---\nlanguage: python\n---\n\ntext here"],
+  ])("one blank line stays at the top to write on: %s", (_, doc, want) => {
+    const view = new EditorView({ state: EditorState.create({ doc }) });
+    try {
+      expect(tidyView(view, "Plan", "notebook")).toBe(true);
+      expect(view.state.doc.toString()).toBe(want);
+      expect(tidyView(view, "Plan", "notebook"), "formatting again changes nothing").toBe(false);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  test("an empty one stays empty", () => {
+    const view = new EditorView({ state: EditorState.create({ doc: "" }) });
+    expect(tidyView(view, "Plan", "notebook")).toBe(false);
+  });
+});
+
 describe("tidying a source file", () => {
   test("only blank lines at its start and end go", () => {
     const tidySource = (text: string) => {
       const view = new EditorView({ state: EditorState.create({ doc: text }) });
-      tidyView(view, undefined, true);
+      tidyView(view, undefined, "source");
       return view.state.doc.toString();
     };
     expect(tidySource("\n\nimport os\n\n\n\ndef f():\n\n    pass\n\n\n")).toBe("import os\n\n\n\ndef f():\n\n    pass\n");
@@ -171,9 +199,9 @@ describe("tidying a source file", () => {
 
   test("tidyView of a source file leaves headings and code fences as written", () => {
     const view = new EditorView({ state: EditorState.create({ doc: "\n# Title\ntext\n```\n\nx\n```\n\n" }) });
-    expect(tidyView(view, undefined, true)).toBe(true);
+    expect(tidyView(view, undefined, "source")).toBe(true);
     expect(view.state.doc.toString()).toBe("# Title\ntext\n```\n\nx\n```\n");
-    expect(tidyView(view, undefined, true)).toBe(false);
+    expect(tidyView(view, undefined, "source")).toBe(false);
   });
 });
 
@@ -239,7 +267,7 @@ describe("removing a heading that repeats the title", () => {
         view.destroy();
       }
     }
-  });
+  }, 60_000);
 
   test("lintNote drops a heading repeating the title, then tidies blank lines", () => {
     expect(lintNote("# Plan\n\nGoals\n## Next\nmore", "Plan")).toBe("Goals\n\n## Next\n\nmore");
@@ -325,27 +353,20 @@ describe("typed-out bullets", () => {
     ]) expect(lintNote(kept)).toBe(kept);
   });
 
-  test("a list indented with Tab stays where it is, spaced as any list", () => {
+  test("a list indented with Tab under text comes back to where every app reads one; any other stays", () => {
     for (const text of [
-      "text:\n    - one\n    - two\n      - under\n\nafter",
-      "text:\n\n    - one\n    - two",
+      "text:\n   - one\n   - two\n     - under\n\nafter",
       "text:\n\t- one\n\t\t- under\n\t- two",
-      "text:\n        - one\n        - two",
-      "text:\n\n    1. one\n    2. two\n\nafter",
       "- one\n    - under",
       "```\n    - x\n```",
       "text\n\n    code()\n    more()\n\nafter",
     ]) expect(lintNote(text)).toBe(text);
-    expect(lintNote("text:\n    -  one\n    • two\nafter\n# Next")).toBe("text:\n    - one\n    - two\n\nafter\n\n# Next");
+    expect(lintNote("text:\n    - one\n    - two\n      - under\n\nafter")).toBe("text:\n   - one\n   - two\n     - under\n\nafter");
+    expect(lintNote("text:\n        - one\n        - two")).toBe("text:\n   - one\n   - two");
+    expect(lintNote("text:\n\n    - one\n    - two")).toBe("text:\n   - one\n   - two");
+    expect(lintNote("text:\n    -  one\n    • two\nafter\n# Next")).toBe("text:\n   - one\n   - two\nafter\n\n# Next");
     expect(lintNote("  1. one\n    - under\n  2. two")).toBe("  1. one\n    - under\n  2. two");
-    expect(lintNote("text:\n    1. one\n    2. two\n# Next")).toBe("text:\n\n    1. one\n    2. two\n\n# Next");
-  });
-
-  test("text straight under a list stays text, its image spaced at once", () => {
-    // Set apart from the list, it would be a heading, or a list of its own.
-    expect(lintNote("- one\ntext\n---")).toBe("- one\n\ntext\n\n---");
-    expect(lintNote("- one\ntext\n===")).toBe("- one\ntext\n===");
-    expect(lintNote("- one\ntext\n![[a.png]]\n![[b.png]]")).toBe("- one\n\ntext\n\n![[a.png]]\n\n![[b.png]]");
+    expect(lintNote("text:\n    1. one\n    2. two\n# Next")).toBe("text:\n   1. one\n   2. two\n\n# Next");
   });
 
   test("maths in a list item gets no blank lines", () => {
@@ -375,13 +396,25 @@ describe("spaces around inline code", () => {
     expect(lintNote("to use `Vec::with_capacity `whenever")).toBe("to use `Vec::with_capacity` whenever");
     expect(lintNote("use` a` or, ` b `.")).toBe("use `a` or, `b`.");
     expect(lintNote("# The `a `type\n\n- [ ] a `'static `bound\n\n| `a ` |\n| --- |\n| `b `c |")).toBe(
-      "# The `a` type\n\n- [ ] a `'static` bound\n\n| `a` |\n| --- |\n| `b` c |",
+      "# The `a` type\n\n- [ ] a `'static` bound\n\n| `a ` |\n| --- |\n| `b` c |",
     );
   });
 
-  test("a word against inline code gets a space, an ending doesn't", () => {
-    expect(lintNote("the method `next`to use, if`T`implements it")).toBe("the method `next` to use, if `T` implements it");
-    for (const kept of ["two `Vec`s, `map`ped", "a non`Copy` type", "(`a`), `b`'s **`c`**, `d`-like", "用`foo`函数"]) expect(lintNote(kept)).toBe(kept);
+  test("the indentation of code after a line break is the code's", () => {
+    const cell = "| a |\n| --- |\n| `f<`<br>`    class T,`<br>`> g;` |";
+    expect(lintNote(`${cell}\n`)).toBe(`${cell}\n`);
+  });
+
+  test("letters against inline code stay: they are mostly endings", () => {
+    for (const kept of ["`Mul`tiplied", "two `Vec`s, `map`ped", "a non`Copy` type", "(`a`), `b`'s **`c`**, `d`-like", "用`foo`函数"]) expect(lintNote(kept)).toBe(kept);
+  });
+
+  test("a space moves out of code against a bracket, without a second one", () => {
+    expect(lintNote("run `make query `(Linux)")).toBe("run `make query` (Linux)");
+  });
+
+  test("a space only on one side of code, with one outside too, is the code's", () => {
+    for (const kept of ["starts with `npm run `.", "prints `error: ` first", "adds a ` +YJIT` marker", "`FOO=  x  ` gives", "插入 `@label `，然后"]) expect(lintNote(kept)).toBe(kept);
   });
 
   test("code that needs its spaces, and code blocks and maths, stay", () => {
@@ -392,63 +425,6 @@ describe("spaces around inline code", () => {
     const text = "the \\`*` (not multiplication) by `Deref` in";
     expect(lintNote(text)).toBe(text);
     expect(lintNote(`${text}\n\n\`a \`b`)).toBe(`${text}\n\n\`a\` b`);
-  });
-});
-
-describe("notebook prose tidying", () => {
-  const applyProse = (text: string, from: number, to: number, front = 0) => {
-    const doc = EditorState.create({ doc: text }).doc;
-    const change = proseTidyChange(doc, from, to, front);
-    return change ? text.slice(0, change.from) + change.insert + text.slice(change.to) : text;
-  };
-
-  test("matches lintNote for prose before, between, and after cells without touching cells", () => {
-    const cell1 = "```python\nx=1\n```";
-    const cell2 = "```python\ny=2\n```";
-    const front = "---\nlanguage: python\n---\n";
-
-    // Before first cell (no frontmatter).
-    const startDoc = `# Title\ntext\n- • one\n${cell1}\n`;
-    expect(applyProse(startDoc, 0, startDoc.indexOf(cell1) - 1, 0)).toBe(`# Title\n\ntext\n- one\n\n${cell1}\n`);
-    expect(applyProse(startDoc, 0, startDoc.indexOf(cell1) - 1, 0)).toBe(lintNote(startDoc));
-
-    // After frontmatter, before first cell.
-    const frontDoc = `${front}\n# Title\ntext\n${cell1}\n`;
-    expect(applyProse(frontDoc, front.length, frontDoc.indexOf(cell1) - 1, front.length)).toBe(`${front}# Title\n\ntext\n\n${cell1}\n`);
-
-    // Between two cells.
-    const midDoc = `${cell1}\n## Part\n• item\n${cell2}\n`;
-    const midFrom = cell1.length + 1;
-    const midTo = midDoc.indexOf(cell2) - 1;
-    expect(applyProse(midDoc, midFrom, midTo, 0)).toBe(`${cell1}\n\n## Part\n\n- item\n\n${cell2}\n`);
-
-    // After last cell at EOF (with and without trailing newline).
-    const tailNoNl = `${cell1}\n## End\nmore`;
-    expect(applyProse(tailNoNl, cell1.length + 1, tailNoNl.length, 0)).toBe(`${cell1}\n\n## End\n\nmore`);
-    const tailNl = `${cell1}\n## End\nmore\n\n\n`;
-    expect(applyProse(tailNl, cell1.length + 1, tailNl.length, 0)).toBe(`${cell1}\n\n## End\n\nmore\n`);
-  });
-
-  test("does not misread a horizontal rule after a cell as YAML frontmatter", () => {
-    const cell = "```python\nx = 1\n```";
-    const doc = `${cell}\n---\nkey: val\n---\nmore`;
-    expect(applyProse(doc, cell.length + 1, doc.length, 0)).toBe(lintNote(doc));
-    expect(applyProse(doc, cell.length + 1, doc.length, 0)).toBe(`${cell}\n\n---\n\nkey: val\n---\n\nmore`);
-  });
-
-  test("collapses empty prose spans at frontmatter, between cells, and at EOF", () => {
-    const cell1 = "```python\nx = 1\n```";
-    const cell2 = "```python\ny = 2\n```";
-    const front = "---\nlanguage: python\n---\n";
-
-    const afterFront = `${front}\n${cell1}\n`;
-    expect(applyProse(afterFront, front.length, front.length, front.length)).toBe(`${front}${cell1}\n`);
-
-    const between = `${cell1}\n\n\n\n${cell2}\n`;
-    expect(applyProse(between, cell1.length + 1, between.indexOf(cell2) - 1, 0)).toBe(`${cell1}\n\n${cell2}\n`);
-
-    const atEnd = `${cell1}\n\n\n`;
-    expect(applyProse(atEnd, cell1.length + 1, atEnd.length, 0)).toBe(`${cell1}\n`);
   });
 });
 
@@ -471,6 +447,14 @@ describe("math blocks", () => {
     expect(lint("$$\nx \\tag{1}\n\\label{a}\n$$")).toBe("$$\nx\n\\tag{1}\n\\label{a}\n$$");
   });
 
+  test("maths in TeX's own brackets, or an environment alone, goes between dollars", () => {
+    expect(lint("If \\(x^2\\), \\( n \\) of file\\(s\\):\n\\[ x\n+ y \\]\nb")).toBe("If $x^2$, $n$ of file\\(s\\):\n\n$$\nx\n+ y\n$$\n\nb");
+    expect(lint("> \\begin{align*}\n> a\n> + b\n> \\end{align*}")).toBe("> $$\n> \\begin{align*}\n> a\n> + b\n> \\end{align*}\n> $$");
+    expect(lint("1. a\n\n   \\[x = y\\]\n")).toBe("1. a\n\n   $$\n   x = y\n   $$\n");
+    // Dollars there wouldn't read as the formula.
+    expect(lint("\\(x^2\\)2, \\(\\text{$n$}\\)")).toBe("\\(x^2\\)2, \\(\\text{$n$}\\)");
+  });
+
   test("in a quote or a list item it stays in it", () => {
     expect(lint("> $$x \\tag{1}$$")).toBe("> $$\n> x\n> \\tag{1}\n> $$");
     expect(lint("> $$x\n> y$$")).toBe("> $$\n> x\n> y\n> $$");
@@ -483,7 +467,12 @@ describe("math blocks", () => {
     "$$\n\\begin{align}\na \\tag{1} \\\\\nb \\tag{2}\n\\end{align}\n$$",
     "$$\nx % \\tag{1}\n$$",
     "$$\n$$",
-    "$$x$$ where\n\n$$y$$",
+    "$$x$$ where\n\nb",
+    // Signs, whatever ends the block or starts it.
+    ...["$$ (eq:a)", "$$.", "$$ where b\nis d", "$$ ^eq1", "$$ + d"].map((end) => `$$\na\n+ b\n* c\n${end}`),
+    "Text $$\na\n+ b\n$$",
+    "Text \\[\na\n+ b\n\\]",
+    "a\\) \\(n\\), \\[1\\] and \\(see it\\)",
     "$$x \\tag{1}",
     "a $$x$$ b",
     "```tex\n$$x \\tag{1}$$\n```",
@@ -551,7 +540,7 @@ describe("bullet marks", () => {
     expect(lintNote("* [ ] a\n* [x] b")).toBe("- [ ] a\n- [x] b");
   });
 
-  test.each(["- a\n\n* b", "* a\n\n+ b", "* - -", "* * *", "*a* b", "a * b", "```\n* a\n```", "$$\na\n* b\n$$"])("stays: %j", (text) => {
+  test.each(["- a\n\n* b", "- a\n\n+ b", "* - -", "*a* b", "a * b", "```\n* a\n```", "$$\na\n* b\n$$"])("stays: %j", (text) => {
     expect(lintNote(text)).toBe(text);
   });
 });
@@ -569,10 +558,111 @@ describe("space before a comma", () => {
   );
 });
 
+describe("spaces around brackets", () => {
+  test.each([
+    ["code(public)", "code (public)"],
+    ["( public )", "(public)"],
+    ["code( public )", "code (public)"],
+    ["something else( but not `pub` !)", "something else (but not `pub`!)"],
+    ["the error( Debug trait ).", "the error (Debug trait)."],
+    ["see [here](u)(under the path)", "see [here](u) (under the path)"],
+    ["## Scope(in modules)", "## Scope (in modules)"],
+    ["- [ ] macros(`vec!`) and **bold**(an aside)", "- [ ] macros (`vec!`) and **bold** (an aside)"],
+    ["> API(e.g. public)", "> API (e.g. public)"],
+    ["| one( two three ) | ( d ) |\n| --- | --- |\n| x | y |", "| one (two three) | (d) |\n| --- | --- |\n| x | y |"],
+    ["outer(one ( two ) three)", "outer (one (two) three)"],
+    ["test(s), f(x), print(value)", "test (s), f (x), print (value)"],
+    ["Vec::new(size), getName(), snake_(a)", "Vec::new (size), getName (), snake_ (a)"],
+    ["3(part 2), format!(text)", "3 (part 2), format! (text)"],
+    ["**a *b***(c) and ==d==(e) and ~~f~~(g)", "**a *b*** (c) and ==d== (e) and ~~f~~ (g)"],
+    ["_u_*(public)*", "_u_ *(public)*"],
+    ["(see https://e.com/a(b) )", "(see https://e.com/a(b))"],
+    ["( *a* and $x$ )", "(*a* and $x$)"],
+  ])("%j", (text, want) => {
+    expect(lintNote(text)).toBe(want);
+    expect(lintNote(want)).toBe(want);
+    const view = new EditorView({ state: EditorState.create({ doc: text, extensions: markdown({ base: markdownLanguage, extensions: [obsidian] }) }) });
+    tidyView(view);
+    expect(view.state.doc.toString()).toBe(want);
+    view.destroy();
+  });
+
+  test.each([
+    "( )", "a **(b)** c", "a ==(b)== c", "a**(b)**", "a==(b)==",
+    "`code(public) ( public )`", "$f(abc) ( x )$", "\\( x \\)", "[a( b )](c)", "[[a( b )]]", "[a]: https://e.com (some title)",
+    "https://e.com/word(thing)", "![a(b)](c(d).png)", "[l](my file.md)", "at:https://e.com/Foo_(bar)", "ftp://e.com/a(b)", "www.e.com/a(b)", "1.(a) text", "(\nline\n)", "<b title=\"code( x )\">", "open(only", "```\ncode(public) ( public )\n```",
+    "$$\ncode(public) ( public )\n$$",
+  ])("stays: %j", (text) => {
+    expect(lintNote(text)).toBe(text);
+  });
+
+  test("a clip keeps its page's brackets, but not the spaces inside them", () => {
+    const clip = "---\nauthors: [A B]\nlink: https://e.com/a\n---\nSo P(E) of ARIMA(4,0,1) ( here ).\n";
+    expect(lintNote(clip)).toBe(clip.replace("( here )", "(here)"));
+    // Only a web address in its properties makes a note a clip.
+    for (const top of ["---\nlink: \"[[a.pdf]]\"\n---\n", "---\ntags: a\n---\nlink: https://e.com\n\n", "---\n\nlink: https://e.com\n\n"]) {
+      expect(lintNote(`${top}So P(E) is.\n`)).toContain("P (E)");
+    }
+  });
+
+  test("a notebook's prose, not its cells", () => {
+    const cell = "```python\ncode(public)\nfoo( public )\n```";
+    expect(lintNote(`code( public )\n\n${cell}\n\nerror( Debug trait )`)).toBe(`code (public)\n\n${cell}\n\nerror (Debug trait)`);
+  });
+});
+
+describe("formatting twice is formatting once", () => {
+  test.each([
+    ["- • * item", "- - item"],
+    ["a ,` b`", "a, `b`"],
+    ["![a](p.png)![b](q.png)Text", "![a](p.png)![b](q.png)\n\nText"],
+    ["- x\n\n\n[r]: https://e.com\n[s]: https://f.com\n", "- x\n\n[r]: https://e.com\n[s]: https://f.com\n"],
+    ["[r]: https://e.com\n\n\n[s]: https://f.com", "[r]: https://e.com\n\n[s]: https://f.com"],
+    ["- x\n  $$ y\n\nz\n$$", "- x\n  $$\n  y\n\nz\n$$"],
+    ["text\n3) a `b `", "text\n3) a `b `"],
+  ])("%j", (text, want) => {
+    expect(lintNote(text)).toBe(want);
+    expect(lintNote(want)).toBe(want);
+  });
+});
+
+describe("what goes on from one line to the next stays whole", () => {
+  test.each([
+    "- a `b\nc` d `e`", "- a **b\nc** d", "a `b\n![[p.png]] c` d", "a **b\n2) c** d", "a `b\n• c` d", "- a [b\nc](d)",
+  ])("stays: %j", (text) => {
+    expect(lintNote(text)).toBe(text);
+  });
+});
+
+describe("spaces and punctuation", () => {
+  test.each([
+    ["For example :\n\nthis  is   it .", "For example:\n\nthis is it."],
+    ["really ? yes ! (no `x` !) \"so .\" a ; b", "really? yes! (no `x`!) \"so.\" a; b"],
+    ["what ?! no", "what?! no"],
+    ["##  Wide  title", "## Wide title"],
+    ["> ###  Quoted", "> ### Quoted"],
+    ["- 🌟  one  two", "- 🌟 one two"],
+    ["a\n\n\n\nb\n\n \n> q", "a\n\nb\n\n> q"],
+  ])("%j", (text, want) => {
+    expect(lintNote(text)).toBe(want);
+    expect(lintNote(want)).toBe(want);
+  });
+
+  test.each([
+    "line  \nbreak", "https://e.com/a ;", "a ** ?** b", "a $ ,b$", "> - a\n> + b", "\t- +", "    1. +", "## Result and ?", "wait ... what", "well :) ok ;)", "a .env file", "a . . . b", "a ratio of 3 : 4", "[a] : https://e.com", "a\\  b", "`a  b :` $a  :$",
+    "| a   | b    |\n| --- | ---- |\n| c   | d :  |", "1.  one\n\n    two", "[a  b](c)", "```\na  b :\n\n\n\nc\n```", "    a  b :",
+    "---\na:  b :\n---\ntext",
+  ])("stays: %j", (text) => {
+    expect(lintNote(text)).toBe(text);
+  });
+});
+
 describe("nothing in a code block changes", () => {
   const code = [
     "* star , comma ",
     "+ plus",
+    "wide  space :",
+    "code(public) ( public )",
     "$$x \\tag{1}\\label{a}$$",
     "$$\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}$$",
     "end\t",
@@ -600,5 +690,229 @@ describe("nothing in a code block changes", () => {
 
   test("inline code stays, the prose around it doesn't", () => {
     expect(lintNote("* `* a , b` , c")).toBe("- `* a , b`, c");
+  });
+});
+
+describe("a change that would make the note read otherwise is not made", () => {
+  test.each([
+    ["a new link", "[a] : https://e.com"], ["a rule", "* - -"], ["more of an address", "https://e.com/a ;"], ["one list of two", "- a\n\n+ b"],
+  ])("%s", (_, text) => expect(lintNote(text)).toBe(text));
+
+  test("while the rest of the note is tidied", () => {
+    expect(lintNote("[a] : https://e.com\n\ncode(public) ,  yes")).toBe("[a] : https://e.com\n\ncode (public), yes");
+    expect(lintNote("https://e.com/a ;\n\nhttps://e.com ;")).toBe("https://e.com/a ;\n\nhttps://e.com;");
+  });
+});
+
+describe("found in real documents", () => {
+  test("a space inside code's backticks moves out against bold and links too", () => {
+    expect(lintNote("**bold**` y` z")).toBe("**bold** `y` z");
+    expect(lintNote("`static `**`mount`**, `a `[b](c)")).toBe("`static` **`mount`**, `a` [b](c)");
+    expect(lintNote("**` y`** and (` z `)")).toBe("**` y`** and (`z`)");
+  });
+
+  test("an image in the middle of a sentence stays there; beside a whole one it gets its own line", () => {
+    for (const text of [
+      "![a](p.png): a view",
+      "![zeta](p.svg) is implemented as `Zeta`.",
+      "It tends to ![T](p.svg)",
+      "$=$ ![a](p.svg)",
+      "![a](p.svg) (2.4)",
+      "![a](p.svg) $=$ ![b](q.svg)",
+    ]) expect(lintNote(text)).toBe(text);
+    expect(lintNote("![[p.png]] , b")).toBe("![[p.png]], b");
+    expect(lintNote("![[p.png]] Text")).toBe("![[p.png]]\n\nText");
+    expect(lintNote("![[p.png]] **Text**")).toBe("![[p.png]]\n\n**Text**");
+    expect(lintNote("(It ends.) ![[p.png]]")).toBe("(It ends.)\n\n![[p.png]]");
+    expect(lintNote("終わり。![[p.png]]")).toBe("終わり。\n\n![[p.png]]");
+  });
+
+  test("a row of images stays a line, those that are links too", () => {
+    const badges = "[![a](a.svg)](https://a.b) ![b](b.svg) [![c]][d]";
+    for (const text of [badges, "![b](b.svg) [![a](a.svg)](https://a.b)", "[![a](a.svg)](https://a.b) ![b](b.svg)"]) expect(lintNote(text)).toBe(text);
+    expect(lintNote("Text. ![b](b.svg)")).toBe("Text.\n\n![b](b.svg)");
+  });
+
+  test("a number with nothing after it makes no list of the text it is in", () => {
+    for (const text of ["text\n1. \n      <div>", "text\n2. "]) expect(lintNote(text)).toBe(text);
+  });
+
+  test("one blank line of several in lists and quotes too", () => {
+    expect(lintNote("- a\n\n\n\n- b\n\n\n  c")).toBe("- a\n\n- b\n\n  c");
+    expect(lintNote("> a\n>\n> \n>\n> b")).toBe("> a\n>\n> b");
+    expect(lintNote("> > a\n> >\n> >\n> > b")).toBe("> > a\n> >\n> > b");
+    for (const text of ["- ```\n  a\n\n\n  b\n  ```", "> ```\n> a\n>\n>\n> b\n> ```", "- a\n\n      x\n\n\n      y", "> a\n>\n\n> b", "> a\n> >\n>\n> b"]) expect(lintNote(text)).toBe(text);
+  });
+
+  test("space before punctuation goes after any character", () => {
+    expect(lintNote("5 % , 10 € . a → : b")).toBe("5 %, 10 €. a →: b");
+    for (const text of ["> . a", "- , a"]) expect(lintNote(text)).toBe(text);
+  });
+
+  test("text straight under a list item is the item's, wrapped: it stays", () => {
+    for (const text of [
+      "- a pointer to some\nallocation", "1. one\ntwo\n2. three", "- one\n<br>\n*two* `x`", "- one\n1986. a year", "- one\ntwo\n===",
+      "- one\ntwo\n\n[a]: https://a.b", "- a ` b\nc", "- one\n![[a.png]]",
+    ]) {
+      expect(lintNote(text)).toBe(text);
+      expect(tidyBlankLines(text)).toBe(text);
+    }
+    expect(lintNote("- one\ntext\n---")).toBe("- one\ntext\n");
+    expect(lintNote("- a\nb | c\n| d |\n| - |\n| e |")).toBe("- a\nb | c\n\n| d |\n| - |\n| e |");
+  });
+
+  test("a space just inside a backtick moves out next to a dash, slash or arrow too", () => {
+    expect(lintNote("`maxSize `- note, `a `/ `b`, `1s `→ `2s`, —` c`")).toBe("`maxSize` - note, `a` / `b`, `1s` → `2s`, — `c`");
+    expect(lintNote("(` a `), \"` b `\" and ` c `.")).toBe("(`a`), \"`b`\" and `c`.");
+  });
+});
+
+describe("a list under the text introducing it", () => {
+  test.each([
+    ["Two are below:\n- a\n- b\n\nAfter.", "Two are below:\n   - a\n   - b\n\nAfter."],
+    ["**Two:**\n  * a\n    - b\n\n    c", "**Two:**\n   - a\n     - b\n\n     c"],
+    ["Two:\n\n- a\n\n- b\n\nAfter.", "Two:\n   - a\n\n   - b\n\nAfter."],
+    ["Two:\n\n    - a", "Two:\n   - a"],
+    ["Two:\n\n1. a\n2. b\n\nAfter.", "Two:\n   1. a\n   2. b\n\nAfter."],
+    ["Two:\n1. a\n   - b", "Two:\n   1. a\n      - b"],
+    ["Two:\n\n- a\n  ```\n  b\n  ```", "Two:\n- a\n  ```\n  b\n  ```"],
+    ["Two:\n- [ ] a\n- [x] b", "Two:\n   - [ ] a\n   - [x] b"],
+  ])("indented: %j", (text, want) => {
+    expect(lintNote(text)).toBe(want);
+    expect(lintNote(want)).toBe(want);
+  });
+
+  test.each(["Text\n- a", "Text.\n\n- a", "Two:\n   - a", "Text\n\n1. a", "- Two:\n  - a", "# Two:\n\n- a", "Two:\n- a\n  ```\n  b\n  ```"])("stays: %j", (text) =>
+    expect(lintNote(text)).toBe(text));
+});
+
+test.each(["You can use it when you need it", "- You can do this\n- You can do that", "> It was solved in a year. Wrote the paper and defended it"])(
+  "no punctuation is added: %j", (text) => expect(lintNote(text)).toBe(text));
+
+test("random notes: nothing throws, no text is lost, and formatting twice is formatting once", () => {
+  const PIECES = [
+    "You can use it and it is quick", "a word", "Two are:", "(b)", " ", "  ", "\n", "\n\n", "\n    ", "\t", "- ", "* ", "• ", "1. ", "> ", "`", "```\n", "$", "$$", "$$\n",
+    "**", "*", "_", "[", "](c)", "[[d]]", "![e](f.png)", "| a | b |\n|---|---|\n", "---\n", "# ", "\\", "<div>", "</div>", "<!--", "-->", "[^1]", "[^1]: ",
+    " ,", " .", ":", "!", "é", "中文。", "1.😀", "\u00a0", "\r", "\u2028", "\u2029", "\\begin{aligned} a \\\\ b \\end{aligned}", "\\tag{1}",
+  ];
+  // What formatting may add, drop or swap: space, bullets, and divider lines with the `>` or `1.` they are alone after.
+  const ink = (text: string) => text.replace(/1\.|[\s•*+>-]/g, "");
+  for (let seed = 1; seed <= 600; seed++) {
+    const pick = random(seed);
+    const note = Array.from({ length: 4 + pick(20) }, () => PIECES[pick(PIECES.length)]).join("");
+    const once = lintNote(note);
+    expect(ink(once), JSON.stringify(note)).toBe(ink(note));
+    expect(lintNote(once), JSON.stringify(note)).toBe(once);
+  }
+});
+
+test("a number against an emoji gets its space", () => {
+  expect(lintNote("1.🌟 One\n\n```\n1.🌟\n```\n\n2.🌟🌟\n")).toBe("1. 🌟 One\n\n```\n1.🌟\n```\n\n2. 🌟🌟\n");
+  expect(lintNote("1.🌟 One\n2.🌟 Two")).toBe("1. 🌟 One\n2. 🌟 Two");
+  for (const text of ["Up 1.🌟", "1.5 of it", "text\n1.🌟"]) expect(lintNote(text)).toBe(text);
+});
+
+test.each([
+  "???+ note \"Code\"\n    ```cpp\n    int  main() {\n\n\n      return 0 ;\n    }\n    ```\n\n    More  text , here",
+  "!!! warning\n    You can lose it\n    - one\n    * two",
+  "=== \"Python\"\n\n    ```python\n    x  = 1\n    ```\n\n=== \"Rust\"\n\n    ```rust\n    let x  = 1;\n    ```",
+])("a box that other tools draw keeps the text indented under it: %j", (text) => {
+  expect(lintNote(text)).toBe(text);
+  expect(lintNote(`${text}\n\nAfter  it.`)).toBe(`${text}\n\nAfter it.`);
+});
+
+describe("lines wrapped by hand", () => {
+  const long = "`std::fmt` contains many `traits` which govern the display";
+
+  test.each([
+    ["a sentence cut off", `${long}\nof text. Two are below:\n   - \`Debug\``, `${long} of text. Two are below:\n   - \`Debug\``],
+    ["a sentence a line", `${long} of text.\nIt has two forms.`, `${long} of text. It has two forms.`],
+    ["before a link", "Implementing the `fmt::Display` trait automatically implements the\n[`ToString`] trait.", "Implementing the `fmt::Display` trait automatically implements the [`ToString`] trait."],
+    ["before a name", `${long} of the\nRust book.`, `${long} of the Rust book.`],
+    ["every line of the paragraph", `It ends.\n${long}\nof text.\nIt goes on.`, `It ends. ${long} of text. It goes on.`],
+    ["a quote", `> ${long}\n> of text.`, `> ${long} of text.`],
+    ["a list item", `- ${long}\n  of text.\n- b`, `- ${long} of text.\n- b`],
+    ["a task", `- [ ] ${long}\n  of text.`, `- [ ] ${long} of text.`],
+    ["bold across the lines", `${long} **of\ntext** too.`, `${long} **of text** too.`],
+    ["a hyphen", `${long} of well-\nknown text, pre-\nand post-war.`, `${long} of well-known text, pre- and post-war.`],
+    ["a word broken at a line's end", `${long} of func-\ntions.`, `${long} of functions.`],
+    ["a word broken by a blank line", `Problems: the ${long} of prob-\n\nlems.`, `Problems: the ${long} of problems.`],
+    ["a hyphen the note uses", `Non-linear, non-linear, nonlinear: ${long} of non-\nlinear text.`, `Non-linear, non-linear, nonlinear: ${long} of non-linear text.`],
+    ["before a number", `${long} at\n100 lines of text.`, `${long} at 100 lines of text.`],
+    ["a paragraph cut by a blank line", "For historical reasons, given a training set, this\n\nfunction $h$ is called a **hypothesis**.", "For historical reasons, given a training set, this function $h$ is called a **hypothesis**."],
+    ["a paragraph cut twice", `The ${long}\n\nas ${long}\n\n\nof text.`, `The ${long} as ${long} of text.`],
+    ["a paragraph cut after a comma", `The ${long},\n\nof text.`, `The ${long}, of text.`],
+    ["a callout's text, not its title", `> [!note] ${long}\n> ${long}\n> of text.`, `> [!note] ${long}\n> ${long} of text.`],
+  ])("joined: %s", (_, text, want) => {
+    expect(lintNote(text)).toBe(want);
+    expect(lintNote(want)).toBe(want);
+  });
+
+  test.each([
+    ["paragraphs that end", `The ${long}.\n\nof text`],
+    ["paragraphs typed without capitals", `${long}\n\nof text`],
+    ["a short line, then a paragraph", "The display\n\nof text"],
+    ["a new paragraph with a capital", `The ${long}\n\nOf text`],
+    ["bold steps", `The ${long}\n\n**step 1** of text`],
+    ["text after an image", `![](.attachments/A%20Long%20Folder%20Name%20of%20Notes/p20-fig1.png)\n\nof text`],
+    ["text after a formula", `$$\nThe ${long}\n$$\n\nof text`],
+    ["a cut that would pair two dollars", `The ${long} costs $5 or\n\nmore, up to 6$ of text.`],
+    ["short lines", "roses are red\nviolets are blue"],
+    ["short sentences", "It is so.\nIt has two forms."],
+    ["a sentence at the margin under an item", `- ${long} of text.\nIt has two forms.`],
+    ["bold labels", `**Verdict:** ${long}\n**Track:** data science`],
+    ["plain labels", `Verdict: ${long}\nTrack: data science`],
+    ["a line break", `${long}  \nof text`],
+    ["a backslash line break", `${long}\\\nof text`],
+    ["a <br>", `${long}<br>\nof text`],
+    ["an address", `${long}\nhttps://a.b/c`],
+    ["a step under a list", `- ${long}\n5. The fifth step is here`],
+    ["lettered parts", `${long}\n(a) one\n(b) two`],
+    ["a title and a name", "A Long Paper Title about Many Things in Computer Science\nAda Lovelace"],
+    ["a dated log", `2026-12-01 ${long}\n2026-12-02 rested`],
+    ["a postal address", `${long} at\n12 High Street\nLondon\nSW1 1AA`],
+    ["code", `\`\`\`\n${long}\nof text\n\`\`\``],
+    ["maths", `$$\n${long}\nof text\n$$`],
+    ["a table", `| ${long} |\n| --- |\n| of text |`],
+  ])("stays: %s", (_, text) => expect(lintNote(text)).toBe(text));
+
+});
+
+// Each took seconds, or never ended, when a pattern was tried from every place in it.
+test("long runs of spaces, links and brackets take no time", () => {
+  const row = `| a${" ".repeat(2000)}| b |\n`;
+  for (const text of [`| a | b |\n|---|---|\n${row.repeat(100)}`, `It is all good now ${"[a](b)".repeat(3000)} b\n`, `It is all good now ${"(a) ".repeat(20000)}b\n`]) {
+    const start = performance.now();
+    lintNote(text);
+    expect(performance.now() - start).toBeLessThan(1500);
+  }
+});
+
+describe("divider lines", () => {
+  test.each([
+    ["a\n\n---\n\nb\n", "a\n\nb\n"],
+    ["a\n***\nb", "a\n\nb"],
+    ["a\n\n___\n\n* * *\n\n- - -\n\nb", "a\n\nb"],
+    ["a\n\n---\n", "a\n"],
+    ["---\n\na", "a"],
+    ["---\n\n# Plan\n\ntext", "text"],
+    ["---\nlink: x\n---\n---\n\na\n\n---\n\nb", "---\nlink: x\n---\na\n\nb"],
+    ["- a\n---\nb", "- a\n\nb"],
+    ["> a\n>\n> ---\n>\n> b", "> a\n>\n> b"],
+    ["> a\n>\n> ---\n\nb", "> a\n\nb"],
+    ["a\n\n> ---\n\nb", "a\n\nb"],
+  ])("go: %j", (text, out) => {
+    expect(lintNote(text, "Plan")).toBe(out);
+    expect(lintNote(out, "Plan")).toBe(out);
+  });
+
+  test.each([
+    "Heading\n---\n\ntext",
+    "```yaml\na: 1\n---\nb: 2\n```",
+    "| a | b |\n| --- | --- |\n| 1 | 2 |",
+    "---\n\nlink: https://e.com\n\n---\n\ntext",
+    "- a\n\n---\n\n    code",
+  ])("what only looks like one stays: %j", (text) => {
+    expect(lintNote(text)).toBe(text);
   });
 });

@@ -1,5 +1,6 @@
 // Obsidian syntax for @lezer/markdown: [[wikilinks]], ![[embeds]],
-// ==highlights==, %%comments%%, $inline$ and $$block$$ math, YAML frontmatter. The parse tree
+// ==highlights==, %%comments%%, $inline$ and $$block$$ math (TeX's own \( \), \[ \] and
+// \begin{align} too), YAML frontmatter. The parse tree
 // drives highlighting, live preview and link following.
 import { defineLanguageFacet, ensureSyntaxTree, foldNodeProp, Language, languageDataProp } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
@@ -14,6 +15,8 @@ const BANG = 33; // !
 const EQUALS = 61; // =
 const PERCENT = 37; // %
 const DOLLAR = 36; // $
+const BACKSLASH = 92; // \
+const OPEN_PAREN = 40; // (
 const Punctuation = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~\p{P}\p{S}]/u;
 
 /** `[[target|alias]]` starting at `pos` (the first `[`), or -1. */
@@ -34,12 +37,30 @@ function wikilink(cx: InlineContext, pos: number, start: number, type: string): 
 const HighlightDelim = { resolve: "Highlight", mark: "HighlightMark" };
 
 /** Maths in a line: `$$x$$` (display) and `$x$` (no space just inside
- *  either dollar, no digit right after the close). html.ts reads HTML's
+ *  either dollar, no digit right after the close; `\$` is a dollar in it, unless nothing closes it later: `$x \$` as a command is typed). html.ts reads HTML's
  *  text with them too. */
 export const DISPLAY_TEX = String.raw`\$\$([^\n]*?)\$\$`;
-export const INLINE_TEX = String.raw`\$([^\s$](?:[^$\n]*[^\s$])?)\$(?!\d)`;
+export const INLINE_TEX = String.raw`\$((?:\\[^\n]|[^\s$\\])(?:(?:\\[^\n]|[^$\n\\])*(?:\\\S|[^\s$\\]))?|[^\s$](?:[^$\n]*[^\s$])?)\$(?!\d)`;
 const DISPLAY_AT = new RegExp(`^${DISPLAY_TEX}`);
 const INLINE_AT = new RegExp(`^${INLINE_TEX}`);
+
+/** Links, footnotes, code and more escaped brackets: Markdown, which TeX's own don't hold. */
+const MARKDOWN_INSIDE = /\]\(|\[\[|\[\^|:\/\/|`|(?<!\\)\\\(/;
+/** Two words of prose, looked for outside commands and braces. */
+const WORDS = /\p{L}{2,}[ ,;:]+\p{L}{2,}/u;
+const TEX_ONLY = /\\[A-Za-z]|(?<!\\)\^|(?<![\p{L}\p{N}]{2})(?<=[\p{L}\p{N})}])_/u;
+
+/** Whether what is between `\(` and `\)` or `\[` and `\]` is a formula. In
+ *  Markdown those are brackets with an escape each, and many tools escape them
+ *  so in prose. "tex": only TeX is written so; "maybe": letters and signs, no
+ *  words (`\(n + 1\)`), which may be either; null: prose. */
+export function bracketedTex(tex: string): "tex" | "maybe" | null {
+  if (MARKDOWN_INSIDE.test(tex) || WORDS.test(tex.replace(/\\[A-Za-z]+/g, "").replace(/\{[^{}]*\}/g, ""))) return null;
+  if (TEX_ONLY.test(tex)) return "tex";
+  // `i.e.`, a word, a character that is one. Where brackets are escaped, a bare one is TeX's.
+  if (/\p{L}{2}|\p{Lo}|\p{L}\./u.test(tex)) return null;
+  return /\p{L}|(?<!\\)[()[\]]/u.test(tex) ? "maybe" : null;
+}
 
 /** Elements left to CommonMark: void ones (never closed), those it already
  *  runs to their closing tag, and `<details>`, whose body is Markdown
@@ -113,30 +134,72 @@ function htmlElement(cx: BlockContext, line: Line): boolean {
   return true;
 }
 
-function blockMath(cx: BlockContext, line: Line): boolean {
-  if (!line.text.startsWith("$$", line.pos)) return false;
-  const start = cx.lineStart + line.pos;
-  const first = line.text.slice(line.pos + 2).trimEnd();
-  const marks = [cx.elt("MathMark", start, start + 2)];
-  let end: number;
-  if (first.length >= 2 && first.endsWith("$$")) {
-    end = cx.lineStart + line.pos + 2 + first.length;
-    marks.push(cx.elt("MathMark", end - 2, end));
-    cx.nextLine();
-  } else {
-    end = -1;
-    while (cx.nextLine()) {
-      const text = line.text.trimEnd();
-      if (text.endsWith("$$")) {
-        end = cx.lineStart + text.length;
-        marks.push(cx.elt("MathMark", end - 2, end));
-        cx.nextLine();
-        break;
-      }
-    }
-    if (end < 0) end = cx.prevLineEnd();
+/** Where the first `close` (`$$`, `\]`) in TeX `text` from `at` on is, or -1. Commands
+ *  are read whole: `\$` is a dollar in the TeX, and `\\` before a `]` a new row. */
+export function closeAt(text: string, at: number, close = "$$"): number {
+  for (let i = at; i < text.length; i += text.charCodeAt(i) === BACKSLASH ? 2 : 1) if (text.startsWith(close, i)) return i;
+  return -1;
+}
+
+/** Whether a `$$` at `at` in `line` starts a block: closed on the same line,
+ *  with text after it, it is a formula in a line of text. */
+export function opensMathBlock(line: string, at: number): boolean {
+  if (!line.startsWith("$$", at)) return false;
+  const close = closeAt(line, at + 2);
+  return close < 0 || !line.slice(close + 2).trim();
+}
+
+/** The environments that are display maths without `$$` around them. */
+const DISPLAY_ENVIRONMENT = /^\\begin\{((?:equation|align|alignat|gather|multline)\*?)\}/;
+/** How far the end of a formula in `\[` or an environment is looked for. */
+const FORMULA_MOST = 8000;
+
+/** The end of the formula that `\[` or `\begin{align}` starts at `line`'s text, or
+ *  null. Unlike `$$`, both also start prose, so one counts only if it ends,
+ *  with no blank line before that, as in TeX, and reads as a formula. */
+function texBlock(cx: BlockContext, line: Line): { mark: number; close: string } | null {
+  if (line.text.charCodeAt(line.pos) !== BACKSLASH) return null;
+  const rest = line.text.slice(line.pos);
+  const environment = DISPLAY_ENVIRONMENT.exec(rest);
+  if (!environment && !rest.startsWith("\\[")) return null;
+  // Not in its types, as in `commentedYaml`.
+  const { input } = cx as unknown as { input: Input };
+  const from = cx.lineStart + line.pos;
+  const ahead = input.read(from, Math.min(input.length, from + FORMULA_MOST)).split(/\n[ \t>]*(?:\n|$)/, 1)[0];
+  if (environment) {
+    const close = `\\end{${environment[1]}}`;
+    return closeAt(ahead, 0, close) >= 0 ? { mark: 0, close } : null;
   }
+  const end = closeAt(ahead, 2, "\\]");
+  // After it, only punctuation: `\[1\] A. Author` is a reference.
+  if (end < 0 || !/^[ \t]*[.,;]?[ \t]*(?:\n|$)/.test(ahead.slice(end + 2))) return null;
+  const inside = ahead.slice(2, end);
+  // Nobody sets prose out with its brackets on lines of their own.
+  const apart = /^[ \t]*\n[^]*\n[ \t>]*$/.test(inside) && !MARKDOWN_INSIDE.test(inside);
+  const sure = bracketedTex(inside);
+  return apart || sure === "tex" || (sure && /[=<>+]/.test(inside)) ? { mark: 2, close: "\\]" } : null;
+}
+
+function blockMath(cx: BlockContext, line: Line): boolean {
+  const tex = texBlock(cx, line);
+  if (!tex && !opensMathBlock(line.text, line.pos)) return false;
+  const { mark, close } = tex ?? { mark: 2, close: "$$" };
+  const start = cx.lineStart + line.pos;
+  const marks = mark ? [cx.elt("MathMark", start, start + mark)] : [];
+  let at = closeAt(line.text, line.pos + mark, close);
+  while (at < 0 && cx.nextLine()) at = closeAt(line.text, line.pos, close);
+  if (at < 0) {
+    cx.addElement(cx.elt("BlockMath", start, cx.prevLineEnd(), marks));
+    return true;
+  }
+  const end = cx.lineStart + at + close.length;
+  // What follows on its last line (`$$ (1)`, `$$ where`) is text, whatever it starts with.
+  const text = line.text.slice(at + close.length).trimEnd();
+  if (mark) marks.push(cx.elt("MathMark", end - mark, end));
   cx.addElement(cx.elt("BlockMath", start, end, marks));
+  const from = end + /^\s*/.exec(text)![0].length;
+  if (text.trim()) cx.addElement(cx.elt("Paragraph", from, end + text.length, cx.parser.parseInline(text.trim(), from)));
+  cx.nextLine();
   return true;
 }
 
@@ -161,6 +224,8 @@ function commentedYaml(cx: BlockContext): boolean {
   return false;
 }
 
+const YAML_LINKS = new Set(["Link", "Autolink", "URL", "WikiLink"]);
+
 /** `---` YAML `---` as the first thing in the note. The line after the opening
  *  `---` must look like YAML (or close it), which keeps a note that starts with
  *  a rule a rule. */
@@ -169,8 +234,10 @@ function frontmatter(cx: BlockContext, line: Line): boolean {
   const next = cx.peekLine();
   if (!FENCE.test(next) && !KEY.test(next) && !(next.startsWith("#") && commentedYaml(cx))) return false;
   const marks = [cx.elt("FrontmatterMark", 0, 3)];
+  const links: { text: string; from: number }[] = [];
   let end = -1;
   while (cx.nextLine()) {
+    if (/\]\(|\[\[|:\/\//.test(line.text)) links.push({ text: line.text, from: cx.lineStart });
     if (FENCE.test(line.text)) {
       end = cx.lineStart + 3;
       marks.push(cx.elt("FrontmatterMark", cx.lineStart, end));
@@ -179,6 +246,12 @@ function frontmatter(cx: BlockContext, line: Line): boolean {
     }
   }
   if (end < 0) end = cx.prevLineEnd();
+  // Of Markdown, only links count in it.
+  else {
+    const { types } = cx.parser.nodeSet;
+    const found = links.flatMap(({ text, from }) => cx.parser.parseInline(text, from).filter((e) => YAML_LINKS.has(types[e.type].name)));
+    marks.splice(1, 0, ...found);
+  }
   cx.addElement(cx.elt("Frontmatter", 0, end, marks));
   return true;
 }
@@ -394,6 +467,14 @@ export const obsidian: MarkdownConfig = {
     {
       name: "InlineMath",
       parse(cx, next, pos) {
+        if (next === BACKSLASH && cx.char(pos + 1) === OPEN_PAREN) {
+          const m = /^\\\(((?:\\[^\n)]|[^\n\\])+?)\\\)/.exec(cx.slice(pos, cx.end));
+          const sure = m && bracketedTex(m[1]);
+          // Against a word, `file\(s\)` and `P\(x\)` are brackets.
+          if (!m || !sure || (sure === "maybe" && /[\p{L}\p{N}]/u.test(cx.slice(Math.max(cx.offset, pos - 1), pos)))) return -1;
+          const end = pos + m[0].length;
+          return cx.addElement(cx.elt("InlineMath", pos, end, [cx.elt("MathMark", pos, pos + 2), cx.elt("MathMark", end - 2, end)]));
+        }
         if (next !== DOLLAR) return -1;
         // `$$x$$` inside a line of text: display math, as Obsidian shows it.
         // `$x$`: no space just inside either dollar, no digit right after the close.
@@ -436,7 +517,7 @@ export const obsidian: MarkdownConfig = {
       name: "BlockMath",
       parse: blockMath,
       // Like fenced code, `$$` may start right after a paragraph line.
-      endLeaf: (_cx, line) => line.text.startsWith("$$", line.pos),
+      endLeaf: (cx, line) => opensMathBlock(line.text, line.pos) || !!texBlock(cx, line),
       before: "FencedCode",
     },
   ],
@@ -484,12 +565,10 @@ export function stripQuotePrefix(text: string, depth: number): string {
 }
 
 /** The TeX inside a `BlockMath` node, with enclosing blockquote `>` prefixes
- *  and the outer `$$` delimiters removed. */
+ *  and the `$$` or `\[ \]` around it removed (an environment has neither). */
 export function blockMathTex(node: SyntaxNode, slice: (from: number, to: number) => string): string {
-  return stripQuotePrefix(slice(node.from, node.to), quoteDepth(node))
-    .replace(/^\$\$/, "")
-    .replace(/\$\$\s*$/, "")
-    .trim();
+  const [open, close] = node.getChildren("MathMark");
+  return stripQuotePrefix(slice(open?.to ?? node.from, close?.from ?? node.to), quoteDepth(node)).trim();
 }
 
 /** `state` with its syntax tree parsed to the end (given up to `ms`), not

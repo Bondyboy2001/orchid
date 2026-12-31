@@ -15,9 +15,9 @@
   import { snippetRuns } from "@orchid/shared/snippet";
 
   const OPTIONS = [
-    ["matchCase", "Match case", "case-sensitive"],
-    ["wholeWord", "Whole word", "whole-word"],
-    ["regex", "Regex", "regex"],
+    ["matchCase", "Match case", "Aa"],
+    ["wholeWord", "Whole word", "ab"],
+    ["regex", "Regex", ".*"],
   ] as const satisfies readonly (readonly [keyof ExactSearch, string, string])[];
 
   let { app }: { app: Orchid } = $props();
@@ -41,12 +41,9 @@
     clearTimeout(timer);
     const value = input.value;
     const edit = event instanceof InputEvent ? event : null;
-    // Coalesce exact searches within a frame. Give slow scans and IME input longer.
-    if (!value || edit?.inputType === "insertFromPaste" || (!search.exact && !search.running && !edit?.isComposing)) {
-      void search.run(value);
-    } else {
-      timer = setTimeout(() => void search.run(value), search.running || edit?.isComposing ? 50 : 16);
-    }
+    // At once, unless a slow scan is still running or a letter is being composed.
+    if (!value || edit?.inputType === "insertFromPaste" || (!search.running && !edit?.isComposing)) void search.run(value);
+    else timer = setTimeout(() => void search.run(value), 50);
   }
 
   /** A note opens at the hit's line; a PDF at its page. */
@@ -203,8 +200,8 @@
     {#if search.query}
       <button class="clear" aria-label="Clear search" onclick={() => { clearTimeout(timer); void search.run(""); input.focus(); }}><Icon name="x" /></button>
     {/if}
-    {#each OPTIONS as [option, label, icon] (option)}
-      <button class="option" aria-label={label} aria-pressed={search.options[option]} onclick={() => { clearTimeout(timer); search.toggle(option, input.value); input.focus(); }}><Icon name={icon} /></button>
+    {#each OPTIONS as [option, label, sign] (option)}
+      <button class="option" aria-label={label} aria-pressed={search.options[option]} onclick={() => { clearTimeout(timer); search.toggle(option, input.value); input.focus(); }}><span class={option}>{sign}</span></button>
     {/each}
   </label>
   {#if search.replacing}
@@ -341,9 +338,18 @@
     color: var(--fg-muted);
     cursor: pointer;
   }
-  /* Bare icons: muted when off, the accent when on. */
+  /* As in the find bars (FindBar.svelte): muted when off, the accent when on. */
   .option {
     flex-shrink: 0;
+    font: 600 calc(var(--type-xs) * var(--ui-scale))/1 var(--font-ui);
+  }
+  .wholeWord {
+    padding-bottom: 1px;
+    box-shadow: inset 0 -1.5px 0 currentColor;
+  }
+  .regex {
+    font: 600 calc(var(--type-sm) * var(--ui-scale))/1 var(--font-mono);
+    letter-spacing: -0.5px;
   }
   .option:hover,
   .expander:hover {
@@ -369,7 +375,7 @@
     box-shadow: var(--chip-shadow);
     color: var(--accent);
     font: inherit;
-    font-size: 0.88em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
     cursor: pointer;
   }
@@ -380,7 +386,7 @@
     margin: 0 var(--list-pad) 6px;
     padding: 0 var(--row-pad);
     color: var(--fg-muted);
-    font-size: 0.92em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
   }
   .scopes {
@@ -400,7 +406,7 @@
     background: none;
     color: var(--fg-muted);
     font: inherit;
-    font-size: 0.8em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     cursor: pointer;
   }
   .scopes button:hover {
@@ -479,7 +485,7 @@
   }
   .over {
     color: var(--accent);
-    font-size: 0.92em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
   }
   .task {
@@ -487,11 +493,10 @@
     align-items: baseline;
     gap: 6px;
     color: var(--fg-muted);
-    --icon-size: calc(12px * var(--ui-scale));
   }
   .task > :global(svg) {
     flex-shrink: 0;
-    transform: translateY(2px);
+    transform: translateY(3px);
   }
   li .replace-one {
     position: absolute;
@@ -503,7 +508,7 @@
     background: var(--bg-raised);
     box-shadow: var(--chip-shadow);
     color: var(--accent);
-    font-size: 0.88em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
     opacity: 0;
   }

@@ -11,7 +11,7 @@ Orchid opens your Obsidian vault as it is. Try:
 
 Inline math $e^{i\\pi} + 1 = 0$ and code \`let x = 1\`.
 `,
-  "Ideas.md": "# Ideas\n\nSome thoughts that link back to [[Welcome]].\n",
+  "Ideas.md": "Some thoughts that link back to [[Welcome]].\n",
   "Projects/Orchid Plan.md": "# Orchid Plan\n\n## Goals\n\nFast, native-feeling notes.\n",
   "assets/orchid.png": "",
 };

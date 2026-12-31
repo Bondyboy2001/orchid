@@ -62,15 +62,16 @@ type CellState = "queued" | "running" | "asking" | "ok" | "error" | "stopped" | 
 
 const busy = (c: Cell) => c.status === "running" || c.status === "queued";
 
-/** How many runs of finished lines share a page of a stream's view. */
+/** A page of a stream's view is full at this many runs of finished lines,
+ *  or this many characters. */
 const PAGE = 64;
+const PAGE_CHARS = 4096;
 
 /** Merge adjacent ANSI parts with identical classes across a slice of lines
  *  so a 64-line plain-text page becomes 1 text node instead of 64 Svelte branches. */
-function compactPage(lines: AnsiPart[][], from = 0, to = lines.length): AnsiPart[] {
+function compactPage(lines: AnsiPart[][]): AnsiPart[] {
   const out: AnsiPart[] = [];
-  for (let i = from; i < to; i++) {
-    const line = lines[i];
+  for (const line of lines) {
     for (let j = 0; j < line.length; j++) {
       const part = line[j];
       const prev = out[out.length - 1];
@@ -86,41 +87,43 @@ function compactPage(lines: AnsiPart[][], from = 0, to = lines.length): AnsiPart
 
 /** A stream output as it shows: parsed as it arrives, so long output costs
  *  each chunk once instead of the whole text again. Finished lines come in
- *  compacted pages, so a new line replaces only the last page and 5,000 lines
- *  of plain text render as ~78 text nodes instead of 5,000 Svelte blocks. */
+ *  compacted pages, each a block of its own, so a new line replaces and lays
+ *  out only the last page, not everything printed before it. */
 class StreamView {
   pages = $state.raw<AnsiPart[][]>([]);
   tail = $state.raw<AnsiPart[]>([]);
-  #done: AnsiPart[][] = [];
-  #shown = 0;
+  /** The runs of finished lines in the last page, and their characters. */
+  #open: AnsiPart[][] = [];
+  #openChars = 0;
   #plain = new PlainStreamText();
 
   add(text: string, lines?: AnsiPart[][], tail?: AnsiPart[]) {
     if (lines !== undefined) {
       if (lines.length) {
-        this.#done.push(...lines);
-        this.#syncPages();
+        this.#addLines(lines);
       }
       this.tail = tail ?? [];
       return;
     }
     const view = this.#plain.add(text);
     if (view.lines.length) {
-      this.#done.push(...view.lines);
-      this.#syncPages();
+      this.#addLines(view.lines);
     }
     this.tail = view.tail;
   }
 
-  #syncPages() {
-    if (this.#done.length === this.#shown) return;
-    const from = this.#shown - (this.#shown % PAGE);
-    const pages = this.pages.slice(0, from / PAGE);
-    for (let i = from; i < this.#done.length; i += PAGE) {
-      pages.push(compactPage(this.#done, i, Math.min(i + PAGE, this.#done.length)));
+  #addLines(lines: AnsiPart[][]) {
+    const pages = this.#open.length ? this.pages.slice(0, -1) : this.pages.slice();
+    for (const line of lines) {
+      this.#open.push(line);
+      for (const part of line) this.#openChars += part.text.length;
+      if (this.#open.length < PAGE && this.#openChars < PAGE_CHARS) continue;
+      pages.push(compactPage(this.#open));
+      this.#open = [];
+      this.#openChars = 0;
     }
+    if (this.#open.length) pages.push(compactPage(this.#open));
     this.pages = pages;
-    this.#shown = this.#done.length;
   }
 }
 
@@ -1054,45 +1057,6 @@ export class Notebooks {
       }
     }
     this.#saveSoon(path);
-  }
-
-  /** Match outputs by language and original code. Ambiguous duplicates keep their existing anchors. */
-  async reformattedNote(path: string, changes: { at: number; language: string; code: string; out: string }[], active: () => boolean) {
-    const book = this.#books.get(path);
-    if (!book && !isNotebook(path)) return;
-    if (!book && this.#backend.reformatOutputs) {
-      if (active() && changes.length) await this.#backend.reformatOutputs(path, changes);
-      return;
-    }
-    const key = (cell: { language: string; code: string }) => canonicalLanguage(cell.language) + "\0" + cell.code;
-    const edits = new Map<string, (typeof changes)[number]>();
-    for (const change of changes) {
-      const k = key(change);
-      edits.set(k, edits.has(k) ? { ...change, at: -1 } : change);
-    }
-    if (book) {
-      for (const cell of Object.values(book.cells)) {
-        const edit = edits.get(key(cell));
-        if (!edit) continue;
-        if (book.seen.get(cell.id) === cell.code) book.seen.set(cell.id, edit.out);
-        this.reformatted(path, cell.id, cell.code, edit.out);
-      }
-      return;
-    }
-    const json = await this.#backend.loadOutputs(path, true);
-    if (!json || !active() || this.#books.has(path)) return;
-    const { revision, cells }: { revision: string; cells: [number, SavedCell][] } = JSON.parse(json);
-    const updates = [];
-    for (const [id, cell] of cells) {
-      const edit = edits.get(key(cell));
-      if (!edit) continue;
-      cell.code = edit.out;
-      if (edit.at >= 0) cell.at = edit.at;
-      updates.push([id, cell]);
-    }
-    if (updates.length) {
-      await this.#backend.saveOutputs(path, JSON.stringify({ base: revision, remove: [], cells: updates }));
-    }
   }
 
   /** Save a notebook's outputs a moment from now (once for a burst of runs). */

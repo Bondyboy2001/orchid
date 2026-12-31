@@ -5,13 +5,13 @@ import { GFM } from "@lezer/markdown";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { MockBackend } from "../ipc/mock";
 import { Notebooks } from "../state/notebooks.svelte";
-import { cells } from "./cells";
+import { cells, setBlockLanguage } from "./cells";
 import { cellHooks, cellsShown } from "./cellsShown";
 import { notebookMode } from "./notebookMode";
 import { obsidian } from "./syntax";
 import { parsed } from "./testing";
 
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false, diagramError: () => null }));
 
 beforeAll(() => {
   Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
@@ -137,6 +137,28 @@ describe("edits across cells", () => {
     const view = await editor(doc);
     view.dispatch({ changes: { from: 0, to: doc.length, insert: fence("z = 9") }, userEvent: "input.paste" });
     expect(view.state.doc.toString()).toBe(`${FRONT}${fence("z = 9")}`);
+  });
+});
+
+describe("a block that doesn't run", () => {
+  test.each(["toml", "json", "text", "made-up"])("```%s is a cell: its fences hidden, no run button", async (language) => {
+    const view = await editor(`${FRONT}\n\`\`\`${language}\na = 1\n\`\`\`\n`);
+    expect(view.contentDOM.textContent).not.toContain("```");
+    expect(view.dom.querySelector(".cell-language")).not.toBeNull();
+    expect(view.dom.querySelector(".cell-run")).toBeNull();
+  });
+
+  test("a cell made TOML stays one, made Mermaid is a diagram's block, and back", async () => {
+    const doc = `${FRONT}\n${fence("a = 1")}\n`;
+    const view = await editor(doc);
+    const at = doc.indexOf("```");
+    setBlockLanguage(view, at, "toml");
+    expect(view.state.doc.toString()).toContain("```toml\na = 1");
+    expect(view.contentDOM.textContent).not.toContain("```");
+    setBlockLanguage(view, at, "mermaid");
+    expect(view.contentDOM.textContent).toContain("```mermaid");
+    setBlockLanguage(view, at, "python");
+    expect(view.contentDOM.textContent).not.toContain("```");
   });
 });
 

@@ -9,12 +9,13 @@ import { monoFor } from "../../fonts/fonts";
 import { parentOf } from "../../paths";
 import { errorMessage } from "../../primitives/errorMessage";
 import { MAC } from "../../platform";
+import { themeFor, type ThemeId } from "../../themes";
 
 // Ghostty's own colours, for what the user's terminal doesn't set (or with
 // no Ghostty): Tomorrow Night's ANSI ones. The font is the interface's.
 const PALETTE = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 const GHOSTTY: TerminalTheme = {
-  background: "#282c34",
+  background: null,
   foreground: "#ffffff",
   cursor: null,
   cursorText: null,
@@ -25,32 +26,31 @@ const GHOSTTY: TerminalTheme = {
   fontSize: 13,
 };
 
-/** The user's terminal's colours, asked for once and the gaps filled with Ghostty's own. */
-let look: Promise<ITheme> | undefined;
-function lookOf(app: Orchid) {
-  look ??= app.backend
-    .terminalTheme()
-    .catch(() => GHOSTTY)
-    .then((t) => {
-      const fg = t.foreground ?? GHOSTTY.foreground!;
-      const bg = t.background ?? GHOSTTY.background!;
-      const palette = t.palette.length === 16 ? t.palette : GHOSTTY.palette;
-      const theme: ITheme = {
-        background: bg,
-        foreground: fg,
-        cursor: t.cursor ?? fg,
-        cursorAccent: t.cursorText ?? bg,
-        // Ghostty swaps the colours of what's selected, unless told otherwise.
-        selectionBackground: t.selectionBackground ?? fg,
-        selectionForeground: t.selectionForeground ?? bg,
-      };
-      PALETTE.forEach((name, i) => {
-        theme[name] = palette[i];
-        theme[`bright${name[0].toUpperCase()}${name.slice(1)}` as keyof ITheme] = palette[i + 8] as never;
-      });
-      return theme;
-    });
-  return look;
+/** The terminal's background is the page's: Ghostty's stands out on it. */
+const pageBackground = (theme: ThemeId) => `rgb(${themeFor(theme).bgRgb.join(", ")})`;
+
+/** The user's terminal's look, asked for once. */
+let look: Promise<TerminalTheme> | undefined;
+/** Its colours in `theme`, the gaps filled with Ghostty's own. */
+async function coloursOf(app: Orchid, appTheme: ThemeId): Promise<ITheme> {
+  const t = await (look ??= app.backend.terminalTheme().catch(() => GHOSTTY));
+  const fg = t.foreground ?? GHOSTTY.foreground!;
+  const bg = pageBackground(appTheme);
+  const palette = t.palette.length === 16 ? t.palette : GHOSTTY.palette;
+  const theme: ITheme = {
+    background: bg,
+    foreground: fg,
+    cursor: t.cursor ?? fg,
+    cursorAccent: t.cursorText ?? bg,
+    // Ghostty swaps the colours of what's selected, unless told otherwise.
+    selectionBackground: t.selectionBackground ?? fg,
+    selectionForeground: t.selectionForeground ?? bg,
+  };
+  PALETTE.forEach((name, i) => {
+    theme[name] = palette[i];
+    theme[`bright${name[0].toUpperCase()}${name.slice(1)}` as keyof ITheme] = palette[i + 8] as never;
+  });
+  return theme;
 }
 
 /** Give back the memory of a WebGL canvas no longer used, some 45 MB at a
@@ -86,14 +86,15 @@ class ShellTerminal {
 
   constructor(readonly app: Orchid) {
     this.box.className = "shell-terminal";
-    this.box.style.background = GHOSTTY.background!;
+    const background = pageBackground(app.theme);
+    this.box.style.background = background;
     this.#term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
       macOptionClickForcesSelection: true,
       scrollback: 10_000,
       // Till the user's own is in, or it shows xterm's black for a moment.
-      theme: { background: GHOSTTY.background!, foreground: GHOSTTY.foreground! },
+      theme: { background, foreground: GHOSTTY.foreground! },
     });
     this.#term.loadAddon(this.#fit);
     this.#term.loadAddon(new WebLinksAddon((_, url) => void app.backend.openExternal(url)));
@@ -225,10 +226,16 @@ class ShellTerminal {
 
   /** Take the user's terminal's colours and the interface's font. */
   async #style() {
-    const theme = await lookOf(this.app);
-    this.#term.options.theme = theme;
-    this.box.style.background = theme.background ?? "";
+    await this.setTheme(this.app.theme);
     await this.setFont(monoFor(this.app.fonts.interface), this.app.fontSizes.interface);
+  }
+
+  /** Take the colours it has in Orchid's `theme`. */
+  async setTheme(theme: ThemeId) {
+    const colours = await coloursOf(this.app, theme);
+    if (theme !== this.app.theme) return;
+    this.#term.options.theme = colours;
+    this.box.style.background = colours.background ?? "";
   }
 
   /** Draw in `font` at `size` px, refitted to its box. */

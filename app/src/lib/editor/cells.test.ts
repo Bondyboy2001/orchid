@@ -9,7 +9,7 @@ import { MockBackend } from "../ipc/mock";
 import { minimalChange } from "../textChange";
 import { Notebooks } from "../state/notebooks.svelte";
 import { catchUp } from "./catchUp";
-import { blockAt, cellNumberAt, cells, runAllCells, runCellAt, seeds } from "./cells";
+import { blockAt, cellNumberAt, cells, runAllCells, runCellAt, setBlockLanguage } from "./cells";
 import { cellHooks, cellsShown } from "./cellsShown";
 import { codeBlocks } from "./codeBlocks";
 import { appEdit } from "./editOrigins";
@@ -24,7 +24,7 @@ import { obsidian } from "./syntax";
 import { parsed } from "./testing";
 
 // No Pele here: Mermaid "can't draw" an arrow to nothing.
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramSize: () => null, diagramFails: (source: string) => /-->\s*$/.test(source) }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramSize: () => null, diagramFails: (source: string) => /-->\s*$/.test(source), diagramError: (source: string) => (/-->\s*$/.test(source) ? "Line 2: ends too early" : null) }));
 
 // jsdom has no layout; block widgets make the view measure.
 beforeAll(() => {
@@ -83,7 +83,7 @@ describe("cells in the editor", () => {
     const doc = "```mermaid\ngraph\nA -->\n```\n\n```mermaid\ngraph\nA --> B\n```\n\n```mermaid\nA -->\n";
     const { view } = await editor(doc);
     const marks = () => [...view.dom.querySelectorAll(".cm-cell-button")].map((b) => b.querySelector(".render-error")?.textContent ?? "");
-    expect(marks()).toEqual(["Error", "", ""]); // the last is still being typed
+    expect(marks()).toEqual(["Line 2: ends too early", "", ""]); // the last is still being typed
     // Typing in it (an edit that stays in the block) redoes the mark.
     const at = view.state.doc.toString().indexOf("A -->") + "A -->".length;
     view.dispatch({ changes: { from: at, insert: " B" } });
@@ -97,6 +97,41 @@ describe("cells in the editor", () => {
     expect(view.dom.querySelectorAll(".cell-run")).toHaveLength(2);
     const raw = await editor(DOC, false);
     expect(raw.view.dom.querySelectorAll(".cell-copy")).toHaveLength(0);
+  });
+
+  test("a block's language changes on its fence alone, and is undone by itself", async () => {
+    for (const [fence, to, after] of [
+      ["```rust", "text", "```text"],
+      ["```", "python", "```python"],
+      ["``` python title", "r", "``` r title"],
+      ["~~~~js", "json", "~~~~json"],
+      ["```{r, echo=FALSE}", "python", "```{python, echo=FALSE}"],
+      ["```{r, echo=FALSE}", "text", "```text"],
+      ["```py", "python", "```py"], // already Python
+      ["```txt", "text", "```txt"],
+    ]) {
+      const close = /^[`~]+/.exec(fence)![0];
+      const rest = `\nrust r js\n${close}\n`;
+      const { view } = await editor(`a\n\n${fence}${rest}`, true, [history()]);
+      expect(setBlockLanguage(view, 6, to)).toBe(true);
+      expect(view.state.doc.toString()).toBe(`a\n\n${after}${rest}`);
+      undo(view);
+      expect(view.state.doc.toString()).toBe(`a\n\n${fence}${rest}`);
+    }
+    const quoted = await editor("> ```r\n> b\n> ```\n");
+    setBlockLanguage(quoted.view, 9, "julia");
+    expect(quoted.view.state.doc.line(1).text).toBe("> ```julia");
+    expect(setBlockLanguage((await editor("prose")).view, 2, "r")).toBe(false);
+  });
+
+  test("changing a block's language drops its output, and only its own", async () => {
+    const { view, books } = await editor("```python\nx = 41\n```\n\n```python\nprint(x + 1)\n```\n");
+    runAllCells(view);
+    await vi.waitFor(() => expect(Object.values(books.get("a.md").cells).map((c) => c.status)).toEqual(["ok", "ok"]));
+    setBlockLanguage(view, 0, "text");
+    expect(Object.values(books.get("a.md").cells).map((c) => c.code)).toEqual(["print(x + 1)"]);
+    await vi.waitFor(() => expect(view.dom.querySelectorAll(".cell-run")).toHaveLength(1));
+    expect(view.dom.querySelectorAll(".cell-language")).toHaveLength(2);
   });
 
   test("a long block gets a button that makes it scrollable, and back", async () => {
@@ -203,18 +238,6 @@ describe("cells in the editor", () => {
     undo(view);
     expect(view.state.doc.toString()).toBe(DOC);
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".cell-output")).toHaveLength(1));
-  });
-
-  test("a block's copy button puts its code on the clipboard", async () => {
-    const writeText = vi.fn(async () => {});
-    vi.stubGlobal("navigator", { clipboard: { writeText } });
-    try {
-      const { view } = await editor();
-      (view.dom.querySelectorAll<HTMLElement>(".cell-copy")[1] as HTMLElement).click();
-      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("print(x + 1)"));
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   test("a quoted block's copy button puts all its code, indentation kept", async () => {
@@ -513,29 +536,6 @@ describe("cells in the editor", () => {
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".cell-output")).toHaveLength(0));
   });
 
-  test("a view opened after the note changed elsewhere finds the cell's block by its code", async () => {
-    const doc = "# Note\n\nnew text above\n\n```python\nx = 41\n```\n";
-    const backend = new MockBackend({ "a.md": doc });
-    await backend.openVault("/mock/V");
-    const books = new Notebooks(backend);
-    await books.load();
-    // The anchor where the block was before text was added above it.
-    const id = books.run("a.md", "python", "x = 41", 8);
-    const hooks = {
-      notebook: () => books.get("a.md"),
-      runs: (f: string) => books.runs(f),
-      run: (lang: string, code: string, at: number, cellId?: number) => books.run("a.md", lang, code, at, cellId),
-      stop: (cellId: number) => books.stop("a.md", cellId),
-      clear: (cellId?: number) => books.clear("a.md", cellId),
-      mediaUrl: (path: string) => books.mediaUrl(path),
-    };
-    const state = EditorState.create({ doc, extensions: [markdown({ extensions: [GFM, obsidian] }), cellHooks.of(hooks), cellsShown.of(true), cells] });
-    const view = new EditorView({ state, parent: document.body });
-    views.push(view);
-    await vi.waitFor(() => expect(view.dom.querySelectorAll(".cell-output")).toHaveLength(1));
-    expect(books.get("a.md").anchors.get(id)).toBe(doc.indexOf("```python"));
-  });
-
   test("saved outputs anchored past the end of a notebook since made shorter are dropped, and typing works", async () => {
     // A bigger notebook of that name ran these; it was deleted and a new, empty one made.
     const doc = "---\nlanguage: python\n---\n\n```python\n\n```\n";
@@ -634,25 +634,6 @@ describe("cells in the editor", () => {
     const { view, backend } = await editor();
     runAllCells(view);
     await vi.waitFor(() => expect(backend.cellsRun).toEqual(["x = 41", "print(x + 1)"]));
-  });
-
-  test("a cell finishing redraws nothing when no cell came or went and it isn't a scene", async () => {
-    let seeded = 0;
-    const { view, books } = await editor(DOC, true, [EditorView.updateListener.of((u) => void (seeded += u.transactions.filter(seeds).length))]);
-    runCellAt(view, DOC.indexOf("x = 41"));
-    runCellAt(view, DOC.indexOf("print(x + 1)"));
-    await vi.waitFor(() => expect(view.dom.textContent).toContain("42"));
-    const book = books.get("a.md");
-    const cell = Object.values(book.cells)[1];
-    await Promise.resolve();
-    const before = seeded;
-    book.changed(cell);
-    await Promise.resolve();
-    expect(seeded).toBe(before);
-    expect(view.dom.textContent).toContain("42");
-    book.changed();
-    await Promise.resolve();
-    expect(seeded).toBe(before + 1);
   });
 
   test("a second view of the note shows the same output", async () => {

@@ -8,12 +8,10 @@ import {
   CalloutTitleWidget, CheckboxWidget, diagramFailed, diagramSized, DiagramWidget, EmbedWidget, embedOf, imageOf, linkMissing, ListMarkWidget, MathWidget, openSource,
   parseInlineHtmlTag, type PreviewHooks, RenderErrorWidget,
 } from "./widgets";
+import { FileIconWidget } from "./fileIconWidget";
 import { lazy } from "../lazy";
 import { blockIdOf, dropBlockId } from "../noteText";
 import { isNotebook, isUrl } from "../paths";
-import { isNotebookState } from "./cellsShown";
-import { appEdit } from "./editOrigins";
-import { PropertiesWidget } from "./propertiesWidget";
 import { carriedIndex, carryIndexes, changedLines, firstIndex, mapped } from "./mapped";
 import { plain } from "./format";
 import { scanText } from "../wasm/textWasm";
@@ -83,7 +81,7 @@ import { diagramFails } from "../diagram/render";
 import { sceneFails } from "../manim/render";
 import { SceneWidget } from "./scenes";
 import { fenceAt, holdsBlocks, isFenceClosed, drawnAcross, drawnAs, languageOf, MAX_PARSED_BLOCK } from "./codeBlocks";
-import { fencedHtmlFails, htmlSvgFails } from "../renderError";
+import { fencedHtmlFails, htmlSvgFails, PLAIN_ERROR, svgError } from "../renderError";
 import { editorMetrics } from "./heights";
 import { hrefOf } from "./linkTarget";
 import { renderedChanged, renderedRanges } from "./rendered";
@@ -380,21 +378,34 @@ function tableRenders(state: EditorState, from: number, to: number) {
   return !state.selection.ranges.some((r) => !r.empty && (inside(r.from) || inside(r.to)));
 }
 
-/** Whether a Frontmatter node is closed; only closed frontmatter is hidden. */
+/** Whether a Frontmatter node is closed; an open one is still being typed. */
 export function frontmatterClosed(node: SyntaxNode): boolean {
   return children(node, "FrontmatterMark").length >= 2;
 }
 
-// A backspace at the start of the visible note must not join its first
-// line to the closing delimiter. Raw mode edits the complete file.
-const protectHeader = EditorState.changeFilter.of((tr) => {
-  if (!tr.docChanged || tr.annotation(appEdit) || isNotebookState(tr.startState)) return true;
-  if (!tr.isUserEvent("input") && !tr.isUserEvent("delete") && !tr.isUserEvent("move")) return true;
-  const top = syntaxTree(tr.startState).topNode.firstChild;
-  if (top?.name !== "Frontmatter" || !frontmatterClosed(top)) return true;
-  const doc = tr.startState.doc;
-  return [0, Math.min(doc.length, doc.lineAt(top.to).to + 1)];
-});
+const PROPERTY = /^[\p{L}\p{N}_"'][^:]*:(?=\s|$)/u;
+
+/** The box round a note's frontmatter, on the lines it is written on, so that
+ *  nothing moves when it is edited: its `---`s and its names' colons show only
+ *  while the selection is in it (`raw`), and its outline only while it isn't. */
+function decorateFrontmatter(state: EditorState, node: SyntaxNode, from: number, to: number, raw: boolean, out: Range<Decoration>[]) {
+  const first = state.doc.lineAt(node.from).number;
+  const last = state.doc.lineAt(node.to).number;
+  const end = Math.min(last, state.doc.lineAt(Math.min(node.to, to)).number);
+  for (let n = state.doc.lineAt(Math.max(node.from, from)).number; n <= end; n++) {
+    const line = state.doc.line(n);
+    out.push(lineOf(raw ? "cm-frontmatter cm-frontmatter-raw" : "cm-frontmatter").range(line.from));
+    if (n === first || n === last) {
+      out.push(lineOf(n === first ? "cm-frontmatter-start" : "cm-frontmatter-end").range(line.from));
+      if (!raw && line.length) out.push(hide.range(line.from, line.to));
+      continue;
+    }
+    const name = PROPERTY.exec(line.text)?.[0].length;
+    if (!name) continue;
+    out.push(lineOf("cm-prop").range(line.from), markOf("cm-prop-name").range(line.from, line.from + name));
+    if (!raw) out.push(markOf("cm-prop-colon").range(line.from + name - 1, line.from + name));
+  }
+}
 
 /** Nesting depth of the list a ListMark belongs to (0 = top level). */
 function listDepth(mark: SyntaxNode): number {
@@ -418,6 +429,11 @@ const TASK_EM = 1.3;
  *  where its text starts. */
 const QUOTE_CITE = /^[ \t>]*(?=(?:—|–|--)\s)/;
 
+/** Whether an image is all its line of a quote or callout holds: it's centred there, as on a line of its own outside. */
+function aloneInQuote(state: EditorState, node: { from: number; to: number }): boolean {
+  const line = state.doc.lineAt(node.from);
+  return /^(?:\s*>)+\s*$/.test(state.sliceDoc(line.from, node.from)) && !state.sliceDoc(node.to, line.to).trim();
+}
 /** `pos`, or just past a space there. */
 const pastSpace = (state: EditorState, pos: number) => (/[ \t]/.test(state.sliceDoc(pos, pos + 1)) ? pos + 1 : pos);
 
@@ -558,17 +574,33 @@ function buildPreviewWithMarkers(
   /** Where each nested list line's guides go, in em from the list's edge. */
   const guides = new Map<number, Set<number>>();
   const unquoted = (text: string) => text.slice(QUOTE_PREFIX.exec(text)?.[0].length ?? 0);
+  /** 1 for a list that is, or is in, one indented as far as code, which goes
+   *  under the text above it; else 0. */
+  const underText = (list: SyntaxNode) => {
+    while (list.parent?.name === "ListItem") list = list.parent.parent!;
+    const mark = list.getChild("ListItem")?.getChild("ListMark");
+    if (!mark) return 0;
+    const line = state.doc.lineAt(mark.from);
+    return indentEm(unquoted(line.text.slice(0, mark.from - line.from))) >= 1 ? 1 : 0;
+  };
   /** A guide under the marker of the item holding `list`, down its lines. */
   const guide = (list: SyntaxNode, from: number, to: number) => {
     const mark = list.parent?.name === "ListItem" ? list.parent.getChild("ListMark") : null;
-    if (!mark) return;
+    // Indented under text, it has one at the text's edge, as under a bullet there.
+    if (!mark) {
+      if (underText(list)) guideAt(isReading || list.getChild("ListItem")?.getChild("Task") ? 0.6 : 0.2, list, from, to);
+      return;
+    }
     const task = !!list.parent!.getChild("Task")?.getChild("TaskMarker");
-    const depth = listDepth(mark);
+    const depth = listDepth(mark) + (isReading || task ? underText(list) : 0);
     const line = state.doc.lineAt(mark.from);
     const number = list.parent!.parent?.name === "OrderedList";
     const x = isReading || task
       ? depth * INDENT_EM + (task ? 0.5 : number ? 0.75 : 0.6)
       : depth + indentEm(unquoted(line.text.slice(0, mark.from - line.from))) + (number ? 0.3 : 0.2);
+    guideAt(x, list, from, to);
+  };
+  const guideAt = (x: number, list: SyntaxNode, from: number, to: number) => {
     const last = state.doc.lineAt(Math.min(list.to, to)).number;
     for (let n = state.doc.lineAt(Math.max(list.from, from)).number; n <= last; n++) {
       const { from: at, text } = state.doc.line(n);
@@ -706,7 +738,10 @@ function buildPreviewWithMarkers(
             const widget = new EmbedWidget(embed.target, hooks, { size: embed.size, solo });
             const showRaw = widget.kind === "note" ? inlineRaw(node) : raw && !!openedEmbeds?.includes(lineInfo.number);
             if (showRaw) out.push(markOf("cm-embed-src").range(node.from, node.to));
-            else out.push(Decoration.replace({ widget }).range(node.from, node.to));
+            else {
+              out.push(Decoration.replace({ widget }).range(node.from, node.to));
+              if (aloneInQuote(state, node)) out.push(lineOf("cm-figure-media").range(lineInfo.from));
+            }
             return false;
           }
           case "Image": {
@@ -720,6 +755,7 @@ function buildPreviewWithMarkers(
             else {
               const solo = state.sliceDoc(lineInfo.from, node.from).trim() === "" && state.sliceDoc(node.to, lineInfo.to).trim() === "";
               out.push(Decoration.replace({ widget: new EmbedWidget(image.target, hooks, { size: image.size, markdown: true, alt: image.alt, solo }) }).range(node.from, node.to));
+              if (aloneInQuote(state, node)) out.push(lineOf("cm-figure-media").range(lineInfo.from));
             }
             return false;
           }
@@ -794,10 +830,20 @@ function buildPreviewWithMarkers(
             }
             const attrs = href === null ? undefined : { "data-href": href };
             const cls = href !== null && linkMissing(hooks, href, "markdown") ? "cm-link cm-unresolved" : "cm-link";
+            const inFrontmatter = node.parent?.name === "Frontmatter" ? node.parent : null;
+            const file = inFrontmatter && href !== null && !isUrl(href) ? FileIconWidget.of(href) : null;
+            if (file) {
+              out.push(Decoration.widget({ widget: file, side: -1 }).range(node.from));
+              // Beside its icon a file's name has no extension.
+              const shown = textTo - file.ext.length;
+              if (shown > textFrom && !touches(state, active, inFrontmatter!.from, inFrontmatter!.to) && state.sliceDoc(shown, textTo).toLowerCase() === file.ext) {
+                out.push(hide.range(shown, textTo));
+              }
+            }
             const hasImage = !!node.node.getChild("Image");
             const showRawLink = hasImage ? raw && !!openedEmbeds?.includes(state.doc.lineAt(node.from).number) : inlineRaw(node);
             if (!showRawLink) out.push(hide.range(marks[0].from, marks[0].to));
-            if (textTo > textFrom) out.push(markOf(cls, attrs).range(textFrom, textTo));
+            if (textTo > textFrom) out.push(markOf(file ? `${cls} cm-prop-file` : cls, attrs).range(textFrom, textTo));
             if (!showRawLink) out.push(hide.range(marks[1].from, node.to));
             // Render inline formatting (code, emphasis, images, …) inside the link text.
             return;
@@ -859,7 +905,7 @@ function buildPreviewWithMarkers(
             // A box still being typed (`- [ ]`, no space yet) waits for the cursor to leave.
             if (task && end === task.to && inMarker(start, end)) return false;
             const markEm = kind === "task" ? 0 : kind === "ordered" ? Math.max(1.6, text.length * 0.62 + 0.55) : 1.3;
-            const width = depth * INDENT_EM + markEm;
+            const width = (depth + (item?.parent ? underText(item.parent) : 0)) * INDENT_EM + markEm;
             const hang = width + (kind === "task" ? TASK_EM : 0);
             out.push(Decoration.line({ class: "cm-list-line", attributes: { style: `--hang: ${hang}em` } }).range(line.from));
             const mark = Decoration.replace({ widget: new ListMarkWidget(kind, depth, text, width) }).range(start, pastSpace(state, node.to));
@@ -1003,7 +1049,10 @@ function buildPreviewWithMarkers(
             return;
           }
           case "Frontmatter":
-            return false;
+            // A box of its rows; a notebook's is hidden.
+            if (!frontmatterClosed(node)) return false;
+            decorateFrontmatter(state, node, from, to, touches(state, active, node.from, node.to), out);
+            return;
         }
       },
     });
@@ -1131,7 +1180,7 @@ const stepPastClosed = EditorState.transactionFilter.of((tr) => {
 });
 
 /** Block-level decorations (rendered `$$…$$`, ```mermaid diagrams, tables,
- *  hidden frontmatter). CodeMirror requires these to come from a state field, not a
+ *  a notebook's hidden frontmatter). CodeMirror requires these to come from a state field, not a
  *  view plugin. */
 export function blockDecorations(state: EditorState): DecorationSet {
   return blockPreview(state, state.field(blockField, false)?.closed ?? null).decorations;
@@ -1165,7 +1214,7 @@ function collectBlocks(
     return true;
   };
   /** An SVG that can't render stays its source, marked Error on its first line. */
-  const failed = (from: number) => out.push(Decoration.widget({ widget: new RenderErrorWidget(), side: 1 }).range(state.doc.lineAt(from).to));
+  const failed = (from: number, reason: string) => out.push(Decoration.widget({ widget: new RenderErrorWidget(reason), side: 1 }).range(state.doc.lineAt(from).to));
   /** The note's own blocks of HTML (not those inside a list or quote). */
   const html: (Span & { text: string })[] = [];
   const crossBlockHtml: Span[] = [];
@@ -1197,11 +1246,10 @@ function collectBlocks(
         return false;
       }
       if (ref.name === "Frontmatter") {
-        if (frontmatterClosed(ref.node)) {
+        // A notebook's stays out of sight.
+        if (isNotebook(note) && frontmatterClosed(ref.node)) {
           closed.push({ from: ref.from, to: ref.to });
-          // Its tags and properties as chips; a notebook's stays out of sight.
-          if (inNote) block(new PropertiesWidget(state.doc.sliceString(0, ref.to + 1), state.facet(reading), hooks), ref.from, ref.to);
-          else out.push(Decoration.replace({ block: true }).range(ref.from, ref.to));
+          out.push(Decoration.replace({ block: true }).range(ref.from, ref.to));
         }
         return false;
       }
@@ -1231,6 +1279,10 @@ function collectBlocks(
       }
       const formula = formulaOf(ref.node, (from, to) => state.sliceDoc(from, to));
       let start = ref.from;
+      // Text after the closing `$$` keeps its line, without what is before it: the widget takes the lines above.
+      const closing = state.doc.lineAt(ref.to);
+      const after = state.sliceDoc(ref.to, closing.to);
+      const end = after.trim() && closing.from > start ? closing.from - 1 : ref.to;
       let calloutClass: string | null = null;
       const calloutAncestors: { hue: string; lastLine: number }[] = [];
       for (let parent = ref.node.parent; parent; parent = parent.parent) {
@@ -1239,7 +1291,7 @@ function collectBlocks(
         if (callout) calloutAncestors.push({ hue: callout.hue, lastLine: state.doc.lineAt(parent.to).number });
       }
       if (calloutAncestors.length) {
-        const refLast = state.doc.lineAt(ref.to).number;
+        const refLast = state.doc.lineAt(end).number;
         const outer = calloutAncestors[calloutAncestors.length - 1];
         const parts = [`cm-callout cm-callout-${outer.hue}${refLast === outer.lastLine ? " cm-callout-last" : ""}`];
         if (calloutAncestors.length > 1) {
@@ -1253,7 +1305,8 @@ function collectBlocks(
         if (/^[ \t>]*$/.test(state.sliceDoc(line.from, ref.from))) start = line.from;
       }
       if (!drawn(start, ref.to)) return false;
-      block(new MathWidget(numberedTex(state, formula), true, true, calloutClass), start, ref.to);
+      block(new MathWidget(numberedTex(state, formula), true, true, calloutClass), start, end);
+      if (end < ref.to) out.push(hide.range(end + 1 + /^[ \t]*/.exec(closing.text)![0].length, ref.to + /^\s*/.exec(after)![0].length));
       return false;
     },
   });
@@ -1283,7 +1336,7 @@ function collectBlocks(
     let crossBlock = crossesBlocks(text);
     if (htmlSvgFails(text)) {
       if (crossBlock) crossBlockHtml.push({ from, to });
-      failed(from);
+      failed(from, svgError(text.trim()) ?? PLAIN_ERROR);
       continue;
     }
     let markdown: string | null = null;
@@ -1784,4 +1837,4 @@ const tableLinks = ViewPlugin.define(() => ({
 }));
 
 /** The rendering itself, without its hooks (views switch it on and off). */
-export const rendering = [editorMetrics, equationNumbering, heldSelection, untouched, protectHeader, typedHere, openEmbedLines, holdWhilePressed, takeHiddenMarks, stepPastClosed, selecting, carryIndexes, footnoteClicks, citationClicks, crossReferenceClicks, referencePreview(previewHooks), inlinePlugin, tableLinks, blockField, codeLayers, codeScroll, codeWindow, tablesCompartment.of([]), tablesLoader];
+export const rendering = [editorMetrics, equationNumbering, heldSelection, untouched, typedHere, openEmbedLines, holdWhilePressed, takeHiddenMarks, stepPastClosed, selecting, carryIndexes, footnoteClicks, citationClicks, crossReferenceClicks, referencePreview(previewHooks), inlinePlugin, tableLinks, blockField, codeLayers, codeScroll, codeWindow, tablesCompartment.of([]), tablesLoader];

@@ -12,7 +12,7 @@
     <p class="sample-heading">Heading</p>
     <p>The quick brown fox jumps over the lazy dog.</p>
     <pre class="sample-code"><code><span class="kw">def</span> <span class="fn">show</span>(n<span class="op">=</span><span class="num">3</span>):
-    <span class="bi">print</span>(n)</code></pre>
+    <span class="fn">print</span>(n)</code></pre>
   </div>
 </div>
 
@@ -33,7 +33,7 @@
     gap: 2px;
     padding: 10px 6px;
     background: var(--bg-sidebar);
-    font: 13px/1.4 var(--font-ui);
+    font: var(--type-md)/1.4 var(--font-ui);
   }
   .sample-file {
     display: flex;
@@ -46,7 +46,7 @@
   }
   .sample-file.on {
     background: var(--accent-soft);
-    color: var(--h1);
+    color: var(--on-soft);
     font-weight: 600;
   }
   .sample-page {
@@ -79,9 +79,6 @@
   .sample-code .kw {
     color: var(--code-keyword);
     font-weight: var(--code-keyword-weight);
-  }
-  .sample-code .bi {
-    color: var(--code-keyword);
   }
   .sample-code .op {
     color: var(--code-operator);

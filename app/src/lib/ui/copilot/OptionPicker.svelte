@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A session option's picker (model, mode, …): a small button showing the
-  // current choice, opening a themed list centred above it, as wide as its
+  // A session option's picker (model, mode, …): a field showing the
+  // current choice, opening a themed list centred at it, as wide as its
   // longest choice (up to the row it sits in); long lists can be filtered by
   // typing.
   import { tick } from "svelte";
@@ -11,7 +11,6 @@
   let {
     option,
     choices = allChoices(option),
-    strong = false,
     below = false,
     disabled = false,
     onopen,
@@ -19,8 +18,6 @@
   }: {
     option: ConfigOption;
     choices?: ConfigChoice[];
-    /** Full-strength text rather than muted (the model). */
-    strong?: boolean;
     below?: boolean;
     disabled?: boolean;
     onopen?: () => void;
@@ -167,8 +164,9 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="picker" bind:this={picker.root} onkeydown={picker.onkeydown}>
-  <button class="current" {disabled} class:strong aria-haspopup="listbox" aria-expanded={picker.open} onclick={toggle}>
+  <button class="current" {disabled} aria-haspopup="listbox" aria-expanded={picker.open} onclick={toggle}>
     <span class="label">{label}</span>
+    <Icon name="chevron-down" />
   </button>
   {#if picker.open}
     <div
@@ -209,25 +207,25 @@
   .current {
     display: flex;
     align-items: center;
-    gap: 3px;
+    justify-content: space-between;
+    gap: 8px;
+    width: 15rem;
     max-width: 100%;
-    padding: 2px 6px;
+    height: calc(var(--field) * var(--ui-scale));
+    padding: 0 8px 0 10px;
     border: 0;
-    border-radius: var(--radius-sm);
-    background: none;
+    border-radius: var(--radius-md);
+    background: var(--soft);
     color: var(--fg-muted);
-    font-size: calc(12.5px * var(--ui-scale));
     cursor: pointer;
   }
   .current:disabled { opacity: 0.55; cursor: default; }
   .current:enabled:hover,
   .current:enabled[aria-expanded="true"] {
-    color: var(--accent);
-  }
-  .current.strong {
     color: var(--fg);
   }
   .label {
+    color: var(--fg);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -309,7 +307,7 @@
   }
   .none {
     padding: 6px 8px;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     color: var(--fg-muted);
   }
 </style>

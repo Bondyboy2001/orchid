@@ -13,19 +13,17 @@ export interface Language {
   cellServer?: true;
   /** A live kernel can drop variables of it. */
   forgets?: true;
-  /** A folder can have an environment of it, for these files' extensions. */
-  environment?: readonly string[];
 }
 
 export const LANGUAGES: readonly Language[] = [
-  { id: "python", name: "Python", aliases: ["py","python3","ipython"], ext: "py", notebook: true, cellServer: true, forgets: true, environment: ["py"] },
-  { id: "julia", name: "Julia", aliases: ["jl"], ext: "jl", notebook: true, cellServer: true, environment: ["jl"] },
-  { id: "r", name: "R", aliases: [], ext: "r", notebook: true, forgets: true, environment: ["r"] },
-  { id: "rust", name: "Rust", aliases: ["rs"], ext: "rs", notebook: true, cellServer: true, environment: ["rs"] },
+  { id: "python", name: "Python", aliases: ["py","python3","ipython"], ext: "py", notebook: true, cellServer: true, forgets: true },
+  { id: "julia", name: "Julia", aliases: ["jl"], ext: "jl", notebook: true, cellServer: true },
+  { id: "r", name: "R", aliases: [], ext: "r", notebook: true, forgets: true },
+  { id: "rust", name: "Rust", aliases: ["rs"], ext: "rs", notebook: true, cellServer: true },
   { id: "typescript", name: "TypeScript", aliases: ["ts"], ext: "ts", notebook: true, cellServer: true },
   { id: "javascript", name: "JavaScript", aliases: ["js","node"], ext: "js", notebook: true, cellServer: true },
-  { id: "cpp", name: "C++", aliases: ["c++","cxx","cc"], ext: "cpp", notebook: true, environment: ["cpp","cc","cxx","hpp","hh","hxx"] },
-  { id: "c", name: "C", aliases: [], ext: "c", notebook: true, environment: ["c","h"] },
+  { id: "cpp", name: "C++", aliases: ["c++","cxx","cc"], ext: "cpp", notebook: true },
+  { id: "c", name: "C", aliases: [], ext: "c", notebook: true },
   { id: "go", name: "Go", aliases: ["golang"], ext: "go", notebook: true },
   { id: "java", name: "Java", aliases: [], ext: "java", notebook: true },
   { id: "swift", name: "Swift", aliases: [], ext: "swift", notebook: true },
@@ -48,6 +46,3 @@ export const LANGUAGES: readonly Language[] = [
 
 /** The extensions of the source files that have a language server. */
 export const SERVER_EXTENSIONS: readonly string[] = ["py","pyi","rs","c","h","cc","cpp","cxx","hh","hpp","hxx","mm","go","jl","js","mjs","cjs","jsx","ts","mts","cts","tsx","swift","lua","zig","lean"];
-
-/** The languages whose cells one formatter process can take from many notes. */
-export const FOLDER_FORMATTED: readonly string[] = ["c","h","cpp","hpp","hh","hxx","javascript","mjs","cjs","jsx","typescript","mts","cts","tsx","xml","sql","svelte","vue","astro","json","jsonc","css","scss","less","html","htm","svg","yaml","yml"];

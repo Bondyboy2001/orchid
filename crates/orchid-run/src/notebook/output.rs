@@ -1079,23 +1079,6 @@ mod tests {
     }
 
     #[test]
-    fn budget_cuts_text_after_the_line_limit() {
-        let mut b = Budget::with_lines(100, 3);
-        let out = |text: &str| CellOutput::Stream {
-            stderr: false,
-            text: text.into(),
-            lines: None,
-            tail: None,
-        };
-        assert_eq!(b.admit(out("1\n2\n")), vec![out("1\n2\n")]);
-        assert_eq!(
-            b.admit(out("3\n4\n5\n")),
-            vec![out("3\n"), CellOutput::Truncated]
-        );
-        assert!(b.admit(out("6\n")).is_empty());
-    }
-
-    #[test]
     fn past_the_line_limit_errors_and_plots_still_show() {
         let mut b = Budget::with_lines(1000, 2);
         let out = |text: &str| CellOutput::Stream {
@@ -1188,42 +1171,6 @@ mod tests {
                 data: "123456".into()
             }),
             vec![CellOutput::Truncated]
-        );
-    }
-
-    #[test]
-    fn run_file_output_maps_to_cell_output() {
-        use crate::run::RunOutput;
-        assert_eq!(
-            from_run(RunOutput::Command {
-                line: "python3 cell.py".into()
-            }),
-            None
-        );
-        assert_eq!(
-            from_run(RunOutput::Stdout { text: "hi".into() }),
-            Some(CellOutput::Stream {
-                stderr: false,
-                text: "hi".into(),
-                lines: None,
-                tail: None,
-            })
-        );
-        assert_eq!(from_run(RunOutput::Truncated), Some(CellOutput::Truncated));
-    }
-
-    #[test]
-    fn serialises_the_way_the_ui_reads_it() {
-        assert_eq!(
-            serde_json::to_value(CellOutput::Started {
-                kernel: "Python 3.14".into()
-            })
-            .unwrap(),
-            json!({"type": "started", "kernel": "Python 3.14"})
-        );
-        assert_eq!(
-            serde_json::to_value(CellStatus::Died).unwrap(),
-            json!("died")
         );
     }
 

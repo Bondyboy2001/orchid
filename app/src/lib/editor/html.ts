@@ -267,6 +267,9 @@ function createSandboxedFrame(box: HTMLElement, raw: string, key: string, styleT
   return frame;
 }
 
+/** The HTML a sandboxed frame made here shows; null for another's frame. */
+export const frameHtml = (frame: HTMLIFrameElement): string | null => widgetFrames.get(frame)?.html ?? null;
+
 /** Mount a standalone HTML/SVG snippet (used by LinkPreview) and return cleanup. */
 export function mountHtmlPreview(box: HTMLElement, raw: string): () => void {
   box.textContent = "";
@@ -359,7 +362,8 @@ export class HtmlWidget extends WidgetType {
       if (details && this.markdown !== null) {
         const md = this.markdown;
         const body = document.createElement("div");
-        body.className = "cm-html-body";
+        // `loading` until its text is drawn (an export waits for it).
+        body.className = "cm-html-body loading";
         details.append(body);
         const follow = (href: string) => this.hooks?.follow?.(hrefLink(href), false);
         void import("../primitives/Markdown.svelte").then(({ default: Markdown }) => {
@@ -376,7 +380,7 @@ export class HtmlWidget extends WidgetType {
               },
             }),
           );
-        });
+        }).finally(() => body.classList.remove("loading"));
       }
     }
     // Its HTML is edited from its <> button only: a click on what it draws does nothing.

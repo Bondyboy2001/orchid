@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Tooltips for a `title` (an error, a count, a link's address), icon-only
-  // buttons (from their `aria-label`), and text cut off with an ellipsis, in
-  // full. A bubble with an arrow, in the theme's colours, under what's hovered
+  // Tooltips for a `title` (an error, a count, a link's address) and text cut
+  // off with an ellipsis, in full. The icon buttons in a `data-pills` row (over
+  // the file tree) show their `aria-label` in a pill; no other button is named.
+  // A bubble with an arrow, in the theme's colours, under what's hovered
   // (over it when there's no room below: `tooltipPlace.ts`). The title is taken
   // off while the pointer is on its element, so the system's own tooltip never
   // shows, and put back when it leaves. After one tooltip, the next shows at once.
@@ -16,6 +17,8 @@
 
   /** What the bubble says. */
   let label = $state("");
+  /** Whether it names a button: a pill, with no arrow. */
+  let pill = $state(false);
   let rect = $state<DOMRect | null>(null);
   let place = $state<{ left: number; top: number; arrow: number; above: boolean } | null>(null);
   let bubble = $state<HTMLDivElement>();
@@ -60,26 +63,20 @@
     return null;
   }
 
-  /** An icon-only button (has an `aria-label` and no visible text). */
-  function iconButton(target: Element): HTMLElement | null {
-    const btn = target.closest<HTMLElement>("button[aria-label]");
-    if (!btn || btn.closest(".drawing, iframe")) return null;
-    if ((btn.textContent ?? "").trim()) return null;
-    return btn;
-  }
-
   function over(e: PointerEvent) {
     const target = e.target instanceof Element ? e.target : null;
     if (anchor && target && anchor.contains(target)) return;
     release();
     if (!target) return;
-    const next = target.closest<HTMLElement>("[title]") ?? iconButton(target) ?? cutOff(target);
+    const next = target.closest<HTMLElement>("[title], [data-pills] button[aria-label]") ?? cutOff(target);
     if (!next) return;
     anchor = next;
     title = next.getAttribute("title") ?? "";
     // Excalidraw names its buttons with titles, and a page needs one to be
     // named: taken off, and not shown.
-    label = next.closest(".drawing, iframe") ? "" : (title || (!(next.textContent ?? "").trim() ? next.getAttribute("aria-label") : "") || next.textContent || "").trim();
+    pill = !title && next.matches("[data-pills] button");
+    const text = pill ? next.ariaLabel : title || next.textContent;
+    label = next.closest(".drawing, iframe") ? "" : (text ?? "").trim();
     next.removeAttribute("title");
     if (!label) return;
     // A title changed while hovered (a count) is taken off too, and shown.
@@ -143,6 +140,7 @@
   <div
     class="tooltip"
     class:above={place?.above}
+    class:pill
     role="tooltip"
     bind:this={bubble}
     style:left="{place?.left ?? 0}px"
@@ -155,7 +153,6 @@
 {/if}
 
 <style>
-  /* Theme-matched surface: dark in dark mode, light in light mode. */
   .tooltip {
     position: fixed;
     z-index: 1000;
@@ -166,7 +163,7 @@
     border-radius: var(--radius-md);
     background: var(--bg-raised);
     color: var(--fg);
-    font: 500 calc(12.5px * var(--ui-scale)) / 1.3 var(--font-ui);
+    font: 500 calc(var(--type-md) * var(--ui-scale)) / 1.3 var(--font-ui);
     white-space: pre-line;
     overflow-wrap: anywhere;
     box-shadow: var(--shadow-menu);
@@ -189,6 +186,13 @@
     border-bottom-width: 0;
     border-top-color: var(--bg-raised);
     border-bottom-color: transparent;
+  }
+  .tooltip.pill {
+    padding-inline: 11px;
+    border-radius: 999px;
+  }
+  .tooltip.pill::before {
+    content: none;
   }
   @keyframes appear {
     from {

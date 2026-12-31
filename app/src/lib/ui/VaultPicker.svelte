@@ -3,7 +3,7 @@
   import type { Orchid } from "../app.svelte";
   import { errorMessage } from "../primitives/errorMessage";
   import { MAC } from "../platform";
-  import { shownLabel } from "../state/hotkeys.svelte";
+  import { labelKeys } from "../state/hotkeys.svelte";
   import Icon from "./Icon.svelte";
   let { app }: { app: Orchid } = $props();
   let busy = $state(false);
@@ -38,7 +38,7 @@
       >
         <Icon name="files" />
         <span>Open folder…</span>
-        <kbd aria-hidden="true">{shownLabel(app.shortcut("open-vault") ?? "⇧⌘O")}</kbd>
+        <span class="keys" aria-hidden="true">{#each labelKeys(app.shortcut("open-vault") ?? "⇧⌘O") as key, i (i)}<kbd class="key">{key}</kbd>{/each}</span>
       </button>
       <button class="action secondary" disabled={busy} onclick={() => run(() => app.openSampleVault())}>
         <Icon name="book-open" />
@@ -97,7 +97,7 @@
     width: min(100%, calc(36rem * var(--ui-scale)));
     margin-inline: auto;
     padding: calc(var(--bar-height) + clamp(16px, 8vh, 72px)) clamp(16px, 4vw, 32px) 32px;
-    font-size: calc(14px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     line-height: 1.4;
   }
   .welcome {
@@ -126,7 +126,7 @@
     font-size: calc(32px * var(--ui-scale));
   }
   h2 {
-    font-size: calc(16px * var(--ui-scale));
+    font-size: calc(var(--type-xl) * var(--ui-scale));
   }
   .actions {
     display: flex;
@@ -164,7 +164,8 @@
     background: var(--accent);
     color: var(--on-accent);
   }
-  .primary kbd {
+  .primary .key {
+    background: color-mix(in srgb, var(--on-accent) 20%, transparent);
     color: inherit;
   }
   .secondary {
@@ -173,11 +174,6 @@
   }
   .secondary:hover:not(:disabled) {
     color: var(--fg);
-  }
-  kbd {
-    color: var(--fg-muted);
-    font: 500 calc(11px * var(--ui-scale))/1.4 var(--font-ui);
-    white-space: nowrap;
   }
   .recent {
     margin-block-start: clamp(22px, 5vh, 40px);
@@ -254,7 +250,7 @@
   }
   .path {
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .remove {
     display: grid;
@@ -265,8 +261,5 @@
     padding: 0;
     border-radius: var(--radius-md);
     color: var(--fg-muted);
-  }
-  .remove:hover:not(:disabled) {
-    color: var(--danger);
   }
 </style>

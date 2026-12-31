@@ -1,5 +1,6 @@
 import { lazy } from "../lazy";
 import { BoundedMap } from "../boundedMap";
+import { errorOnLine, PLAIN_ERROR } from "../renderError";
 
 /** Pele's core, loaded with the first diagram, not at startup; each diagram
  *  type's parser and layout (a few kB) loads the first time a diagram of
@@ -8,6 +9,8 @@ const pele = lazy(() => import("pele/lazy"));
 
 type Pele = NonNullable<typeof pele.value>;
 type Drawing = { svg: string; width: number; height: number };
+type Failure = { error: string };
+const failure = (d: Drawing | Failure): d is Failure => "error" in d;
 
 /** The source each element was last asked to show. */
 const wanted = new WeakMap<HTMLElement, string>();
@@ -17,10 +20,24 @@ const wanted = new WeakMap<HTMLElement, string>();
  *  em is this). */
 const PELE_PX = 16;
 
-/** Each drawing, by the fonts it was measured in and its source, or null if
+/** Each drawing, by the fonts it was measured in and its source, or why
  *  Pele can't draw it: a note's preview asks first whether it can
  *  (`diagramFails`), then draws it. */
-const drawings = new BoundedMap<string, Drawing | null>(100);
+const drawings = new BoundedMap<string, Drawing | Failure>(100);
+
+/** What Pele said, in words: its own list the parser's tokens ("Expecting
+ *  'SQE', got '$end'"), so what is there instead is shown. */
+function wrong(source: string, e: unknown): string {
+  const { message = "", line, column } = e as { message?: string; line?: number; column?: number };
+  if (/^No diagram type/.test(message)) return "Unknown diagram type";
+  if (!line) return PLAIN_ERROR;
+  const text = source.split("\n")[line - 1] ?? "";
+  // What it stopped at: a sign in the line, or its end.
+  const arrow = column ? column - 1 : undefined;
+  const rest = arrow === undefined ? "" : text.slice(arrow).trim();
+  if (!rest) return errorOnLine(source, line, arrow === undefined ? "can't be read" : "ends too early");
+  return errorOnLine(source, line, `unexpected “${rest.length > 20 ? `${rest.slice(0, 20)}…` : rest}”`);
+}
 
 let cachedStyleKey = "";
 let cachedFonts = { fontFamily: "sans-serif", fontFamilyMono: "monospace" };
@@ -40,16 +57,17 @@ function fonts() {
   return cachedFonts;
 }
 
-function drawing(p: Pele, source: string): Drawing | null {
+function drawing(p: Pele, source: string): Drawing | Failure {
   const font = fonts();
   const cacheKey = `${font.fontFamily}\n${font.fontFamilyMono}\n${source}`;
   if (drawings.has(cacheKey)) return drawings.get(cacheKey)!;
-  let d: Drawing | null = null;
+  let d: Drawing | Failure;
   try {
     const { svg, width, height } = p.render(source, { ...font, fontSize: PELE_PX });
     d = { svg, width, height };
-  } catch {
+  } catch (e) {
     // Mermaid can't parse it: the caller shows its code instead.
+    d = { error: wrong(source, e) };
   }
   drawings.set(cacheKey, d);
   return d;
@@ -72,18 +90,23 @@ function ready(p: Pele | undefined, source: string): p is Pele {
   return type === null || p.registered(type);
 }
 
-/** Whether Pele is known to be unable to draw `source` (false until it and
- *  the diagram's type have loaded). */
-export function diagramFails(source: string): boolean {
-  return ready(pele.value, source) ? drawing(pele.value, source) === null : false;
+/** Why Pele can't draw `source` (null until it and the diagram's type have
+ *  loaded, or if it can). */
+export function diagramError(source: string): string | null {
+  if (!ready(pele.value, source)) return null;
+  const d = drawing(pele.value, source);
+  return failure(d) ? d.error : null;
 }
+
+/** Whether Pele is known to be unable to draw `source`. */
+export const diagramFails = (source: string) => diagramError(source) !== null;
 
 /** A diagram's size in em of the text around it, once Pele can draw it
  *  (null before, or if it can't). */
 export function diagramSize(source: string): { width: number; height: number } | null {
   if (!ready(pele.value, source)) return null;
   const d = drawing(pele.value, source);
-  return d && { width: d.width / PELE_PX, height: d.height / PELE_PX };
+  return failure(d) ? null : { width: d.width / PELE_PX, height: d.height / PELE_PX };
 }
 
 /** Draws a Mermaid diagram as SVG with Pele. A diagram is empty until Pele
@@ -111,7 +134,7 @@ export function renderDiagram(source: string, target: HTMLElement, failed: () =>
 
 function draw(p: Pele, source: string, target: HTMLElement, failed: () => void) {
   const d = drawing(p, source);
-  if (!d) {
+  if (failure(d)) {
     target.replaceChildren();
     failed();
     return;

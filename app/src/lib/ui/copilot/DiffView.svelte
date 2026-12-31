@@ -20,7 +20,7 @@
   .diff {
     font-family: var(--font-mono);
     font-variant-ligatures: none;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     line-height: 1.6;
     padding: 6px 0;
   }
@@ -58,6 +58,6 @@
   .skip {
     padding: 1px 10px;
     color: var(--fg-muted);
-    font-size: calc(10.5px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
   }
 </style>

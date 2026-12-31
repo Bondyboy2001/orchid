@@ -156,11 +156,16 @@ test("The website's find bar looks just like a note's", async ({ page }) => {
     page.locator(bar).evaluate((root) => {
       const at = root.getBoundingClientRect();
       const pane = root.closest("[data-pane-drop]")!.getBoundingClientRect();
+      // The ring is in the colour in force: a note's own, the app's for a website.
+      const probe = root.appendChild(document.createElement("i"));
+      probe.style.color = "var(--accent)";
+      const accent = getComputedStyle(probe).color;
+      probe.remove();
       const of = (el: Element) => {
         const r = el.getBoundingClientRect();
         const s = getComputedStyle(el);
         const drawn = ["backgroundColor", "color", "fontFamily", "fontSize", "fontWeight", "borderRadius", "boxShadow", "letterSpacing"] as const;
-        return { box: [r.left - at.left, r.top - at.top, r.width, r.height].map(Math.round), ...Object.fromEntries(drawn.map((k) => [k, s[k]])) };
+        return { box: [r.left - at.left, r.top - at.top, r.width, r.height].map(Math.round), ...Object.fromEntries(drawn.map((k) => [k, s[k].replace(accent, "accent")])) };
       };
       const part = (name: string) => root.querySelector(`button[aria-label="${name}"]`)!;
       const input = root.querySelector("input")!;

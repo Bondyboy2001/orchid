@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Backend } from "../ipc/backend";
 import { codeDocs, type Docs } from "./codeDocs";
 import { cellDocs, resetLanguageServers } from "./languageServer";
-import { stubLayout } from "./testing";
+import { holdPreviewKey, letGoPreviewKey, stubLayout } from "./testing";
 
 stubLayout();
 
@@ -30,30 +30,30 @@ function createEditor(doc: string, docs: Docs, active?: (view: EditorView, pos: 
 }
 
 describe("codeDocs", () => {
-  test("triggers immediately on Alt keydown with instant target highlight and caches repeat hovers", async () => {
+  test("holding ⌘ highlights the name and looks it up at once and caches repeat hovers", async () => {
     vi.useFakeTimers();
     const docs = vi.fn<Docs>(async () => "```python\nprint(*values)\n```\n\nPrints values.");
     const view = createEditor("print(x)", docs);
 
-    // Move pointer over `print` without Alt first.
+    // Move pointer over `print` without ⌘ first.
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
     expect(docs).not.toHaveBeenCalled();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")).toBeNull();
 
-    // Pressing Alt immediately highlights the word and starts the lookup (no 100ms delay).
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    // Holding ⌘ highlights the word and starts the lookup together.
+    holdPreviewKey();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")?.textContent).toBe("print");
     expect(docs).toHaveBeenCalledTimes(1);
 
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-code-docs")?.textContent).toContain("Prints values."));
 
-    // Release Alt clears both card and highlight.
-    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true }));
+    // Letting go of ⌘ clears both card and highlight.
+    letGoPreviewKey();
     expect(view.dom.querySelector(".cm-code-docs")).toBeNull();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")).toBeNull();
 
-    // Pressing Alt again hits the cache synchronously without another lookup.
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    // Holding ⌘ again hits the cache synchronously without another lookup.
+    holdPreviewKey();
     expect(docs).toHaveBeenCalledTimes(1);
     expect(view.dom.querySelector(".cm-code-docs")?.textContent).toContain("Prints values.");
     expect(view.contentDOM.querySelector(".cm-code-docs-target")?.textContent).toBe("print");
@@ -65,14 +65,14 @@ describe("codeDocs", () => {
     const view = createEditor("alpha", docs);
 
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-code-docs")?.textContent).toBe("doc-1"));
 
     view.dispatch({ changes: { from: 5, insert: "!" } });
     expect(view.dom.querySelector(".cm-code-docs")).toBeNull();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")).toBeNull();
 
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-code-docs")?.textContent).toBe("doc-2"));
     expect(docs).toHaveBeenCalledTimes(2);
   });
@@ -91,15 +91,15 @@ describe("codeDocs", () => {
     let activePos = 1;
     view.posAtCoords = () => activePos;
 
-    // Hover `first` and press Alt.
+    // Hover `first` and hold ⌘.
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
     expect(signals).toHaveLength(1);
     expect(signals[0]!.aborted).toBe(false);
 
-    // Slide to `second` while Alt is held: previous lookup aborts immediately.
+    // Slide to `second` while ⌘ is held: previous lookup aborts immediately.
     activePos = 7;
-    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 56, clientY: 10, altKey: true, bubbles: true }));
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 56, clientY: 10, metaKey: true, bubbles: true }));
     expect(signals[0]!.aborted).toBe(true);
     expect(view.contentDOM.querySelector(".cm-code-docs-target")?.textContent).toBe("second");
 
@@ -116,7 +116,7 @@ describe("codeDocs", () => {
     const view = createEditor("hello", docs);
 
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
     await Promise.resolve();
     expect(docs).toHaveBeenCalledTimes(1);
     expect(view.contentDOM.querySelector(".cm-code-docs-target")?.textContent).toBe("hello");
@@ -132,7 +132,7 @@ describe("codeDocs", () => {
     const view = createEditor("prose", docs, () => false);
 
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
 
     expect(docs).not.toHaveBeenCalled();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")).toBeNull();
@@ -143,15 +143,15 @@ describe("codeDocs", () => {
     const view = createEditor("alpha", docs);
 
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { clientX: 8, clientY: 10, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    holdPreviewKey();
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-code-docs")).not.toBeNull());
 
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(view.dom.querySelector(".cm-code-docs")).toBeNull();
     expect(view.contentDOM.querySelector(".cm-code-docs-target")).toBeNull();
 
-    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true }));
+    letGoPreviewKey();
+    holdPreviewKey();
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-code-docs")).not.toBeNull());
 
     window.dispatchEvent(new Event("blur"));

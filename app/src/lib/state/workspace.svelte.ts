@@ -96,7 +96,7 @@ function prune(tab: Tab, path: string) {
 
 /** The tab showing `path` in a pane other than `activeId`: the one showing
  *  in it first, else any of its tabs; null if no other pane has it. */
-export function tabBeside(panes: readonly Pane[], activeId: number, path: string): { pane: Pane; tab: Tab } | null {
+function tabBeside(panes: readonly Pane[], activeId: number, path: string): { pane: Pane; tab: Tab } | null {
   const others = panes.filter((p) => p.id !== activeId);
   for (const pane of others) {
     const tab = pane.tabs.find((t) => t.id === pane.active && t.path === path);

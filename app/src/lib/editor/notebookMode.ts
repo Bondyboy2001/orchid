@@ -30,7 +30,8 @@ const destroyedSliders = new WeakSet<HTMLElement>();
 
 /** Older files can declare a language before their first runnable cell. */
 export function notebookLanguageOf(state: EditorState): string | null {
-  const cells = drawnNotebookCells(state);
+  const hooks = state.facet(cellHooks);
+  const cells = drawnNotebookCells(state)?.filter((c) => hooks?.runs(c.language));
   return cells?.length ? languageOfBlocks(state, cells, () => true) : notebookLanguage(state.doc.toString());
 }
 
@@ -243,8 +244,8 @@ function decorations(state: EditorState): Drawn {
   const front = frontEnd(state);
   if (front) fences.push(atomic.range(0, front));
   for (const block of codeBlocks(state, syntaxTree(state))) {
-    if (!hooks.runs(block.language)) continue;
     const cell = cellFences(state, block);
+    if (!cell && !hooks.runs(block.language)) continue;
     if (cell) {
       cells.push({
         from: block.from,
@@ -498,12 +499,6 @@ const scrolledBars = ViewPlugin.fromClass(
 );
 
 export const drawnNotebookCells = (state: EditorState): readonly NotebookCell[] | null => state.field(notebookDecorations, false)?.cells ?? null;
-
-export const drawnNotebookProse = (state: EditorState): { prose: readonly Span[]; front: number } | null => {
-  if (!notebookShown(state)) return null;
-  const drawn = state.field(notebookDecorations, false);
-  return drawn ? { prose: drawn.prose, front: drawn.front } : null;
-};
 
 /** Where `pos` is: in a cell's code (its index), in a cell's hidden fences,
  *  in the hidden frontmatter, or outside every cell (the prose). */

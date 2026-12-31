@@ -3,6 +3,8 @@ import { setScrollable } from "./codeWindow";
 // Helpers for the editor's unit tests.
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import { vi } from "vitest";
+import { HOLD_MS } from "./previewKey";
 import { parsedToEnd } from "./syntax";
 
 /** What jsdom lacks and a mounted editor asks for. */
@@ -11,6 +13,17 @@ export function stubLayout() {
   Range.prototype.getBoundingClientRect ??= () => new DOMRect();
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
   Element.prototype.scrollIntoView ??= () => {};
+}
+
+/** Holds ⌘ until it previews what's under the pointer. Leaves fake timers on. */
+export function holdPreviewKey() {
+  if (!vi.isFakeTimers()) vi.useFakeTimers();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", metaKey: true, bubbles: true }));
+  vi.advanceTimersByTime(HOLD_MS);
+}
+
+export function letGoPreviewKey() {
+  window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", bubbles: true }));
 }
 
 /** Numbers below `n`, the same for the same seed, so a failure can be replayed. */

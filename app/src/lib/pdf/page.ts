@@ -4,6 +4,7 @@
 // the app can (no pdf.js to load or PDF to parse in the page), else by
 // pdf.js. Part of the PDF module.
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { drawnWidths, type FontWidths, printedStops, type TextItem } from "./letterWidths";
 import { paintBitmap, type NativeHost, type TextRun } from "./native";
 import { canvasPixels, loadPdfjs, wholePixelBox } from "./pdfjs";
 
@@ -81,43 +82,145 @@ export async function nativePages(backend: NativeHost, keys: string[]): Promise<
 
 let measurer: CanvasRenderingContext2D | null = null;
 
-/** `runs` (PDF units) as invisible text over a page drawn at `scale`, each
- *  stretched to its box, so it can be selected and copied (`.textLayer`, as
- *  pdf.js's, which `wordAtPoint` reads). */
+/** The size text is measured at: a width at another is in proportion. */
+const MEASURE_PX = 100;
+
+/** Each font family's letters' widths in em. */
+const letterEms = new Map<string, Map<string, number>>();
+
+/** `letters`' widths in em in the font `family`, one after another (no kerning). */
+function naturalWidth(letters: readonly string[], family: string): number {
+  let known = letterEms.get(family);
+  if (!known) letterEms.set(family, (known = new Map()));
+  let sum = 0;
+  for (const letter of letters) {
+    let width = known.get(letter);
+    if (width === undefined) {
+      measurer ??= document.createElement("canvas").getContext("2d");
+      if (!measurer) return 0;
+      measurer.font = `${MEASURE_PX}px ${family}`;
+      known.set(letter, (width = measurer.measureText(letter).width / MEASURE_PX));
+    }
+    sum += width;
+  }
+  return sum;
+}
+
+/** A piece of a line, and the width it's printed at in em. */
+type Piece = { text: string; width: number };
+
+/** `pieces` one after another in `line`, each spaced out to its width. */
+function fillLine(line: HTMLElement, pieces: Piece[], family: string) {
+  line.style.fontKerning = "none";
+  line.replaceChildren(
+    ...pieces.map(({ text, width }) => {
+      const span = document.createElement("span");
+      span.textContent = text;
+      const letters = Array.from(text);
+      span.style.cssText = `position: static; letter-spacing: ${(width - naturalWidth(letters, family)) / letters.length}em`;
+      return span;
+    }),
+  );
+}
+
+/** How far a letter may be from where it's printed, in em (a third of a pixel). */
+const LETTER_SLACK = 0.02;
+
+/** `text` in the fewest pieces that put every letter in its place when each
+ *  is spaced out evenly: `at` is where the letter at an offset starts, in em. */
+function evenPieces(text: string, at: (offset: number) => number, family: string): Piece[] {
+  const letters = Array.from(text);
+  const starts = [0];
+  for (const letter of letters) starts.push(starts[starts.length - 1] + letter.length);
+  const stops = starts.map(at);
+  const natural = [0];
+  for (const letter of letters) natural.push(natural[natural.length - 1] + naturalWidth([letter], family));
+  const even = (from: number, to: number) => {
+    const spacing = (stops[to] - stops[from] - (natural[to] - natural[from])) / (to - from);
+    for (let i = from + 1; i < to; i++)
+      if (Math.abs(natural[i] - natural[from] + spacing * (i - from) - (stops[i] - stops[from])) > LETTER_SLACK) return false;
+    return true;
+  };
+  const pieces: Piece[] = [];
+  for (let from = 0; from < letters.length; ) {
+    let to = letters.length;
+    while (to > from + 1 && !even(from, to)) to--;
+    pieces.push({ text: letters.slice(from, to).join(""), width: stops[to] - stops[from] });
+    from = to;
+  }
+  return pieces;
+}
+
+/** `runs` (PDF units) as invisible text over a page drawn at `scale`, so it
+ *  can be selected and copied (`.textLayer`, as pdf.js's, which
+ *  `wordAtPoint` reads). Its font isn't the page's, so each word is spaced
+ *  out to where it's printed; a run whose words aren't known is stretched to
+ *  its box, which leaves the words inside it some pixels off. */
 function textLayer(runs: readonly TextRun[], scale: number): HTMLElement {
-  measurer ??= document.createElement("canvas").getContext("2d");
   const layer = document.createElement("div");
   layer.className = "textLayer";
   layer.style.cssText = "position: absolute; inset: 0; overflow: hidden; line-height: 1";
-  let lastFont = "";
   for (const run of runs) {
     const size = run.height * scale;
     const span = document.createElement("span");
-    span.textContent = run.text;
     let stretch = 1;
-    if (measurer) {
-      const font = `${Math.round(size * 10) / 10}px sans-serif`;
-      if (font !== lastFont) {
-        measurer.font = font;
-        lastFont = font;
-      }
-      const natural = measurer.measureText(run.text).width;
-      if (natural > 0) stretch = (run.width * scale) / natural;
+    const words = placedWords(run);
+    if (words) fillLine(span, words, "sans-serif");
+    else {
+      span.textContent = run.text;
+      const width = naturalWidth(Array.from(run.text), "sans-serif") * size;
+      if (width > 0) stretch = (run.width * scale) / width;
     }
     span.style.cssText = [
       "position: absolute",
-      `left: ${run.x * scale}px`,
+      `left: ${(words ? run.words![0] : run.x) * scale}px`,
       `top: ${run.y * scale}px`,
       `font: ${size}px sans-serif`,
+      "font-kerning: none",
       "white-space: pre",
       "color: transparent",
       "cursor: text",
       "transform-origin: 0 0",
-      `transform: scaleX(${stretch})`,
+      ...(words ? [] : [`transform: scaleX(${stretch})`]),
     ].join("; ");
     layer.append(span);
   }
   return layer;
+}
+
+/** Puts the letters of a text layer pdf.js made where they're printed, as
+ *  `textLayer` does its words. `items` are the page's, in the layer's order. */
+function placeLetters(layer: HTMLElement, items: readonly Partial<TextItem>[], styles: Record<string, { vertical?: boolean }>, widths: FontWidths) {
+  const lines = layer.querySelectorAll<HTMLElement>('span[role="presentation"]');
+  let next = 0;
+  for (const item of items) {
+    if (!item.str) continue; // pdf.js puts nothing in the page for it
+    const line = lines[next++];
+    if (line?.textContent !== item.str) return;
+    const at = styles[item.fontName!]?.vertical ? null : printedStops(item as TextItem, widths);
+    if (!at) continue;
+    const em = item.width! / item.height!;
+    const family = line.style.fontFamily || "sans-serif";
+    let from = 0;
+    const pieces = (item.str.match(/\s+|\S+/g) ?? []).flatMap((text) => {
+      const start = from;
+      from += text.length;
+      return evenPieces(text, (offset) => at(start + offset) * em, family);
+    });
+    fillLine(line, pieces, family);
+    line.style.setProperty("--scale-x", "1");
+  }
+}
+
+/** `run`'s words and the spaces between them, each with its width; null when
+ *  they aren't known, or don't follow each other from left to right. */
+function placedWords(run: TextRun): Piece[] | null {
+  const parts = run.text.match(/\s+|\S+/g) ?? [];
+  const edges = run.words ?? [];
+  if (/^\s/.test(run.text) || edges.length !== 2 * parts.filter((p) => p.trim()).length) return null;
+  const end = Math.max(run.x + run.width, edges[edges.length - 1]);
+  const placed = parts.map((text, i) => ({ text, width: ((edges[i + 1] ?? end) - edges[i]) / run.height }));
+  return placed.every((p) => p.width >= 0) ? placed : null;
 }
 
 /** A blank `.pdf-page` element sized for a page of `natural` size at about
@@ -146,7 +249,7 @@ export function placePage(natural: { width: number; height: number }, width: num
 
 /** Draw `page` into `el` (from `placePage`), with its text layer. */
 async function paintPage(page: PDFPageProxy, el: HTMLElement) {
-  const { viewer } = await loadPdfjs();
+  const { lib, viewer } = await loadPdfjs();
   const viewport = page.getViewport({ scale: Number(el.dataset.scale) });
   const canvas = document.createElement("canvas");
   // A pixel for each device pixel the page covers, as the viewer's.
@@ -159,11 +262,14 @@ async function paintPage(page: PDFPageProxy, el: HTMLElement) {
   el.append(canvas);
   const text = new viewer.TextLayerBuilder({ pdfPage: page, onAppend: (div: HTMLElement) => el.append(div) });
   try {
-    await Promise.all([
+    const [content] = await Promise.all([
+      page.getTextContent({ includeMarkedContent: true, disableNormalization: true }),
       page.render({ canvas, viewport, transform: [scaleX, 0, 0, scaleY, 0, 0] }).promise,
       // No images layer: pdf.js's types ask for one, its code doesn't.
       text.render({ viewport, images: null as never }),
     ]);
+    const widths = drawnWidths(page, lib.OPS);
+    if (widths) placeLetters(text.div, content.items as Partial<TextItem>[], content.styles, widths);
   } finally {
     page.cleanup();
   }

@@ -211,9 +211,15 @@ fn install_code(language: &str, needs: &[Need], env: &Path, r_store: &Path) -> S
 /// `use twox_hash` is the crate `twox-hash`: Rust writes a hyphen as `_`.
 /// Renames the one cargo `printed` that crates.io lacks, to be asked for
 /// again; false if there is none.
-fn hyphenate_missing(needs: &mut [Need], printed: &str) -> bool {
+pub(super) fn hyphenate_missing(needs: &mut [Need], printed: &str) -> bool {
     let missing = needs.iter_mut().find(|n| {
-        n.name.contains('_') && printed.contains(&format!("searched package name: `{}`", n.name))
+        n.name.contains('_')
+            && [
+                format!("searched package name: `{}`", n.name),
+                format!("no matching package named `{}` found", n.name),
+            ]
+            .iter()
+            .any(|said| printed.contains(said))
     });
     let Some(n) = missing else {
         return false;

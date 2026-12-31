@@ -52,6 +52,12 @@ const rowOrder = new WeakMap<HTMLTableRowElement, number>();
 
 const windows = new WeakMap<HTMLTableElement, TableWindow>();
 
+/** Draws every row of the long tables in `dom`, which show only those near the
+ *  screen, to print them. */
+export function drawAllRows(dom: ParentNode) {
+  for (const table of dom.querySelectorAll("table")) windows.get(table)?.drawAll();
+}
+
 const quotePrefix = /^[ \t]*>[ \t]?/;
 
 function tableLine(line: Line) {

@@ -43,15 +43,3 @@ where
 pub fn block_on<F: Future>(future: F) -> F::Output {
     handle().block_on(future)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runs_futures_without_a_shell() {
-        assert_eq!(block_on(async { 1 + 1 }), 2);
-        let task = spawn(async { 7 });
-        assert_eq!(block_on(task).unwrap(), 7);
-    }
-}

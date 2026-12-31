@@ -11,12 +11,12 @@ beforeAll(async () => {
 });
 import { EmbedWidget, type EmbedSize, followClicks, openSource, renderInline } from "./widgets";
 import { obsidian } from "./syntax";
-import { parsed } from "./testing";
+import { holdPreviewKey, letGoPreviewKey, parsed } from "./testing";
 
 // jsdom gives MathML elements no `style`, which Temml writes to.
 vi.mock("../math/render", () => ({ renderMath: () => {} }));
 // Mermaid can't parse an arrow to nothing.
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramSize: () => null, diagramFails: (source: string) => /-->\s*$/.test(source) }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramSize: () => null, diagramFails: (source: string) => /-->\s*$/.test(source), diagramError: (source: string) => (/-->\s*$/.test(source) ? "Line 2: ends too early" : null) }));
 
 function stateFor(doc: string, cursorLine: number, extensions: Extension[] = []) {
   const s0 = parsed(
@@ -57,6 +57,7 @@ describe("live preview", () => {
     const marks = (doc: string) => preview(doc).filter((d) => d.includes("cm-magic"));
     expect(marks("```rust\n// example\n%%error\npanic!();\n```")).toEqual(['mark cm-magic "%%error"']);
     expect(marks("```js\n%%writefile helpers.js\n%%error\n```")).toEqual(['mark cm-magic "%%writefile"']);
+    expect(marks("```rust\n%%package p\n-- lib.rs --\nfn a() {}\n```")).toEqual(['mark cm-magic "%%package"', 'mark cm-magic "-- lib.rs --"']);
   });
 
   test("heading syntax hides outside the heading line and reveals when editing inside it", () => {
@@ -345,6 +346,11 @@ describe("live preview", () => {
     const doc = "- one\n  - two\n    - three\n\n    - four\n- five";
     expect(guides(doc)).toEqual({ 2: 1, 3: 2, 4: 2, 5: 2 });
     expect(guides(doc, [reading.of(true)])).toEqual({ 2: 1, 3: 2, 4: 2, 5: 2 });
+    // Indented under text, a list has one at the text's edge.
+    const under = "Two are:\n    - one\n    - two\n      - three";
+    expect(guides(under)).toEqual({ 2: 1, 3: 1, 4: 2 });
+    expect(guides(under, [reading.of(true)])).toEqual({ 2: 1, 3: 1, 4: 2 });
+    expect(guides("Two are:\n- one")).toEqual({});
     // Never through text: a wrapped line back at the margin, a code block.
     expect(guides("- one\n  - two\nlazy")).toEqual({ 2: 1 });
     expect(guides("- one\n  - two\n    ```\n    x\n    ```")).toEqual({ 2: 1 });
@@ -728,9 +734,9 @@ describe("live preview", () => {
     const oneline = stateFor('x\n\n<svg viewBox="0 0 20 20"><rect width="5" height="5"></rect></svg>\n\ny', 1);
     expect(describe_(oneline, blockDecorations(oneline))).toEqual(["widget ?"]);
     const bad = stateFor('x\n\n<svg width="20">\n<rect width="5">\n</svg>\n\ny', 1);
-    expect(describe_(bad, blockDecorations(bad))).toEqual(["widget error"]);
+    expect(describe_(bad, blockDecorations(bad))).toEqual(["widget error Error"]);
     const badOneline = stateFor('x\n\n<svg width="20"><rect width="5"></svg>\n\ny', 1);
-    expect(describe_(badOneline, blockDecorations(badOneline))).toEqual(["widget error"]);
+    expect(describe_(badOneline, blockDecorations(badOneline))).toEqual(["widget error Error"]);
   });
 
   test("inline HTML tags like <sub> and <sup> hide their tags and style their content off the cursor", () => {
@@ -796,14 +802,14 @@ describe("live preview", () => {
     view.destroy();
   });
 
-  test("moving the cursor reveals tables but keeps metadata hidden, block math only from its button; elsewhere the blocks are kept", () => {
+  test("moving the cursor reveals tables, never hides metadata, and reveals block math only from its button; elsewhere the blocks are kept", () => {
     const doc = "---\ntitle: T\n---\nintro\n$$\na+b\n$$\nmiddle\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nend\nlast";
     const view = new EditorView({
       state: stateFor(doc, 4, [rendering]),
       parent: document.body,
     });
     const shown = () => ({
-      frontmatter: !view.contentDOM.textContent!.includes("title: T"),
+      frontmatter: view.contentDOM.textContent!.includes("title: T"),
       math: !!view.contentDOM.querySelector(".cm-math-block"),
       table: !!view.contentDOM.querySelector(".cm-table-wrap"),
     });
@@ -1048,14 +1054,6 @@ describe("live preview", () => {
     expect(preview(doc, 5).filter((d) => d === "line cm-table-row")).toHaveLength(0);
   });
 
-  test("legacy metadata stays hidden even on the cursor line", () => {
-    const doc = '---\ntitle: "T"\ntags:\n  - a\n---\nbody';
-    for (const line of [2, 6]) {
-      const state = stateFor(doc, line);
-      expect(describe_(state, blockDecorations(state))).toEqual([`hide ${JSON.stringify(doc.slice(0, 30))}`]);
-    }
-  });
-
   test("each fence reveals only while editing its own marker or language", () => {
     const doc = "x\n\n```python\nprint(1)\n```\n\ny\n";
     const hidden = (line: number) => preview(doc, line).filter(d => d.includes("cm-fence-hidden"));
@@ -1239,12 +1237,23 @@ describe("live preview", () => {
     expect(off).toEqual(['cm-inline-code "x"', 'cm-codeblock ""', 'cm-codeblock ""', 'cm-codeblock ""']);
   });
 
-  test("backspace at the start of the body preserves the hidden header", () => {
-    const doc = "---\ntags: [one]\n---\nbody";
-    const state = stateFor(doc, 4, [rendering]);
-    const at = doc.indexOf("body");
-    const tr = state.update({ changes: { from: at - 1, to: at }, userEvent: "delete.backward" });
-    expect(tr.newDoc.toString()).toBe(doc);
+  test("frontmatter is a box: its dashes and colons hidden, its file by icon and name", () => {
+    const doc = "---\nlink: [a.pdf](.pdf/a.pdf)\nsite: [b.pdf](https://x.org/b.pdf)\n---\nbody";
+    const drawn = preview(doc, 5);
+    expect(drawn.filter((d) => d === 'hide "---"')).toHaveLength(2);
+    expect(drawn).toEqual(expect.arrayContaining(["line cm-frontmatter-start", "line cm-frontmatter-end", 'mark cm-prop-name "link:"', 'mark cm-prop-colon ":"', "widget icon pdf", 'hide ".pdf"']));
+    // A web address keeps its text as written.
+    expect(drawn.filter((d) => d === "widget icon pdf" || d === 'hide ".pdf"')).toHaveLength(2);
+  });
+
+  test("frontmatter with the cursor in it shows its text, on the same lines", () => {
+    const doc = "---\nlink: [a.pdf](.pdf/a.pdf)\n---\nbody";
+    const raw = preview(doc, 1);
+    expect(raw).not.toContain('hide "---"');
+    expect(raw).not.toContain('hide ".pdf"');
+    expect(raw).not.toContain('mark cm-prop-colon ":"');
+    expect(raw).toContain("line cm-frontmatter cm-frontmatter-raw");
+    expect(describe_(stateFor(doc, 4), blockDecorations(stateFor(doc, 4)))).toEqual([]);
   });
 
   test("an unclosed delimiter leaves the text visible", () => {
@@ -1300,7 +1309,17 @@ describe("bibliography citations", () => {
     const scroll = vi.spyOn(EditorView, "scrollIntoView");
     try {
       const links = view.dom.querySelectorAll<HTMLElement>("[data-citation]");
-      expect(links[1].title).toBe("Y. Bengio");
+      const card = () => view.dom.querySelector(".cm-reference-preview")?.textContent;
+      links[1].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(card()).toBeUndefined();
+      holdPreviewKey();
+      expect(card()).toBe("Y. Bengio");
+      letGoPreviewKey();
+      expect(card()).toBeUndefined();
+      // Nothing on the entry itself.
+      links[2].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      holdPreviewKey();
+      expect(card()).toBeUndefined();
       links[2].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       expect(scroll).not.toHaveBeenCalled();
       links[2].dispatchEvent(new MouseEvent("mousedown", { metaKey: true, bubbles: true, cancelable: true }));
@@ -1310,6 +1329,7 @@ describe("bibliography citations", () => {
       links[2].dispatchEvent(new MouseEvent("mousedown", { metaKey: true, bubbles: true, cancelable: true }));
       expect(scroll).toHaveBeenLastCalledWith(doc.indexOf("[Ben09]", 10), { y: "center" });
     } finally {
+      vi.useRealTimers();
       scroll.mockRestore();
       view.destroy();
     }

@@ -10,8 +10,8 @@ import type { EditorState } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { type Highlighter, highlightTree } from "@lezer/highlight";
 import { namedMarks } from "./builtins";
-import { fenceAt } from "./codeBlocks";
-import { type CodeWindow, firstShown, lastShown, lineElement, maxTop, SHOWN } from "./codeGeometry";
+import { fenceAt, fenceStrips } from "./codeBlocks";
+import { codeSide, type CodeWindow, firstShown, lastShown, lineElement, maxTop, SHOWN } from "./codeGeometry";
 import { extraCodeHighlights, noteHighlights } from "./theme";
 
 /** Larger blocks stay on `codeWindow`'s virtualized Gap. */
@@ -97,6 +97,29 @@ function appendTextLines(lines: string[], text: string, cls: string | null) {
   }
 }
 
+/** Hides a drawn line's first `length` characters (a callout's `> `), which
+ *  stay in it so its columns are still the note's. */
+function hidePrefix(line: Element, length: number) {
+  const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  let left = length;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if (node.length < left) {
+      left -= node.length;
+      continue;
+    }
+    const range = document.createRange();
+    range.setStart(line, 0);
+    range.setEnd(node, left);
+    const prefix = document.createElement("span");
+    prefix.hidden = true;
+    prefix.append(range.extractContents());
+    line.prepend(prefix);
+    // A blank line of code keeps its row.
+    if (line.textContent!.length === length) line.append(document.createElement("br"));
+    return;
+  }
+}
+
 function getBlockInner(state: EditorState, { from: blockFrom, first, last }: CodeWindow): CachedInner {
   const tree = syntaxTree(state);
   const key = `${first}:${last}`;
@@ -109,6 +132,8 @@ function getBlockInner(state: EditorState, { from: blockFrom, first, last }: Cod
   inner.className = "cm-code-smooth-inner";
   const chunks: Chunk[] = [];
   const block = fenceAt(state, blockFrom, 1);
+  // Where each line's code starts, in a block in a quote, callout or list.
+  const strips = block && block.from > doc.lineAt(block.from).from ? fenceStrips(doc, block) : null;
   // As the editor nests them: a language's own colour inside the note's.
   const highlighters = [...noteHighlights, ...extraCodeHighlights().map(nested)];
   for (let n = first; n <= last; n += CHUNK_LINES) {
@@ -153,6 +178,12 @@ function getBlockInner(state: EditorState, { from: blockFrom, first, last }: Cod
     el.innerHTML = lines
       .map((body, i) => `<div class="cm-code-smooth-line" data-ln="${start + i + 1}">${body || "<br>"}</div>`)
       .join("");
+    if (!strips) return;
+    for (let i = 0; i < count; i++) {
+      const n = first + start + i;
+      const length = (strips.get(n) ?? 0) - doc.line(n).from;
+      if (length > 0) hidePrefix(el.children[i], length);
+    }
   };
   if (last - first < FILL_ALL) chunks.forEach(fill);
   const entry: CachedInner = { inner, chunks, fill };
@@ -355,8 +386,11 @@ export class SmoothCodeScroll {
     el.className = unwrapped ? "cm-code-smooth cm-code-smooth-unwrapped" : "cm-code-smooth";
     el.setAttribute("aria-hidden", "true");
     el.style.top = `${boxTop}px`;
-    el.style.left = `${fRect.left - sRect.left + scroller.scrollLeft}px`;
-    el.style.width = `${fRect.width}px`;
+    // In a callout the code's box stands in from its line's edges (theme.ts).
+    const side = codeSide(firstEl);
+    const width = fRect.width - 2 * side;
+    el.style.left = `${fRect.left - sRect.left + scroller.scrollLeft + side}px`;
+    el.style.width = `${width}px`;
     el.style.height = `${boxHeight}px`;
     // Match exact computed line padding / gutter / font size from the live cell.
     el.style.fontFamily = fStyle.fontFamily;
@@ -366,7 +400,8 @@ export class SmoothCodeScroll {
     el.style.overflowWrap = fStyle.overflowWrap;
     el.style.wordBreak = fStyle.wordBreak;
     el.style.tabSize = fStyle.tabSize;
-    el.style.backgroundColor = fStyle.backgroundColor;
+    if (side) el.style.setProperty("--code-block-bg", fStyle.getPropertyValue("--code-block-bg"));
+    else el.style.backgroundColor = fStyle.backgroundColor;
     el.style.setProperty("--smooth-pad-left", fStyle.paddingLeft);
     el.style.setProperty("--smooth-pad-right", fStyle.paddingRight);
     el.style.setProperty("--smooth-inset", fStyle.getPropertyValue("--code-block-inset") || "12px");
@@ -376,7 +411,7 @@ export class SmoothCodeScroll {
     const { inner, chunks, fill } = cached;
     scroller.appendChild(el);
     if (lineCount > FILL_ALL) {
-      sizeChunks(cached, el, fRect.width - parseFloat(fStyle.paddingLeft) - parseFloat(fStyle.paddingRight), unwrapped);
+      sizeChunks(cached, el, width - parseFloat(fStyle.paddingLeft) - parseFloat(fStyle.paddingRight), unwrapped);
     }
     el.appendChild(inner);
     if (dy === 0 && dx !== 0 && el.scrollWidth <= el.clientWidth + 1) {

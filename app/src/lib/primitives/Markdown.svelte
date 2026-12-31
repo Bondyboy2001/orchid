@@ -368,7 +368,7 @@
     flex: none;
     fill: none;
     stroke: currentColor;
-    stroke-width: 2.25;
+    stroke-width: 1.75;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
@@ -462,7 +462,7 @@
   }
   th {
     background-color: var(--bg-alt);
-    font-weight: 650;
+    font-weight: 600;
   }
   tbody tr:nth-child(even) td {
     background-color: color-mix(in srgb, var(--bg-alt) 45%, transparent);

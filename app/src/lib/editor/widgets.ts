@@ -440,7 +440,7 @@ export class MathWidget extends WidgetType {
       const from = view.posAtDOM(dom);
       const opening = view.state.sliceDoc(from, Math.min(view.state.doc.length, view.state.doc.lineAt(from).to + 1));
       // In a callout the block starts at its line's `>`.
-      const open = /^(?:[ \t]*>)*[ \t]*\$\$?[ \t]*\n?/.exec(opening)?.[0].length ?? 0;
+      const open = /^(?:[ \t]*>)*[ \t]*(?:\$\$?|\\[[(])[ \t]*\n?/.exec(opening)?.[0].length ?? 0;
       const effects = this.block ? openSource.of(null) : [];
       view.dispatch({ selection: { anchor: from + open }, effects, userEvent: "select", scrollIntoView: true });
       view.focus();
@@ -478,17 +478,20 @@ function inlineMath(node: SyntaxNode, src: (from: number, to: number) => string)
   return new MathWidget(formula.tex, formula.display);
 }
 
-/** The red Error label on the first line of a block that can't render (a
+/** The red label, saying why, on the first line of a block that can't render (a
  *  Mermaid diagram, an SVG), which shows as its source. */
 export class RenderErrorWidget extends WidgetType {
-  eq() {
-    return true;
+  constructor(readonly reason: string) {
+    super();
+  }
+  eq(other: RenderErrorWidget) {
+    return other.reason === this.reason;
   }
   describe() {
-    return "error";
+    return `error ${this.reason}`;
   }
   toDOM() {
-    return errorLabel();
+    return errorLabel(this.reason);
   }
 }
 

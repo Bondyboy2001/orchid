@@ -1,5 +1,6 @@
 // The settings Settings shows, by tab, and the search across them. No DOM.
 import { matchScore } from "./state/palette.svelte";
+import { THEMES } from "./themes";
 
 interface Row {
   id: string;
@@ -31,7 +32,7 @@ const TABS = [
       { id: "lineLength", label: "Line length", keywords: "width column wide narrow readable measure" },
       { id: "wrapCodeLines", label: "Wrap lines in code blocks", keywords: "wrap long lines codeblock scroll sideways horizontal" },
       { id: "codeCompletion", label: "Code completion", keywords: "autocomplete complete tab suggestions names variables methods intellisense codeblock cell notebook" },
-      { id: "hoverPreview", label: "Hover preview", keywords: "hover link image preview popover card popup option alt modifier" },
+      { id: "hoverPreview", label: "Hover preview", keywords: "hover link image preview popover card popup command cmd ctrl modifier" },
       { id: "rustWarnings", label: "Show Rust warnings in code blocks", keywords: "rustc compiler cargo lint cell notebook output" },
       { id: "expandOutput", label: "Expand cell output", keywords: "output result printed long tall height size scroll cell run codeblock notebook" },
     ],
@@ -42,10 +43,7 @@ const TABS = [
     title: "Appearance",
     icon: "contrast",
     rows: [
-      { id: "theme", label: "Theme", keywords: "look colours colors style palette file colours dark obsidian neovim" },
-      { id: "matchSystem", label: "Match system", keywords: "theme light dark mode automatic macos appearance night" },
-      { id: "lightTheme", label: "Light theme", keywords: "look colours colors day mode" },
-      { id: "darkTheme", label: "Dark theme", keywords: "look colours colors night mode" },
+      { id: "theme", label: "Theme", keywords: `look colours colors style palette dark ${THEMES.map((t) => t.name).join(" ").toLowerCase()}` },
       { id: "zoom", label: "Zoom", keywords: "zoom in out bigger smaller larger scale window whole percent page" },
       { id: "defaultZoom", label: "Default zoom", keywords: "zoom reset start actual size 100 percent scale window page" },
       { id: "interfaceFont", label: "Interface font", keywords: "typeface app sidebar menus ui serif" },
@@ -56,7 +54,7 @@ const TABS = [
     ],
   },
   // Custom tabs/sections searchable via tab keywords.
-  { id: "copilot", hue: "copilot", title: "Copilot", icon: "sparkles", keywords: "default model reasoning effort agent chat", rows: [] },
+  { id: "copilot", hue: "copilot", title: "Copilot", icon: "sparkles", keywords: "default model reasoning effort agent chat provider devin opencode command antigravity codex claude", rows: [] },
   { id: "vaults", hue: "data", title: "Vaults", icon: "files", keywords: "vault open add remove forget", rows: [] },
   { id: "hotkeys", hue: "code", title: "Hotkeys", icon: "keyboard", keywords: "shortcut", rows: [] },
   {

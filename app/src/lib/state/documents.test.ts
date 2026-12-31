@@ -99,19 +99,15 @@ describe("Documents", () => {
     expect(doc.status).toBe("ready");
   });
 
-  test("a note loads without a heading at its top repeating its name, and is saved so", async () => {
-    await backend.createNote("Plan.md", "# Plan\n\nGoals\n\n\n## Next");
-    await backend.createNote("run.py", "# run\nprint(1)");
+  test("opening a note changes nothing in it, a heading repeating its name included", async () => {
+    const text = "# Plan\n\nGoals\n\n\n## Next";
+    await backend.createNote("Plan.md", text);
     const plan = docs.get("Plan.md");
     await plan.load();
-    expect(plan.text()).toBe("Goals\n\n\n## Next"); // only the heading goes
-    expect(plan.loadedText).toBe("# Plan\n\nGoals\n\n\n## Next"); // still what is on disk
-    await vi.advanceTimersByTimeAsync(0);
-    expect((await backend.readNote("Plan.md")).text).toBe("Goals\n\n\n## Next");
-    const script = docs.get("run.py");
-    await script.load();
-    expect(script.text()).toBe("# run\nprint(1)");
-    expect(script.dirty).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(plan.text()).toBe(text);
+    expect(plan.dirty).toBe(false);
+    expect((await backend.readNote("Plan.md")).text).toBe(text);
   });
 
   test("revision counts every change to the text: typing, app edits and reloads", async () => {

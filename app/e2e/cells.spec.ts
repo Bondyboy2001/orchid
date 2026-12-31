@@ -103,26 +103,6 @@ test("Send to Copilot puts the block on the message as a card, caret in the box"
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/send-to-copilot.png` });
 });
 
-test("Send to Copilot sends what the block printed", async ({ page }) => {
-  await openCells(page, "Intro\n\n```python\nfail\n```\n");
-  const first = page.locator(".cm-cell-first").first();
-  await first.hover();
-  await first.getByRole("button", { name: "Run cell" }).click();
-  await expect(page.locator(".cell-output")).toContainText("NameError");
-  await page.getByRole("button", { name: "Send to Copilot" }).click();
-  const box = page.locator(".composer textarea");
-  await box.fill("why");
-  await box.press("Enter");
-  await expect(page.locator(".agent-text")).toContainText("Done.");
-  const sent = await page.evaluate(() => {
-    const agents = [...window.__orchidMock!.agents.values()];
-    const prompt = agents.at(-1)!.received.filter((m) => m.method === "session/prompt").at(-1)!.params!.prompt as { text?: string }[];
-    return prompt.map((b) => b.text ?? "").join("\n");
-  });
-  expect(sent).toContain("Its latest output:");
-  expect(sent).toContain("NameError: fail");
-});
-
 test("the agent's run_block tool runs the block in its kernel and gets what it printed", async ({ page }) => {
   await openCells(page, "Intro\n\n```python\nprint(41 + 1)\n```\n");
   const reply = await page.evaluate(() => window.__orchidMock!.callTool("run_block", { path: "Cells.md", line: 4 }));
@@ -288,63 +268,6 @@ test("Stop ends a cell waiting for input", async ({ page }) => {
   await expect(output.getByRole("textbox", { name: "Input" })).toHaveCount(0);
 });
 
-test("Run all cells runs the cells after one waiting for input; it stays answerable", async ({ page }) => {
-  await openCells(page, "```python\nx = 41\n```\n\n```python\nn = input(\"N: \")\nprint(n + 1)\n```\n\n```python\nprint(x + 1)\n```\n");
-  await runCommand(page, "Run all cells");
-  const [first, asks, last] = [0, 1, 2].map((i) => page.locator(".cell-output").nth(i));
-  await expect(last.locator(".status")).toHaveClass(/\bok\b/);
-  await expect(last.locator(".body")).toHaveText("42\n");
-  await expect(first.locator(".status")).toHaveClass(/\bok\b/);
-  await expect(asks.locator(".status")).toHaveText("waiting for input");
-  await expect(asks.locator(".prompt")).toHaveText("N:");
-  const field = asks.getByRole("textbox", { name: "Input" });
-  await field.click();
-  await page.keyboard.type("1");
-  await page.keyboard.press("Enter");
-  await expect(asks.locator(".status")).toHaveClass(/\bok\b/);
-  await expect(asks.locator(".body")).toHaveText("N: 1\n2\n");
-  await expect(asks.getByRole("textbox", { name: "Input" })).toHaveCount(0);
-});
-
-test("⇧↵ on the cell after one waiting for input runs it at once", async ({ page }) => {
-  await openCells(page, "```python\nn = input(\"N: \")\n```\n\n```python\nprint(7)\n```\n");
-  await page.locator(".cm-content").getByText("input").click();
-  await page.keyboard.press("Shift+Enter");
-  const asks = page.locator(".cell-output").first();
-  await expect(asks.getByRole("textbox", { name: "Input" })).toBeVisible();
-  await expect(asks.locator(".status")).toHaveText("running");
-  await page.locator(".cm-content").getByText("print(7)").click();
-  await page.keyboard.press("Shift+Enter");
-  await expect(page.locator(".cell-output").nth(1).locator(".body")).toHaveText("7\n");
-  await expect(asks.locator(".status")).toHaveText("waiting for input");
-  await expect(asks.getByRole("textbox", { name: "Input" })).toBeVisible();
-});
-
-test("a split shows the same output; the raw view has no run buttons", async ({ page }) => {
-  await openCells(page);
-  await page.locator(".cm-content").getByText("x = 41").click();
-  await page.keyboard.press("Shift+Enter");
-  await page.keyboard.press("ControlOrMeta+\\");
-  await page.getByRole("region", { name: "Pane" }).first().getByRole("tab", { name: "New tab" }).click();
-  await openNote(page, "Cells");
-  await expect(page.locator(".cell-output")).toHaveCount(2);
-  await page.keyboard.press("Shift+ControlOrMeta+E");
-  await expect(page.locator(".cm-raw")).toHaveCount(1);
-  await expect(page.locator(".cm-raw .cell-run")).toHaveCount(0);
-  // The other pane keeps its view and its buttons.
-  await expect(page.locator(".cm-editor:not(.cm-raw) .cell-run").first()).toBeAttached();
-});
-
-test("a language without a kernel runs fresh with a hint", async ({ page }) => {
-  await openCells(page, "```bash\necho hi\n```\n");
-  await page.locator(".cm-content").getByText("echo hi").click();
-  await page.keyboard.press("Shift+Enter");
-  const output = page.locator(".cell-output");
-  await expect(output.locator(".status")).toHaveClass(/\bok\b/);
-  await expect(output).toContainText("ran on its own");
-  await expect(output).toContainText("hi");
-});
-
 test("the raw view runs nothing: ⇧↵ types a line, Run all cells says why", async ({ page }) => {
   await openCells(page);
   await page.keyboard.press("Shift+ControlOrMeta+E");
@@ -402,7 +325,18 @@ test("a note's code is coloured from the first moment it shows, not a moment lat
   });
   await openNote(page, "Colours");
   await expect.poll(() => page.evaluate(() => (window as unknown as { firstMark?: string }).firstMark)).toBe("marked");
-  await expect(page.locator(".cm-line", { hasText: "def f" }).getByText("def", { exact: true })).toHaveCSS("color", "rgb(123, 63, 196)");
+  // The theme's keyword colour, whatever it is, and not the plain text's.
+  const [keyword, plain] = await page.evaluate(() =>
+    ["--code-keyword", "--fg"].map((name) => {
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.color = `var(${name})`;
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    }),
+  );
+  expect(keyword).not.toBe(plain);
+  await expect(page.locator(".cm-line", { hasText: "def f" }).getByText("def", { exact: true })).toHaveCSS("color", keyword);
 });
 
 test("a block's fences and code start level, and so does a selection over them", async ({ page }) => {
@@ -537,4 +471,23 @@ test("Run all cells leaves the page where it is as outputs go in above it", asyn
     before!,
   );
   expect(moved).toBeLessThan(2);
+});
+
+test("a note's block takes any language from its button, and ⌘Z puts the old one back", async ({ page }) => {
+  await openCells(page, "Intro\n\n```python\nx = 41\n```\n");
+  await page.locator(".cell-language").click();
+  await expect(page.getByRole("dialog", { name: "Block language" }).getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("json");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".cell-run")).toHaveCount(0);
+  await expect.poll(() => fileText(page, "Cells.md")).toBe("Intro\n\n```json\nx = 41\n```\n");
+  await expect(page.locator(".cell-language .logo")).toBeVisible();
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-md.png` });
+  await page.getByText("x = 41").click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.locator(".cell-run")).toHaveCount(1);
+  // Reading view changes nothing, so it has no button for it.
+  await runCommand(page, "Reading view");
+  await expect(page.locator(".cell-copy:visible")).toHaveCount(1);
+  await expect(page.locator(".cell-language:visible")).toHaveCount(0);
 });

@@ -8,7 +8,7 @@ use orchid_cells::syntax_tree;
 
 use super::{Inner, LINE_LENGTH};
 use crate::languages::RUST_EDITION;
-use crate::notebook::evcxr_command;
+use crate::notebook::{evcxr_command, package_file_line};
 use crate::run::find_program;
 
 /// `failure`'s account of a Rust cell, wrapped in `fn main() {`, as of the
@@ -87,6 +87,54 @@ pub(super) fn put_back(body: String, held: &[&str]) -> Option<String> {
         )
         .collect();
     (back == held.len()).then(|| lines.join("\n") + "\n")
+}
+
+/// A `%%package` cell's parts: the lines that stay as they are (its header,
+/// each `-- file --`), and the code under each, with whether it's Rust.
+/// None for any other cell.
+pub(super) fn package_parts(code: &str) -> Option<Vec<(String, String, bool)>> {
+    let body = crate::notebook::package_body(code)?;
+    let mut parts = vec![(
+        code[..code.len() - body.len()].trim_end().to_string(),
+        String::new(),
+        true,
+    )];
+    for line in body.split_inclusive('\n') {
+        if let Some(path) = package_file_line(line) {
+            parts.push((
+                line.trim().to_string(),
+                String::new(),
+                path.ends_with(".rs"),
+            ));
+        } else {
+            parts.last_mut().expect("has the header").1.push_str(line);
+        }
+    }
+    Some(parts)
+}
+
+/// `parts` (see `package_parts`) back as a cell, a blank line after each Rust
+/// file. Another file's lines are its text up to the next file: all are kept.
+pub(super) fn join_package(parts: &[(String, String, bool)]) -> String {
+    let mut out = String::new();
+    for (i, (line, code, rust)) in parts.iter().enumerate() {
+        // The first file's line goes right under the header.
+        if i > 0 && parts[i - 1].2 && (i > 1 || !parts[0].1.trim().is_empty()) {
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+        if !rust {
+            out.push_str(code);
+            continue;
+        }
+        let code = code.trim_matches('\n');
+        if !code.trim().is_empty() {
+            out.push_str(code);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// How rustfmt is run on some code.

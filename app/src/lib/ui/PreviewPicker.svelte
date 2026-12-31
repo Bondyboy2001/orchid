@@ -1,4 +1,5 @@
 <script lang="ts" generics="Id extends string">
+  import { Burst } from "../burst";
   import { untrack } from "svelte";
   import PickerDialog from "./PickerDialog.svelte";
   import { measureEditors } from "../editor/active";
@@ -39,13 +40,13 @@
   const list = new MatchList(() => [...items], (item) => item.name);
   list.selected = untrack(() => items.findIndex((item) => item.id === original));
 
-  let timer = 0;
+  /** Going fast down the list restyles the whole app only for the item it stops at. */
+  const previews = new Burst(100);
   let frame = 0;
   let previewed = false;
 
   function cancelPreview() {
-    clearTimeout(timer);
-    timer = 0;
+    previews.cancel();
     cancelAnimationFrame(frame);
     frame = 0;
   }
@@ -53,16 +54,13 @@
   function show(id: Id) {
     cancelPreview();
     if (id === current()) return;
-    // Coalesce rapid arrow repeats and pointer sweeps so only the settled
-    // item triggers a full theme/font reflow.
-    timer = window.setTimeout(() => {
-      timer = 0;
+    previews.run(() => {
       frame = requestAnimationFrame(() => {
         frame = 0;
         previewed = true;
         onPreview(id);
       });
-    }, 100);
+    });
   }
 
   $effect(() => {
@@ -110,6 +108,6 @@
 <style>
   .name {
     flex: 1;
-    font-size: calc(15px * var(--ui-scale));
+    font-size: calc(var(--type-lg) * var(--ui-scale));
   }
 </style>

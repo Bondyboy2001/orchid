@@ -1,13 +1,13 @@
 // Python's built-in names (`print`, `range`, `len`…) coloured as a Jupyter
-// notebook colours them. The parser sees only names, so they're picked out
-// by what they say: in a note's Python code blocks (livePreview.ts) and in
-// Python source files.
+// notebook colours them, and Rust's types and variants (`HashMap::new()`,
+// `None`, `Ok(…)`), TypeScript's built-in types and YAML's values. The parser sees only names, so they're picked out by what
+// they say: in a note's code blocks (livePreview.ts) and in source files.
 import { syntaxTree } from "@codemirror/language";
-import { NodeProp, type SyntaxNode, type Tree } from "@lezer/common";
+import { NodeProp, type SyntaxNode, type SyntaxNodeRef, type Tree } from "@lezer/common";
 import type { EditorState, Range } from "@codemirror/state";
 import { isPython } from "../notebook/notebook";
 import { fenceWords } from "./codeBlocks";
-import { magicAt } from "../notebook/cellMagic";
+import { magicAt, packageFiles } from "../notebook/cellMagic";
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 export const BUILTINS = new Set(
@@ -17,7 +17,80 @@ export const BUILTINS = new Set(
     + "round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__").split(" "),
 );
 
-const builtin = Decoration.mark({ class: "cm-builtin" });
+/** Of those, the types: coloured as types, not as functions. */
+const PYTHON_TYPE = /^(?:bool|bytearray|bytes|classmethod|complex|dict|float|frozenset|int|list|object|property|set|slice|staticmethod|str|tuple|type|[A-Z]\w*(?:Error|Exception|Warning)|Exception|KeyboardInterrupt|StopIteration)$/;
+/** `MAX_SIZE`: a constant, in Python and Rust by convention. */
+const CONSTANT = /^[A-Z][A-Z0-9_]+$/;
+
+/** Rust's grammar tags a type only where one must stand: `Vec<i32>`, but not
+ *  `None` or anything in a macro's arguments. rustc warns of a type or
+ *  variant that isn't CamelCase, so the case tells. */
+const RUST_NAMES = new Set(["Identifier", "ScopeIdentifier", "BoundIdentifier"]);
+const RUST_TYPE = /^[A-Z][A-Za-z0-9]*$/;
+const RUST_PRIMITIVE = /^(?:[iu](?:8|16|32|64|128|size)|f(?:32|64)|bool|char|str)$/;
+
+/** TypeScript's built-in types, which its grammar takes for any other. */
+const SCRIPT_PRIMITIVE = /^(?:string|number|boolean|any|unknown|never|object|symbol|bigint|undefined)$/;
+/** A YAML value that isn't text. */
+const YAML_CONSTANT = /^(?:true|false|null|~)$/i;
+const YAML_NUMBER = /^[-+]?(?:\d[\d_]*(?:\.\d+)?(?:e[-+]?\d+)?|0x[\da-f]+)$/i;
+
+export type NameClass = "cm-builtin" | "cm-type" | "cm-self" | "cm-keyword" | "cm-number";
+/** The class of the name at `node`, which reads `text()`, if its tree doesn't
+ *  give its colour but what it says does. */
+export type Namer = (node: SyntaxNodeRef, text: () => string) => NameClass | null;
+
+const pythonName: Namer = (node, text) => {
+  if (node.name !== "VariableName") return null;
+  const name = text();
+  if (name === "self" || name === "cls") return "cm-self";
+  if (PYTHON_TYPE.test(name) || CONSTANT.test(name)) return "cm-type";
+  return BUILTINS.has(name) ? "cm-builtin" : null;
+};
+
+const rustName: Namer = (node, text) => {
+  if (node.name === "TypeIdentifier") return text() === "Self" ? "cm-self" : null;
+  if (!RUST_NAMES.has(node.name)) return null;
+  const name = text();
+  if (RUST_TYPE.test(name) || CONSTANT.test(name)) return name === "Self" ? "cm-self" : "cm-type";
+  // A macro's arguments are bare names to the grammar.
+  if (node.name !== "Identifier" || !node.node.parent?.name.endsWith("Tokens")) return null;
+  if (name === "self") return "cm-self";
+  if (RUST_PRIMITIVE.test(name)) return "cm-type";
+  const next = node.node.nextSibling;
+  return next?.name === "ParenthesizedTokens" && next.from === node.to && !inAttribute(node.node) ? "cm-builtin" : null;
+};
+
+const scriptName: Namer = (node, text) => (node.name === "TypeName" && SCRIPT_PRIMITIVE.test(text()) ? "cm-keyword" : null);
+
+const yamlValue: Namer = (node, text) => {
+  if (node.name !== "Literal" || node.node.parent?.name === "Key") return null;
+  const value = text();
+  return YAML_CONSTANT.test(value) ? "cm-type" : YAML_NUMBER.test(value) ? "cm-number" : null;
+};
+
+/** `derive(…)` in `#[derive(Debug)]` is no call. */
+function inAttribute(node: SyntaxNode): boolean {
+  for (let n = node.parent; n; n = n.parent) if (n.name === "Attribute") return true;
+  return false;
+}
+
+/** What names the names of `language` (a fence's word, a file's extension or
+ *  the language's own name), if its tree leaves any out. */
+export function namerOf(language: string): Namer | null {
+  if (isPython(language)) return pythonName;
+  if (/^(?:rust|rs)$/i.test(language)) return rustName;
+  if (/^(?:typescript|tsx?|[cm]ts)$/i.test(language)) return scriptName;
+  return /^ya?ml$/i.test(language) ? yamlValue : null;
+}
+
+const NAME_MARKS: Record<NameClass, Decoration> = {
+  "cm-builtin": Decoration.mark({ class: "cm-builtin" }),
+  "cm-type": Decoration.mark({ class: "cm-type" }),
+  "cm-self": Decoration.mark({ class: "cm-self" }),
+  "cm-keyword": Decoration.mark({ class: "cm-keyword" }),
+  "cm-number": Decoration.mark({ class: "cm-number" }),
+};
 const magic = Decoration.mark({ class: "cm-magic" });
 
 /** An IPython magic's name (`%%time`, `%matplotlib`) at a line's start, past
@@ -67,11 +140,13 @@ export function magicRanges(text: string, offset = 0): [number, number][] {
   return out;
 }
 
-/** Marks on the built-in names (and magics) from `from` to `to` (Python code there). A
+/** Marks on the built-in names (and Python's magics) from `from` to `to`
+ *  (`language`'s code there). A
  *  code block's Python is a tree mounted in the note's, which iterating the
  *  note's doesn't enter, so each mount is walked as well. */
-export function builtinMarks(state: EditorState, from: number, to: number, rootNode?: SyntaxNode): Range<Decoration>[] {
-  if (from >= to) return [];
+export function builtinMarks(state: EditorState, from: number, to: number, rootNode?: SyntaxNode, language = "python"): Range<Decoration>[] {
+  const namer = namerOf(language);
+  if (from >= to || !namer) return [];
   const lineFrom = state.doc.lineAt(from).from;
   const text = state.sliceDoc(lineFrom, to);
   const out: Range<Decoration>[] = [];
@@ -97,17 +172,15 @@ export function builtinMarks(state: EditorState, from: number, to: number, rootN
           }
           return false;
         }
-        const len = node.to - node.from;
-        if (len > 12 || node.name !== "VariableName") return;
         const [start, end] = [node.from + offset, node.to + offset];
-        if (start >= rangeFrom && end <= rangeTo && BUILTINS.has(text.slice(start - lineFrom, end - lineFrom))) {
-          out.push(builtin.range(start, end));
-        }
+        if (start < rangeFrom || end > rangeTo) return;
+        const cls = namer(node, () => text.slice(start - lineFrom, end - lineFrom));
+        if (cls) out.push(NAME_MARKS[cls].range(start, end));
       },
     });
   if (rootNode?.tree) walk(rootNode.tree, rootNode.from);
   else walk(syntaxTree(state), 0);
-  if (text.includes("%")) {
+  if (namer === pythonName && text.includes("%")) {
     for (const [start, end] of magicRanges(text, lineFrom)) {
       if (start >= from && end <= to) out.push(magic.range(start, end));
     }
@@ -118,7 +191,7 @@ export function builtinMarks(state: EditorState, from: number, to: number, rootN
 interface RelativeMark {
   from: number;
   to: number;
-  magic: boolean;
+  mark: Decoration;
 }
 
 interface CoveredRange {
@@ -159,7 +232,7 @@ function sliceSortedMarks(marks: readonly Range<Decoration>[], from: number, to:
 const FULL_BLOCK_CACHE_LIMIT = 4096;
 
 /** The marks from `from` to `to` in code block `block` that its syntax tree
- *  has no colours for: Python's built-in names and magics, another language's
+ *  has no colours for: Python's built-in names and magics, Rust's types, another language's
  *  `%%` line. In no order. */
 export function namedMarks(state: EditorState, block: SyntaxNode, from: number, to: number): readonly Range<Decoration>[] {
   const info = block.getChild("CodeInfo");
@@ -169,16 +242,24 @@ export function namedMarks(state: EditorState, block: SyntaxNode, from: number, 
   from = Math.max(from, codeFrom);
   to = Math.min(to, codeTo);
   if (from >= to) return [];
-  if (isPython(fenceWords(state.sliceDoc(info.from, info.to))[0] ?? "")) return cachedBuiltinMarks(state, block, codeFrom, codeTo, from, to);
+  const language = fenceWords(state.sliceDoc(info.from, info.to))[0] ?? "";
+  if (isPython(language)) return cachedBuiltinMarks(state, block, codeFrom, codeTo, from, to);
+  const names = namerOf(language) ? cachedBuiltinMarks(state, block, codeFrom, codeTo, from, to, language) : [];
   const header = magicAt((a, b) => state.sliceDoc(a, b), codeFrom, codeTo, false);
-  if (!header) return [];
+  if (!header) return names;
   const [start, end] = [codeFrom + header.from, codeFrom + header.to];
-  return start >= from && end <= to ? [magic.range(start, end)] : [];
+  const past = names.filter((r) => r.from >= end);
+  const marks = start >= from && end <= to ? [magic.range(start, end), ...past] : past;
+  if (header.packageName === undefined) return marks;
+  const files = packageFiles(state.sliceDoc(codeFrom, codeTo), header.body)
+    .filter((f) => f.to > f.from && codeFrom + f.from >= from && codeFrom + f.to <= to)
+    .map((f) => magic.range(codeFrom + f.from, codeFrom + f.to));
+  return [...marks, ...files];
 }
 
-/** Cached `builtinMarks` for a Python fenced code block (`blockNode`), clipped
+/** Cached `builtinMarks` for a fenced code block (`blockNode`), clipped
  *  to `[from, to]`. Reused across scroll frames via the document tree and
- *  across edits outside the block via the mounted Python tree. */
+ *  across edits outside the block via the mounted tree. */
 export function cachedBuiltinMarks(
   state: EditorState,
   blockNode: SyntaxNode,
@@ -186,6 +267,7 @@ export function cachedBuiltinMarks(
   codeTo: number,
   from: number,
   to: number,
+  language = "python",
 ): readonly Range<Decoration>[] {
   const tree = syntaxTree(state);
   const partial = from > codeFrom || to < codeTo;
@@ -207,7 +289,7 @@ export function cachedBuiltinMarks(
       for (const r of existingRel) {
         const s = codeFrom + r.from;
         const e = codeFrom + r.to;
-        if (s >= from && e <= to) out.push((r.magic ? magic : builtin).range(s, e));
+        if (s >= from && e <= to) out.push(r.mark.range(s, e));
       }
       return out;
     }
@@ -233,7 +315,7 @@ export function cachedBuiltinMarks(
       if (reqFrom < entry.from) {
         const prevEnd = doc.lineAt(entry.from - 1).to;
         if (reqFrom < prevEnd) {
-          const head = sortMarks(builtinMarks(state, reqFrom, prevEnd, blockNode));
+          const head = sortMarks(builtinMarks(state, reqFrom, prevEnd, blockNode, language));
           if (head.length) entry.marks = head.concat(entry.marks);
         }
         entry.from = reqFrom;
@@ -241,14 +323,14 @@ export function cachedBuiltinMarks(
       if (reqTo > entry.to) {
         const nextStart = doc.lineAt(Math.min(doc.length, entry.to + 1)).from;
         if (nextStart < reqTo) {
-          const tail = sortMarks(builtinMarks(state, nextStart, reqTo, blockNode));
+          const tail = sortMarks(builtinMarks(state, nextStart, reqTo, blockNode, language));
           for (let i = 0; i < tail.length; i++) entry.marks.push(tail[i]);
         }
         entry.to = reqTo;
       }
       return sliceSortedMarks(entry.marks, from, to);
     }
-    const marks = sortMarks(builtinMarks(state, reqFrom, reqTo, blockNode));
+    const marks = sortMarks(builtinMarks(state, reqFrom, reqTo, blockNode, language));
     byBlock.set(blockNode.from, { from: reqFrom, to: reqTo, marks });
     return sliceSortedMarks(marks, from, to);
   }
@@ -263,14 +345,14 @@ export function cachedBuiltinMarks(
     if (reusable) {
       let rel = mountedMarksCache.get(mounted.tree);
       if (!rel) {
-        all = builtinMarks(state, codeFrom, codeTo, blockNode);
-        rel = all.map((r) => ({ from: r.from - codeFrom, to: r.to - codeFrom, magic: r.value === magic }));
+        all = builtinMarks(state, codeFrom, codeTo, blockNode, language);
+        rel = all.map((r) => ({ from: r.from - codeFrom, to: r.to - codeFrom, mark: r.value }));
         mountedMarksCache.set(mounted.tree, rel);
       } else {
-        all = rel.map((r) => (r.magic ? magic : builtin).range(codeFrom + r.from, codeFrom + r.to));
+        all = rel.map((r) => r.mark.range(codeFrom + r.from, codeFrom + r.to));
       }
     } else {
-      all = builtinMarks(state, codeFrom, codeTo, blockNode);
+      all = builtinMarks(state, codeFrom, codeTo, blockNode, language);
     }
     byBlock.set(blockNode.from, all);
   }
@@ -278,30 +360,28 @@ export function cachedBuiltinMarks(
   return all.filter((r) => r.from >= from && r.to <= to);
 }
 
-const UNSAFE_SOURCE_EDIT = /["'\\#%\n\r]/;
+/** What may change lines below its own: quotes and comments, and YAML's
+ *  block text (`|`, `>`). */
+const UNSAFE_SOURCE_EDIT = /["'`\\#%\n\r/*![\]|>]/;
 
-/** For a source file, while `python()` (its name may change): its built-in
- *  names, where it shows. */
-export const sourceBuiltins = (python: () => boolean) => ViewPlugin.fromClass(
+/** For a source file, while `language()` (its name may change) has names to
+ *  mark: those names, where it shows. */
+export const sourceBuiltins = (language: () => string) => ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
-    wasPython: boolean;
+    was: string;
     constructor(view: EditorView) {
-      this.wasPython = python();
+      this.was = language();
       this.decorations = this.build(view);
     }
     update(u: ViewUpdate) {
-      const isPy = python();
-      if (!isPy) {
-        this.wasPython = false;
-        this.decorations = Decoration.none;
-        return;
-      }
-      if (!this.wasPython) {
-        this.wasPython = true;
+      const now = language();
+      if (now !== this.was) {
+        this.was = now;
         this.decorations = this.build(u.view);
         return;
       }
+      if (!namerOf(now)) return;
       if (!u.docChanged && !u.viewportChanged && syntaxTree(u.state) === syntaxTree(u.startState)) return;
       if (u.docChanged && !u.viewportChanged && this.tryIncremental(u)) return;
       this.decorations = this.build(u.view);
@@ -333,7 +413,7 @@ export const sourceBuiltins = (python: () => boolean) => ViewPlugin.fromClass(
         for (const vr of u.view.visibleRanges) {
           const from = Math.max(span.from, vr.from);
           const to = Math.min(span.to, vr.to);
-          if (from < to) add.push(...builtinMarks(u.state, from, to));
+          if (from < to) add.push(...builtinMarks(u.state, from, to, undefined, this.was));
         }
       }
       this.decorations = this.decorations.map(u.changes).update({
@@ -346,8 +426,7 @@ export const sourceBuiltins = (python: () => boolean) => ViewPlugin.fromClass(
       return true;
     }
     build(view: EditorView) {
-      if (!python()) return Decoration.none;
-      return Decoration.set(view.visibleRanges.flatMap(({ from, to }) => builtinMarks(view.state, from, to)), true);
+      return Decoration.set(view.visibleRanges.flatMap(({ from, to }) => builtinMarks(view.state, from, to, undefined, this.was)), true);
     }
   },
   { decorations: (v) => v.decorations },

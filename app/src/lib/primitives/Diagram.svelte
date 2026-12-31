@@ -1,8 +1,8 @@
 <script lang="ts">
   // A Mermaid diagram in a reply, drawn as the editor draws it; its links
-  // open as a reply's do. One Mermaid can't parse shows as its code, marked
-  // Error.
-  import { diagramLink, renderDiagram } from "../diagram/render";
+  // open as a reply's do. One Mermaid can't parse shows as its code, with
+  // what is wrong with it.
+  import { diagramError, diagramLink, renderDiagram } from "../diagram/render";
   import CodeBlock from "./CodeBlock.svelte";
 
   let { source, onlink }: { source: string; onlink: (href: string) => void } = $props();
@@ -17,7 +17,7 @@
 </script>
 
 {#if failed === source}
-  <CodeBlock code={source} lang="mermaid" error />
+  <CodeBlock code={source} lang="mermaid" error={diagramError(source) ?? "Error"} />
 {:else}
   <!-- The diagram's links take the keyboard themselves; this only catches their clicks. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

@@ -2,10 +2,10 @@
 // UI can observe it: hashes and write conflicts, events, link resolution by
 // note name, rename with link rewriting, substring search.
 import {
-  type AgentExit, type LeanReading, type CopilotToolCall, type Backend, BackendError, type CellExit, type CellOutput, type CmdError, type CsvEdit, type DeadLink, detailOf, type ExportedOutputs, type FolderEnv, type Formatted, type HeadingMatch, type Imported, isBackendError, type JupyterNotebook, type KernelArgument, type KernelCompletions, type LinkHealth, type LspExit, type LspServer, type MatchCount, type MergeWriteOutcome, type NoteContent, type NoteVersion, type OpenRequest, type RenameReport, type ReplaceReport, type ResolvedLink, type RunExit, type Trashed,
+  type AgentExit, type LeanReading, type CopilotToolCall, type Backend, BackendError, type CellExit, type CellOutput, type CmdError, type CsvEdit, type DeadLink, detailOf, type ExportedOutputs, type Formatted, type HeadingMatch, type Imported, type JupyterNotebook, type KernelArgument, type KernelCompletions, type LinkHealth, type LspExit, type LspServer, type MatchCount, type MergeWriteOutcome, type NoteContent, type NoteVersion, type OpenRequest, type RenameReport, type ReplaceReport, type ResolvedLink, type RunExit, type Trashed,
   type RunOutput, type ScreenPoint, type WindowPlace, type SearchHit, type ExactSearch, type SwitchMatch, type Symbols, type TableMeta, type TableRow, type TableWindow, type TagCount, type TreeEntry, type Typeset,
   type BrowserTarget, type PagePlace, type PdfAnnotationEntry, type PdfOutlineEntry, type PdfPagesResult, type PdfContext, type SourcePlace,
-  type VaultEvent, type VaultInfo, type TerminalTheme, type TextbookPreview, type WriteOutcome, type StateScope, type VaultStateFiles,
+  type VaultEvent, type VaultInfo, type TerminalTheme, type WriteOutcome, type StateScope, type VaultStateFiles,
 } from "./backend";
 import { foldTag, isTagName, splitTagQuery, TAG_CHAR } from "../tags";
 
@@ -314,19 +314,17 @@ export class MockBackend implements Backend {
     this.recent = this.recent.filter((v) => v.root !== path);
   }
 
-  private openRequest: OpenRequest | CmdError | null = null;
+  private openRequests: (OpenRequest | CmdError)[] = [];
   private openListeners = new Set<() => void>();
-  /** Simulate an `orchid://open?path=…` link: the note it asks for (as the
+  /** Simulate an `orchid://` link: the note it asks for (as the
    *  shell resolves it), or why it can't be opened. */
   requestOpen(request: OpenRequest | CmdError) {
-    this.openRequest = request;
+    this.openRequests.push(request);
     for (const l of this.openListeners) l();
   }
   async takeOpenRequest() {
-    const request = this.openRequest;
-    this.openRequest = null;
-    if (request && "kind" in request) fail(request);
-    return request as OpenRequest | null;
+    const request = this.openRequests.shift() ?? null;
+    return request && "kind" in request ? fail(request) : request;
   }
   async onOpenRequested(listener: () => void) {
     this.openListeners.add(listener);
@@ -448,6 +446,7 @@ export class MockBackend implements Backend {
     this.put(file, text);
     this.replaced.push(file);
     this.emit({ type: "modified", path: file, hash: hashText(text), origin: "local" });
+    return false;
   }
 
   async importFile(src: string, destDir: string): Promise<Imported> {
@@ -496,25 +495,6 @@ export class MockBackend implements Backend {
   /** A file's bytes (test helper; attachments are stored one char per byte). */
   bytesOf(path: string): Uint8Array {
     return Uint8Array.from(this.get(path), (c) => c.charCodeAt(0));
-  }
-
-  #folderEnv = new Map<string, [string, string]>();
-
-  async folderEnvSettings(path: string, language: string): Promise<FolderEnv> {
-    const defaults: Record<string, string> = {
-      python: "3.13",
-      rust: "2024",
-      c: "c17",
-      cpp: "c++20",
-    };
-    const key = `${language}\0${path}`;
-    const existing = this.#folderEnv.get(key);
-    const [version, packages] = existing ?? [defaults[language] ?? "", ""];
-    return { version, packages, detected: [], configured: existing !== undefined };
-  }
-
-  async setupFolderEnv(path: string, language: string, version: string, packages: string) {
-    this.#folderEnv.set(`${language}\0${path}`, [version, packages]);
   }
 
   async createFolder(path: string) {
@@ -1101,6 +1081,14 @@ export class MockBackend implements Backend {
     return path === null ? null : { path, subpath };
   }
 
+  /** What hears of PDFs other windows save. */
+  pdfWritten = new Set<(path: string) => void>();
+
+  async onPdfWritten(listener: (path: string) => void) {
+    this.pdfWritten.add(listener);
+    return () => { this.pdfWritten.delete(listener); };
+  }
+
   async onVaultEvent(listener: (events: VaultEvent[]) => void) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -1372,6 +1360,10 @@ export class MockBackend implements Backend {
     const file = this.existing(path);
     if (file === undefined || !this.files.has(file)) return fail({ kind: "notFound", message: path });
     return new TextEncoder().encode(textPdf([this.files.get(file)!]));
+  }
+  /** The page itself, for tests to read. */
+  async printHtml(html: string): Promise<Uint8Array> {
+    return new TextEncoder().encode(html);
   }
   async forgetTypeset() {}
 
@@ -1683,11 +1675,7 @@ export class MockBackend implements Backend {
   /** Notebooks' saved outputs, by path (UI tests read and seed this). */
   outputs = new Map<string, string>();
 
-  async loadOutputs(note: string, snapshot = false) {
-    if (snapshot) {
-      const last = this.#outputVersions.get(note);
-      return last ? JSON.stringify({ revision: last.revision, cells: [...last.cells] }) : null;
-    }
+  async loadOutputs(note: string) {
     return this.outputs.get(note) ?? null;
   }
 
@@ -1952,26 +1940,17 @@ export class MockBackend implements Backend {
   async pasteAsterFigures(): Promise<Record<string, string>> {
     return {};
   }
-  async textbookPreview(): Promise<TextbookPreview> {
-    return fail({ kind: "internal", message: "Textbook cleanup runs in the app" });
-  }
   async websiteClipUrl(folder: string, url: string): Promise<string> {
     const host = url.trim().replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0] || "Untitled";
     return this.websiteClipSave(folder, host, `# ${host}\n\n[${url}](${url})\n`);
   }
+  async websiteClipFinish() {}
   async websiteClipSave(folder: string, title: string, markdown: string): Promise<string> {
-    const targetFolder = folder || "Clippings";
-    const base = (title || "Untitled").replace(/[/\\?%*:|"<>]/g, "-").replace(/\s+/g, " ").trim().slice(0, 120) || "Untitled";
-    let target = `${targetFolder}/${base}.md`;
-    for (let n = 1; n <= 100; n++) {
-      try {
-        return await this.createNote(target, markdown);
-      } catch (e) {
-        if (!isBackendError(e, "alreadyExists")) throw e;
-        target = `${targetFolder}/${base} ${n}.md`;
-      }
-    }
-    return this.createNote(`${targetFolder}/${base} ${Date.now()}.md`, markdown);
+    const base = `${folder || "Clippings"}/${(title || "Untitled").replace(/[/\\?%*:|"<>]/g, "-").replace(/\s+/g, " ").trim().slice(0, 120) || "Untitled"}`;
+    let target = `${base}.md`;
+    for (let n = 1; this.files.has(target); n++) target = `${base} ${n}.md`;
+    await this.createNote(target, markdown);
+    return target;
   }
 
   async parseJupyter(json: string): Promise<JupyterNotebook> {

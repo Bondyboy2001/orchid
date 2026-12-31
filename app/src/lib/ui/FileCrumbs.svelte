@@ -28,7 +28,7 @@
     flex: 0 1 auto;
     padding-left: 4px;
     color: var(--fg-muted);
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     white-space: nowrap;
     overflow: hidden;
   }

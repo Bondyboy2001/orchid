@@ -1,6 +1,7 @@
 <script lang="ts">
   // Go to file (⌘O): files by name, headings and definitions in notes, and
   // beside them what the selected one says, drawn as a hovered link's card is.
+  import { Burst } from "../burst";
   import { primaryKey } from "../platform";
   import { untrack } from "svelte";
   import { keepVisible } from "./keepVisible";
@@ -10,6 +11,7 @@
   import { listKeys, matchParts, QuickSwitcher, type SwitchChoice, type SwitchRow } from "../state/palette.svelte";
   import type { HeadingMatch } from "../ipc";
   import { displayName } from "../paths";
+  import { preloadFile } from "../views";
   import { type FilePreview, loadFilePreview } from "./filePreview";
   import FilePreviewBody from "./FilePreviewBody.svelte";
   import Icon from "./Icon.svelte";
@@ -78,7 +80,7 @@
   /** The most of a note that's drawn: enough to scroll through, and quick. */
   const PREVIEW_CHARS = 4000;
   /** The rows gone past with a held arrow key aren't read. */
-  const PREVIEW_MS = 60;
+  const previews = new Burst(60);
   let innerWidth = $state(window.innerWidth);
   const roomy = $derived(innerWidth >= 720);
   let preview = $state.raw<FilePreview | null>(null);
@@ -97,15 +99,16 @@
     }
     const [path, line] = JSON.parse(target) as [string, number?];
     let live = true;
-    const timer = setTimeout(async () => {
+    previews.run(async () => {
+      preloadFile(path, app.settings.values.defaultView);
       const loaded = await loadFilePreview(app, path, { line, maxChars: PREVIEW_CHARS });
       if (!live) return;
       preview = loaded;
       if (previewEl) previewEl.scrollTop = 0;
-    }, PREVIEW_MS);
+    });
     return () => {
       live = false;
-      clearTimeout(timer);
+      previews.cancel();
     };
   });
 </script>
@@ -198,7 +201,7 @@
     background: var(--bg);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--border) 45%, transparent);
     font-family: var(--font-text);
-    font-size: calc(13.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     line-height: 1.55;
   }
   .preview.none {
@@ -207,7 +210,7 @@
   .group {
     padding: 12px var(--row-pad-lg) 4px;
     color: var(--fg-muted);
-    font-size: 0.88em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
   }
   .heading .text :global(.snippet) {
@@ -239,7 +242,7 @@
     direction: rtl;
     text-align: right;
     color: var(--fg-muted);
-    font-size: 0.88em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: var(--text-weight);
   }
   .selected .folder {

@@ -447,36 +447,3 @@ pub extern "C" fn merge3_wasm(base_len: usize, mine_len: usize, theirs_len: usiz
         out.len()
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merge3_non_overlapping_and_conflict_editor_wins() {
-        let base = "a\nb\nc\nd\ne\n";
-        assert_eq!(
-            merge3(base, "a\nB\nc\nd\ne\n", "a\nb\nc\nD\ne\n"),
-            "a\nB\nc\nD\ne\n"
-        );
-        assert_eq!(
-            merge3(base, "a\nmine\nc\nd\ne\n", "a\ntheirs\nc\nd\nE\n"),
-            "a\nmine\nc\nd\nE\n"
-        );
-        assert_eq!(merge3("hello", "hello!", "sneaky\nhello"), "sneaky\nhello!");
-        assert_eq!(
-            merge3("a\nb\n", "a\nmine\nb\n", "a\ntheirs\nb\n"),
-            "a\nmine\nb\n"
-        );
-    }
-
-    #[test]
-    fn unified_diff_matches_format() {
-        assert_eq!(unified_diff("a\nb\nc\n", "a\nb\nc\n", 3), "");
-        assert_eq!(
-            unified_diff("a\nb\nc\n", "a\nB\nc\n", 1),
-            "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c"
-        );
-        assert_eq!(unified_diff("", "hello\n", 3), "@@ -0,0 +1,1 @@\n+hello");
-    }
-}

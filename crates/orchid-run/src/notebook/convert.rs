@@ -1101,15 +1101,6 @@ fn split_fenced_blocks(text: &str, mut keep_code: impl FnMut(&str) -> bool) -> V
     parts
 }
 
-pub(crate) fn code_cells(text: &str, language: &str) -> impl Iterator<Item = String> {
-    split_fenced_blocks(text, |name| {
-        crate::languages::canonical(name).as_deref() == Some(language)
-    })
-    .into_iter()
-    .filter(|part| !part.md)
-    .map(|part| part.text)
-}
-
 fn from_orchid_notebook_with_id(
     text: &str,
     language: &str,

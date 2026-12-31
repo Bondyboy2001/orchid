@@ -278,7 +278,7 @@
     min-width: 0;
     margin-left: 10px;
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;

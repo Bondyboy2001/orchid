@@ -13,18 +13,6 @@ async function setup() {
 }
 
 describe("Notebooks", () => {
-  test("closed notebook reformat sends edits without loading outputs", async () => {
-    const { backend, books } = await setup();
-    const reformatOutputs = vi.fn(async () => {});
-    Object.assign(backend, { reformatOutputs });
-    const load = vi.spyOn(backend, "loadOutputs");
-    const changes = [{ at: 4, language: "py", code: "x=1", out: "x = 1" }];
-    await books.reformattedNote("n.notebook", changes, () => false);
-    await books.reformattedNote("n.notebook", changes, () => true);
-    expect(reformatOutputs).toHaveBeenCalledExactlyOnceWith("n.notebook", changes);
-    expect(load).not.toHaveBeenCalled();
-  });
-
   test.each([
     ["Error", "Error: error[E0499]: borrow", "error[E0499]: borrow"],
     ["Error", "SyntaxError: invalid", "SyntaxError: invalid"],
@@ -342,6 +330,19 @@ describe("Notebooks", () => {
     books.release(new Set());
     expect(backend.sessionsClosed).toContain("new/b.md");
   });
+});
+
+test("a printed line leaves the full pages of output before it alone", () => {
+  const cell = new Cell(1, "python", "");
+  const lines = Array.from({ length: 400 }, (_, i) => `line ${i} of what the cell printed\n`);
+  cell.add({ type: "stream", stderr: false, text: lines.slice(0, 399).join("") });
+  cell.add({ type: "stream", stderr: false, text: lines[399] });
+  const [first] = cell.stream(0).pages;
+  cell.add({ type: "stream", stderr: false, text: "more\n" });
+  const { pages } = cell.stream(0);
+  expect(pages.length).toBe(2);
+  expect(pages[0]).toBe(first);
+  expect(pages.flat().map((p) => p.text).join("")).toBe(`${lines.join("")}more\n`);
 });
 
 test("the app ends a note's sessions when its last tab closes", async () => {

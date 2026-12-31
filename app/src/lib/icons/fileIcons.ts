@@ -2,7 +2,7 @@
 // there is one (Markdown, PDF, Python, …), so a folder of mixed files is quick
 // to scan.
 import type { FileKind } from "@orchid/shared/gen/FileKind";
-import { extensionOf, fileName, isCopilotTab, isDrawing, isJupyter, isLanguage, isMarkdown, isNotebook, isParquet, isPdf, isTabular, isTerminal, isVirtualTab, showsWebsite } from "../paths";
+import { extensionOf, fileName, isCopilotTab, isDrawing, isJupyter, isLanguage, isMarkdown, isNotebook, isParquet, isPdf, isTabular, isTerminal, isVirtualTab, isWebTab, showsWebsite } from "../paths";
 import { SOURCE_KINDS } from "../sourceKinds";
 import type { IconName } from "./icons";
 import { CORE_LOGO_BY_EXTENSION, type LogoName } from "../ui/fileLogos";
@@ -40,6 +40,7 @@ export function loadExtraFileLogos(): Promise<void> {
 export function fileIcon(path: string, kind: FileKind, expanded: boolean): FileIcon {
   if (isTerminal(path)) return { icon: "terminal", tone: "other" };
   if (isCopilotTab(path)) return { icon: "sparkles", tone: "other" };
+  if (isWebTab(path)) return { icon: "globe", tone: "other" };
   if (kind === "folder") return { logo: expanded ? "folder-open" : "folder" };
   if (showsWebsite(path)) return { icon: "globe", tone: "other" };
   const ext = extensionOf(path).toLowerCase().slice(1);
@@ -61,7 +62,7 @@ export function fileIcon(path: string, kind: FileKind, expanded: boolean): FileI
 
 const SOURCE = new Set(SOURCE_KINDS.filter((k) => k.ext !== "txt").map((k) => `.${k.ext}`));
 
-/** What the File colours themes colour a file by (`data-hue`, app.css);
+/** What the themes colour a file by (`data-hue`, app.css);
  *  undefined for what isn't a file (the terminal, the copilot, a web page). */
 export function fileHue(path: string | null | undefined): "note" | "notebook" | "language" | "pdf" | "data" | "code" | "other" | "copilot" | undefined {
   if (path && isCopilotTab(path)) return "copilot";

@@ -4,8 +4,6 @@ import { DOC_END, fileText, openDemo, openNote } from "./helpers";
 test("Note history lists earlier versions by day, shows what restoring one changes, and restores it as an undoable edit", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Ideas");
-  // Opened, it loses the heading that repeats its name.
-  await expect.poll(() => fileText(page, "Ideas.md")).not.toContain("# Ideas");
   const before = await fileText(page, "Ideas.md");
   // Typed in Orchid, then changed by another app (the copilot's agent, say).
   await page.locator(".cm-content").first().click();

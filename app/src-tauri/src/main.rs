@@ -88,11 +88,6 @@ fn main() {
         orchid_app::copilot_tools::run_mcp();
         return;
     }
-    // Headless MCP server over a disposable temp vault for automated skill benchmarks.
-    if std::env::args().nth(1).as_deref() == Some(orchid_app::copilot_tools::BENCHMARK_MCP_FLAG) {
-        orchid_app::copilot_tools::run_benchmark_mcp(std::env::args().skip(2));
-        return;
-    }
     // WebKitGTK's DMA-BUF renderer is the fast path, but NVIDIA's Wayland
     // explicit sync makes WebKitGTK commit one shared-memory frame after the
     // EGL surface exists; the compositor then disconnects it (Error 71). Turn

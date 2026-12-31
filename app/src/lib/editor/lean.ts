@@ -8,6 +8,7 @@ import { EditorSelection, Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import table from "./leanAbbreviations.json";
+import { leanCompletion } from "./leanCompletion";
 import { registerCodeHighlight } from "./theme";
 
 interface State {
@@ -24,7 +25,7 @@ const words = (s: string) => new Set(s.split(/\s+/).filter(Boolean));
 const KEYWORDS = words(`
   def theorem lemma example abbrev instance structure class inductive coinductive where extends deriving
   fun let have show from by do if then else match with at calc namespace section end open import
-  variable variables universe mutual private protected noncomputable partial unsafe macro syntax
+  variable variables universe Type Prop Sort mutual private protected noncomputable partial unsafe macro syntax
   macro_rules elab notation infix infixl infixr prefix postfix set_option attribute local scoped
   return for in unless mut termination_by decreasing_by opaque axiom export public meta try catch
   finally break continue suffices obtain nomatch nofun omit include initialize builtin_initialize
@@ -42,7 +43,7 @@ const TACTICS = words(`
   symm trans injection injections exacts constructorm infer_instance clear revert rename_i wlog
   choose set haveI letI sorry admit
 `);
-const ATOMS = words("true false True False Type Prop Sort");
+const ATOMS = words("true false True False");
 /** A name, dotted ones whole (`Nat.succ_le`): letters of any script,
  *  subscripts, and `'`, `!`, `?` after the first. */
 const IDENTIFIER = /^[\p{L}_][\p{L}\p{N}_'!?₀-₉ₐ-ₜ]*(?:\.[\p{L}_][\p{L}\p{N}_'!?₀-₉ₐ-ₜ]*)*/u;
@@ -76,10 +77,10 @@ const parser = StreamLanguage.define<State>({
     // A character literal: an identifier's `'` (`h'`) is taken with its name.
     if (stream.match(/^'(?:\\.|[^'\\])'/)) return "string";
     if (stream.match(/^(?:0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)/)) return "number";
-    if (stream.match(/^#[A-Za-z_]+/)) return "meta";
+    if (stream.match(/^#[A-Za-z_]+/)) return "keyword";
     if (stream.match("@[")) {
       stream.skipTo("]") ? stream.next() : stream.skipToEnd();
-      return "meta";
+      return "keyword";
     }
     // `«a name»` is one identifier.
     if (stream.match(/^«[^»]*»?/)) return name(s, stream.current());
@@ -94,6 +95,7 @@ const parser = StreamLanguage.define<State>({
   languageData: {
     commentTokens: { line: "--", block: { open: "/-", close: "-/" } },
     closeBrackets: { brackets: ["(", "[", "{", "⟨", '"'] },
+    autocomplete: leanCompletion(KEYWORDS, TACTICS),
   },
 });
 

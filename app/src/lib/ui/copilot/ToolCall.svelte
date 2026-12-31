@@ -79,7 +79,7 @@
   .tool {
     /* Its icon in line with the thoughts' (.thought-row). */
     margin-left: -8px;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   .row {
     display: flex;
@@ -129,7 +129,7 @@
   .mono {
     font-family: var(--font-mono);
     font-variant-ligatures: none;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .meta {
     display: flex;
@@ -140,7 +140,7 @@
   }
   .stats {
     font-family: var(--font-mono);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
     white-space: nowrap;
   }
   .add {
@@ -156,7 +156,7 @@
     min-width: 0;
     max-width: 150px;
     color: var(--fg-muted);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
     line-height: 16px;
   }
   .file span {
@@ -209,7 +209,7 @@
     padding: 8px 12px;
     font-family: var(--font-mono);
     font-variant-ligatures: none;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

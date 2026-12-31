@@ -50,7 +50,7 @@
     background: transparent;
     color: var(--fg);
     font: inherit;
-    font-size: calc(15px * var(--ui-scale));
+    font-size: calc(var(--type-lg) * var(--ui-scale));
     outline: none;
   }
   input::placeholder {

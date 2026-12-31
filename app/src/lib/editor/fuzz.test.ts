@@ -6,16 +6,18 @@ import { redo, undo } from "@codemirror/commands";
 import { foldAll, unfoldAll } from "@codemirror/language";
 import { EditorSelection, EditorState, type EditorStateConfig } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { MockBackend } from "../ipc/mock";
 import { Notebooks } from "../state/notebooks.svelte";
 import type { ViewMode } from "../state/workspace.svelte";
-import { editorExtensions, setViewMode } from "./setup";
+import { editorExtensions, loadLanguages, setViewMode } from "./setup";
 import { parsed, random, stubLayout } from "./testing";
 
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramSize: () => null, diagramFails: () => false }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramSize: () => null, diagramFails: () => false, diagramError: () => null }));
 
 beforeAll(stubLayout);
+// Asked for by the editors, it would still be loading after the last test.
+afterAll(async () => void (await loadLanguages()));
 
 const NOTE = `---
 title: Seed

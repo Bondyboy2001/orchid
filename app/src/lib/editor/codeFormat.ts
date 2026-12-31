@@ -1,35 +1,26 @@
 // Formats code as its language's own formatter does (the shell's format.rs:
-// Ruff, Runic, Air, rustfmt, clang-format, deno fmt): a notebook's cell when
-// the caret leaves it having edited it, and once it runs; every code block of a note, or a
-// whole source file, with Format file (⌥⌘L), and a source file before Run
-// file. The edits are only what changed, line by line, so the caret and
+// Ruff, Runic, Air, rustfmt, clang-format, deno fmt): every code block of a note, or a
+// whole source file, with ⌘S or Format file, and only then. The edits are only what changed, line by line, so the caret and
 // selection keep their places, and each format is its own undo step. A cell
 // that changed meanwhile, or doesn't parse, is left as it is.
 import { isolateHistory } from "@codemirror/commands";
-import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
-import { type ChangeSpec, EditorState, Facet } from "@codemirror/state";
-import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { FOLDER_FORMATTED } from "@orchid/shared/gen/languages";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { ChangeSpec, EditorState } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { type Backend, BackendError, detailOf, type Formatted } from "../ipc";
 import { BoundedMap } from "../boundedMap";
 import { extensionOf, isNote, parentOf } from "../paths";
 import { canonicalLanguage } from "../notebook/notebook";
-import { applyChanges, minimalChange } from "../textChange";
+import { minimalChange } from "../textChange";
 import { cellIdAt, holdScroll, keepPlaces } from "./cells";
 import { cellHooks } from "./cellsShown";
-import { type CodeBlock, blockFromFence, codeBlocks, fenceAt, fenceLines, findSpanAt } from "./codeBlocks";
-import { FORMATTED, isCellEdit, isUsersEdit } from "./editOrigins";
-import { drawnNotebookCells, drawnNotebookProse } from "./notebookMode";
-import { lintNote, proseTidyChange, tidied } from "./format";
+import { type CodeBlock, codeBlocks, fenceLines } from "./codeBlocks";
+import { FORMATTED } from "./editOrigins";
 import { markdownBlocks } from "./syntax";
-import { runReactive } from "./reactiveRun";
 
 /** Formats `code` in `language`; null when there's no formatter for it.
  *  Rejects with why when the formatter fails (often, the code doesn't parse). */
 type Formatter = (language: string, code: string, cell: boolean) => Promise<string | null>;
-
-/** The notebook's formatter, for formatting cells as the caret leaves them. */
-export const codeFormatter = Facet.define<Formatter, Formatter | null>({ combine: (v) => v[0] ?? null });
 
 /** How long a folder's formatter config lookup is reused before re-checking. */
 export const CONFIG_TTL_MS = 2_000;
@@ -124,50 +115,10 @@ function sendNote(backend: Backend, group: Ask[], wait: boolean) {
   return done;
 }
 
-export function vaultBatches(backend: Backend, active: () => boolean) {
-  const queue: (() => Promise<unknown>)[] = [];
-  let running = 0;
-  const pump = () => {
-    while (running < 8 && queue.length) {
-      const task = queue.shift()!;
-      running++;
-      void task().catch(() => {}).finally(() => {
-        running--;
-        pump();
-      });
-    }
-  };
-  const send = (asks: Ask[]) => {
-    const perNote = (group: Ask[]) => {
-      for (const note of byKey(group, (a) => a.file)) {
-        queue.push(async () => {
-          if (active()) return await sendNote(backend, note, true);
-          for (const ask of note) ask.settle(Promise.reject(new Error("Vault closed")));
-        });
-      }
-    };
-    for (const group of byKey(asks, (a) => parentOf(a.file) + "\0" + a.language)) {
-      const { file, language } = group[0];
-      if (!backend.formatFolderBatch || group.length < 4 || !FOLDER_FORMATTED.includes(language) || !group.some((a) => a.file !== file)) {
-        perNote(group);
-        continue;
-      }
-      queue.push(async () => {
-        const result = active() && await timed(backend.formatFolderBatch!(file, language, group.map((a) => a.code))).catch(() => null);
-        if (result && result.length === group.length) settleBatch(group, Promise.resolve(result));
-        else perNote(group);
-      });
-    }
-    pump();
-  };
-  return batched(backend, true, send);
-}
-
-function batched(backend: Backend, wait: boolean, vault?: (asks: Ask[]) => void) {
+function batched(backend: Backend, wait: boolean) {
   const asks: Ask[] = [];
   const send = () => {
     const batch = asks.splice(0);
-    if (vault) return vault(batch);
     for (const group of byKey(batch, (a) => a.file + "\0" + a.language)) sendNote(backend, group, wait);
   };
   return (file: string, language: string, code: string) =>
@@ -187,12 +138,13 @@ function parseLocation(message: string) {
 function isCellParseError(message: string): boolean {
   const location = parseLocation(message);
   if (location) return !message.startsWith("error[internal]", location[0].length);
-  return message === "ERROR Failed to format stdin: Failed to parse due to syntax errors.";
+  return message === "ERROR Failed to format stdin: Failed to parse due to syntax errors."
+    || message.startsWith("the formatter lost or changed part of the code");
 }
 
 /** `backend`'s formatting for the file at `path()`. Unless `wait`, a
  *  formatter not installed yet isn't waited for: the format fails. */
-export function formatterFor(backend: Backend, path: () => string, wait = true, vault?: VaultFormat): Formatter {
+export function formatterFor(backend: Backend, path: () => string, wait = true): Formatter {
   let cache = caches.get(backend);
   if (!cache) {
     cache = {
@@ -206,7 +158,7 @@ export function formatterFor(backend: Backend, path: () => string, wait = true, 
     caches.set(backend, cache);
   }
   const { known, outputs, parseErrors, pending, none, configs } = cache;
-  const cellFormat = vault?.batch ?? batched(backend, wait);
+  const cellFormat = batched(backend, wait);
   const configOf = (file: string) => {
     const folder = parentOf(file);
     const now = Date.now();
@@ -222,7 +174,7 @@ export function formatterFor(backend: Backend, path: () => string, wait = true, 
     if (cell) language = canonicalLanguage(language);
     if (none.has(language)) return null;
     const file = path();
-    const config = vault?.config ?? await configOf(file);
+    const config = await configOf(file);
     const run = () => cell ? cellFormat(file, language, code) : timed(backend.formatCode(file, language, code, false, wait));
     if (code.length > MAX_CACHE_CODE_LEN) {
       const out = await run();
@@ -344,24 +296,32 @@ export function failureAt(message: string, first: number): string {
   return `line ${first + (m?.[1] ? Number(m[1]) - 1 : 0)}: ${message.slice(lead.length)}`;
 }
 
+/** Whether Rust cell `code` failed to parse on a line with an exercise's
+ *  blank (`Cons(head, __ tail)`, `impl ...`) or just under what asks for it
+ *  (`// Implement next`), or has a line of `...`, so was never code to run: left
+ *  to be filled in, not a mistake. */
+function atBlank(language: string, code: string, message: string): boolean {
+  const line = canonicalLanguage(language) === "rust" && parseLocation(message)?.[1];
+  if (!line) return false;
+  const lines = code.split("\n");
+  const at = Number(line) - 1;
+  const bare = (text = "") => text.replace(/\/\/.*/, "");
+  return /\b__\b|(?:^|\s)\.\.\.\s*$/.test(bare(lines[at]))
+    || lines.some((text) => /^\s*\.\.\.\s*$/.test(bare(text)))
+    || lines.slice(Math.max(0, at - 2), at).some((text) => /^\s*(?:\/\/|\/\*)\s*(?:implement|fill in|complete)\b/i.test(text));
+}
+
 /** Resolve error locations only after the pending edits have settled. */
 async function attempt(format: Formatter, language: string, code: string, cell: boolean): Promise<{ out: string | null; failed: string | null }> {
   try {
     return { out: await format(language, code, cell), failed: null };
   } catch (e) {
-    return { out: null, failed: detailOf(e) };
+    const message = detailOf(e);
+    return { out: null, failed: cell && atBlank(language, code, message) ? null : message };
   }
 }
 
 const apply = (view: EditorView, changes: ChangeSpec) => view.dispatch({ changes, userEvent: FORMATTED, annotations: isolateHistory.of("full") });
-
-/** Resolve a single fenced code block starting at `start` without forcing a full-document parse. */
-function blockAtStart(state: EditorState, start: number): CodeBlock | null {
-  if (start < 0 || start >= state.doc.length) return null;
-  if (syntaxTree(state).length <= start) ensureSyntaxTree(state, start + 1, 50);
-  const node = fenceAt(state, start + 1) ?? fenceAt(state, start);
-  return node?.from === start ? blockFromFence(state.doc, node) : null;
-}
 
 // A timed editor parse may end before the last fences. For explicit whole-note
 // formatting, finish a blocks-only parse instead of using a partial highlighting tree.
@@ -379,45 +339,10 @@ function formatJobs(jobs: readonly CodeBlock[], format: Formatter) {
   return Promise.all(jobs.map((b) => attempt(format, b.language, b.code, true)));
 }
 
-type VaultFormat = { batch: ReturnType<typeof vaultBatches>; config?: string };
-
-/** A vault snapshot needs neither a mounted editor nor line diffs for cursor tracking. */
-export async function formatNoteText(text: string, title: string | undefined, backend: Backend, path: string, vault?: VaultFormat) {
-  const tidy = lintNote(text, title);
-  if (!tidy.includes("```") && !tidy.includes("~~~")) return { text: tidy, failed: false };
-  const unix = tidy.includes("\r\n") ? tidy.replace(/\r\n/g, "\n") : tidy;
-  const state = EditorState.create({ doc: unix });
-  const jobs = wholeNoteJobs(state, unix);
-  if (!jobs.length) return { text: tidy, failed: false };
-  const results = await formatJobs(jobs, formatterFor(backend, () => path, true, vault));
-  const changes = [];
-  const cells = [];
-  let offset = 0;
-  let failed = false;
-  for (const [i, { out, failed: error }] of results.entries()) {
-    if (error) failed = true;
-    const block = jobs[i];
-    if (out === null || out === block.code) continue;
-    const from = state.doc.lineAt(block.from).to + 1;
-    changes.push({ from, to: from + block.code.length, insert: out });
-    cells.push({ at: block.from + offset, language: block.language, code: block.code, out });
-    offset += out.length - block.code.length;
-  }
-  if (!changes.length) return { text: tidy, failed };
-  const next = applyChanges(unix, changes);
-  const crlf = unix !== tidy && !/(?:^|[^\r])\n/.test(tidy);
-  return { text: crlf ? next.replace(/\n/g, "\r\n") : next, failed, cells };
-}
-
-/** Format the code blocks starting at `starts` (every one if not given) in
- *  `view`: those standing on their own lines, not in a list or quote.
+/** Format the code blocks in `view`: those standing on their own lines, not in a list or quote.
  *  Resolves with why the first that couldn't be formatted wasn't, or null. */
-export async function formatBlocks(view: EditorView, format: Formatter, starts?: readonly number[]): Promise<string | null> {
-  const jobs = starts
-    ? [...new Set(starts)]
-      .map((s) => blockAtStart(view.state, s))
-      .filter((b): b is CodeBlock => !!b && !!b.language && !!fenceLines(view.state.doc, b))
-    : wholeNoteJobs(view.state);
+export async function formatBlocks(view: EditorView, format: Formatter): Promise<string | null> {
+  const jobs = wholeNoteJobs(view.state);
   if (!jobs.length) return null;
   const doc = view.state.doc;
   const kept = keepPlaces(view, jobs.map((b) => b.from));
@@ -436,11 +361,8 @@ export async function formatBlocks(view: EditorView, format: Formatter, starts?:
     kept.done();
   }
   const unchanged = view.state.doc === doc;
-  const blocks = unchanged || starts ? null : new Map(lintBlocks(view.state).map((b) => [b.from, b]));
-  const current = (i: number) => {
-    if (unchanged) return jobs[i];
-    return blocks ? blocks.get(places[i]) : blockAtStart(view.state, places[i]);
-  };
+  const blocks = unchanged ? null : new Map(lintBlocks(view.state).map((b) => [b.from, b]));
+  const current = (i: number) => (blocks ? blocks.get(places[i]) : jobs[i]);
   let failure: { message: string; at: number } | undefined;
   const changes: ChangeSpec[] = [];
   const formatted: { id: number; code: string; out: string }[] = [];
@@ -463,7 +385,6 @@ export async function formatBlocks(view: EditorView, format: Formatter, starts?:
   }
   if (changes.length) {
     const hooks = view.state.facet(cellHooks);
-    // A cell formatted as it runs (or as the caret leaves it) leaves the page be.
     holdScroll(view);
     const edits = view.state.changes(changes);
     if (failure) failure.at = edits.mapPos(failure.at);
@@ -490,175 +411,3 @@ export async function formatSource(view: EditorView, format: Formatter, path: st
 /** Format the code in `view`: a note's code blocks, or the whole of the
  *  source file at `path`. Resolves with why it couldn't, or null. */
 export const formatView = (view: EditorView, format: Formatter, path: string) => (isNote(path) ? formatBlocks(view, format) : formatSource(view, format, path));
-
-/** The fenced code block or notebook cell the main caret is in, or null outside one.
- *  Uses O(log n) `syntaxTree.resolveInner` so typing in prose never walks the whole note. */
-function cellAt(state: EditorState): { from: number; to: number } | null {
-  if (!state.facet(codeFormatter)) return null;
-  const pos = state.selection.main.head;
-  const cells = drawnNotebookCells(state);
-  if (cells?.length) {
-    const cell = findSpanAt(cells, pos);
-    return cell ? { from: cell.from, to: cell.to } : null;
-  }
-  const fence = fenceAt(state, pos, -1) ?? fenceAt(state, pos, 1);
-  return fence && fenceLines(state.doc, blockFromFence(state.doc, fence)) ? { from: fence.from, to: fence.to } : null;
-}
-
-/** The notebook prose span the main caret is in, or null outside one (in a
- *  cell, on hidden frontmatter, or in a plain note). */
-function proseAt(state: EditorState): { from: number; to: number } | null {
-  const nb = drawnNotebookProse(state);
-  if (!nb?.prose.length) return null;
-  const span = findSpanAt(nb.prose, state.selection.main.head);
-  return span ? { from: span.from, to: span.to } : null;
-}
-
-/** Whether `u` has the user's own edits inside (from, to): not a
- *  format's, nor the app's (a reload). */
-function editedIn(u: ViewUpdate, from: number, to: number): boolean {
-  let touched = false;
-  for (const tr of u.transactions) {
-    if (isUsersEdit(tr)) tr.changes.iterChangedRanges((a, b) => (touched ||= a < to && b > from));
-    [from, to] = [tr.changes.mapPos(from, 1), tr.changes.mapPos(to, -1)];
-  }
-  return touched;
-}
-
-/** Whether `u` has the user's own edits touching prose span [from, to]. */
-function editedInProse(u: ViewUpdate, from: number, to: number): boolean {
-  let touched = false;
-  for (const tr of u.transactions) {
-    if (isUsersEdit(tr) && !isCellEdit(tr)) {
-      tr.changes.iterChangedRanges((a, b) => (touched ||= a <= to && b >= from));
-    }
-    [from, to] = [tr.changes.mapPos(from, -1), tr.changes.mapPos(to, 1)];
-  }
-  return touched;
-}
-
-/** Whether `u` produced user edits landing in `span` of `u.state` (e.g.
- *  typing redirected off hidden frontmatter into the first prose span). */
-function editedIntoProse(u: ViewUpdate, span: { from: number; to: number }): boolean {
-  let touched = false;
-  for (let i = u.transactions.length - 1; i >= 0; i--) {
-    const tr = u.transactions[i];
-    if (isUsersEdit(tr) && !isCellEdit(tr)) {
-      tr.changes.iterChangedRanges((_a, _b, fromB, toB) => (touched ||= fromB <= span.to && toB >= span.from));
-    }
-    if (touched) break;
-  }
-  return touched;
-}
-
-function tidyPendingProse(view: EditorView, pending: readonly { from: number; to: number }[]) {
-  if (!view.dom.isConnected || view.state.readOnly) return;
-  // Process from the end of the document backwards so earlier spans keep their offsets.
-  const ordered = [...pending].sort((a, b) => b.from - a.from);
-  const seen = new Set<number>();
-  for (const target of ordered) {
-    const nb = drawnNotebookProse(view.state);
-    if (!nb) return;
-    const span = nb.prose.find((s) => s.from <= target.to && target.from <= s.to);
-    if (!span || seen.has(span.from)) continue;
-    seen.add(span.from);
-    const head = view.state.selection.main.head;
-    if (span.from <= head && head <= span.to) continue;
-    const change = proseTidyChange(view.state.doc, span.from, span.to, nb.front);
-    if (!change) continue;
-    const prev = view.state.doc.sliceString(change.from, change.to);
-    const edits = textEdits(prev, change.insert).map((e) => ({
-      from: change.from + e.from,
-      to: change.from + e.to,
-      insert: e.insert,
-    }));
-    if (!edits.length) continue;
-    holdScroll(view);
-    view.dispatch({
-      changes: edits,
-      userEvent: FORMATTED,
-      annotations: [tidied.of(true), isolateHistory.of("full")],
-    });
-  }
-}
-
-/** A notebook's cell (or prose span outside its cells) is formatted as the
- *  caret leaves it, if it was edited meanwhile: going through cells or prose
- *  without editing leaves them as they are. */
-export const formatOnLeave = ViewPlugin.fromClass(
-  class {
-    #in: { from: number; to: number } | null;
-    #edited = false;
-    #prose: { from: number; to: number } | null;
-    #proseEdited = false;
-    #pendingProse: { from: number; to: number }[] = [];
-    #proseScheduled = false;
-    constructor(view: EditorView) {
-      this.#in = cellAt(view.state);
-      this.#prose = proseAt(view.state);
-    }
-    update(u: ViewUpdate) {
-      if (!u.selectionSet && !u.docChanged) return;
-      if (u.docChanged && this.#pendingProse.length) {
-        this.#pendingProse = this.#pendingProse.map((s) => ({
-          from: u.changes.mapPos(s.from, -1),
-          to: u.changes.mapPos(s.to, 1),
-        }));
-      }
-      const head = u.state.selection.main.head;
-
-      if (this.#in && u.docChanged && editedIn(u, this.#in.from, this.#in.to)) this.#edited = true;
-      // Its start moves past text put before it; its end doesn't take what's put just after it (⇧↵'s new cell).
-      const was = this.#in && { from: u.changes.mapPos(this.#in.from, 1), to: u.changes.mapPos(this.#in.to, -1) };
-      if (was && was.from <= head && head <= was.to) {
-        this.#in = was;
-      } else {
-        const edited = this.#edited;
-        this.#in = cellAt(u.state);
-        this.#edited = false;
-        const format = u.state.facet(codeFormatter);
-        if (was && edited && format && !u.state.readOnly) {
-          // Not within the update: it dispatches.
-          queueMicrotask(() => void formatBlocks(u.view, format, [was.from]));
-        }
-      }
-
-      if (this.#prose && u.docChanged && editedInProse(u, this.#prose.from, this.#prose.to)) this.#proseEdited = true;
-      const wasProse = this.#prose && { from: u.changes.mapPos(this.#prose.from, -1), to: u.changes.mapPos(this.#prose.to, 1) };
-      const nextProse = proseAt(u.state);
-      if (wasProse && nextProse && wasProse.from <= head && head <= wasProse.to && nextProse.from <= wasProse.to && wasProse.from <= nextProse.to) {
-        this.#prose = nextProse;
-      } else {
-        const proseEdited = this.#proseEdited;
-        this.#prose = nextProse;
-        this.#proseEdited = !wasProse && !!nextProse && u.docChanged && editedIntoProse(u, nextProse);
-        if (wasProse && proseEdited && !u.state.readOnly) {
-          this.#pendingProse.push(wasProse);
-          if (!this.#proseScheduled) {
-            this.#proseScheduled = true;
-            queueMicrotask(() => {
-              this.#proseScheduled = false;
-              const pending = this.#pendingProse.splice(0);
-              tidyPendingProse(u.view, pending);
-            });
-          }
-        }
-      }
-    }
-  },
-);
-
-/** Run a notebook's cells reactively, then format them, so the run's
- *  cells exist to keep their runs. */
-export function runAndFormat(view: EditorView, targets: number[]) {
-  const kept = keepPlaces(view, targets);
-  void runReactive(view, targets).then(
-    () => {
-      const at = kept.places();
-      kept.done();
-      const format = view.state.facet(codeFormatter);
-      if (format) void formatBlocks(view, format, at);
-    },
-    () => kept.done(),
-  );
-}

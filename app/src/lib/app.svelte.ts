@@ -1,5 +1,5 @@
 // The app's actions, tying the backend to the vault, workspace and documents.
-import { type Backend, detailOf, isBackendError, type Replaced, type ScreenPoint, type VaultEvent, type VaultInfo } from "./ipc";
+import { type Backend, detailOf, isBackendError, type OpenRequest, type Replaced, type ScreenPoint, type VaultEvent, type VaultInfo } from "./ipc";
 import { DAILY_TEMPLATE, dailyPath } from "./daily";
 import { starter } from "./sourceKinds";
 import { CustomIcons } from "./state/customIcons.svelte";
@@ -7,7 +7,6 @@ import { LockedFiles } from "./state/lockedFiles.svelte";
 import { PdfPlaces } from "./state/pdfPlaces";
 import { errorList, TypesetResults } from "./state/typesetResults";
 import type { AgentTools } from "./agent/agentTools";
-import type { VaultFormatter } from "./formatVault";
 import { PageErrors, pageErrorList } from "./pageErrors";
 import { RecentFiles, RecentList } from "./state/recentFiles.svelte";
 import { EnglishShown } from "./state/english.svelte";
@@ -22,22 +21,23 @@ import { pdfNavFor } from "./state/pdfNav.svelte";
 import { headingPage } from "./pdf/place";
 import { useNativePdf } from "./pdf/native";
 import { tableFor } from "./state/tables";
-import { discardPdfs, flushPdfs, pdfFor } from "./state/pdfPanes";
+import { discardPdfs, flushPdfs, pdfFor, reloadPdf } from "./state/pdfPanes";
 import { linkFileText, linkFileUrl, webUrl } from "./website/link";
 import { websiteFor } from "./website/sites";
+import type { LanguageAsk } from "./editor/cellsShown";
 import type { LinkHover, LinkTarget } from "./editor/links";
 import { Documents } from "./state/documents.svelte";
 import { VaultStore } from "./state/vault.svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { errorMessage } from "./primitives/errorMessage";
 import {
-  ATTACHMENTS, COPILOT_PATH, copilotTabId, copilotTabPath, displayName, extensionOf, fileName, fold, inFolder, isCopilotTab, isHiddenPdfPath, isHtml, isImage, isJupyter, isLanguage, isWriting, isLean, isMarkdown, isMarkdownBook,
-  isNote, isPage, isTerminal, isVirtualTab, isNotebook, isPdf, isSource, isText, isVersioned, numbered, outermost,
+  ATTACHMENTS, COPILOT_PATH, copilotTabId, copilotTabPath, displayName, extensionOf, fileName, fold, inFolder, isCopilotTab, isHiddenPdfPath, isHtml, isImage, isJupyter, isLanguage, isWriting, isLean, isMarkdown,
+  isNote, isPage, isTerminal, isVirtualTab, isNotebook, isPdf, isText, isVersioned, numbered, outermost,
   parentOf, renamedName, siteName, stem, titleAbove, under, isTypeset, isUntitled, isWebLink, isWebTab, showsWebsite, webTabNumber, webTabPath, withoutExtension, withScheme,
 } from "./paths";
 import { missingNotePath } from "./state/resolver";
 import { copilotChatKey, defaultStorage, type KeyValueStore, type PathStore, readObject, vaultKey, type VaultStateName, writeJson } from "./storage";
-import { saveStartupTabs, saveStartupTheme, type StartupTab, startupTabs } from "./startup";
+import { saveStartupTabs, type StartupTab, startupTabs } from "./startup";
 import { preloadViewer, shownMode } from "./views";
 import type { FindAction } from "./editor/activeActions";
 import { VaultStateStore } from "./vaultState";
@@ -63,21 +63,24 @@ import { frontmatterEnd } from "./noteText";
 import { setPageZoom } from "./pageZoom";
 import { saveStartupSnapshot } from "./startupSnapshot";
 import { codeSizeFor, DEFAULT_FONTS, FONT_KIND_LIST, FONT_SIZES, isFontId, isFontSize, type FontId, type FontKind } from "./fonts/fonts";
-import { DEFAULT_SYSTEM_THEMES, DEFAULT_THEME, fontKey, isDark, isThemeId, sizeKey, type SystemThemes, type ThemeId } from "./themes";
+import { DEFAULT_THEME, fontKey, isThemeId, oldSizeKeys, SIZE_KEYS, themeFor, type ThemeId } from "./themes";
 import { MAC } from "./platform";
 import { OPEN_TASKS_QUERY } from "./openTasks";
 import {
   canStepZoom, checkNames, cleanName, commandById, type CommandDef, type CommandId, COMMANDS, type ConfirmQuestion, copilotFocused,
   DEFAULT_SHORTCUTS, DEFAULT_ZOOM_KEY, exportsPdf,
-  holdPdfsForDrag, LAYOUT_KEY, LEFT_TABS, MATCH_SYSTEM_KEY, type LeftTab, type MenuItemState,
+  holdPdfsForDrag, LAYOUT_KEY, LEFT_TABS, type LeftTab, type MenuItemState,
   type NoticeAction, MIN_PANES, nameProblem, RECENT_COMMANDS, RECENT_COMMANDS_KEY,
-  snapZoom, steppedZoom, taken, systemThemeKey, THEME_KEY, type UiState, UPDATE_CHECK_MS, validZoom, ZOOM_KEY,
+  snapZoom, steppedZoom, taken, THEME_KEY, type UiState, UPDATE_CHECK_MS, validZoom, ZOOM_KEY,
 } from "./appCommands";
 
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
 const defaultSizes = (): Record<FontKind, number> => ({ interface: FONT_SIZES.interface.default, file: FONT_SIZES.file.default, code: FONT_SIZES.code.default });
+
+/** Where in a file to open it, and in which tab. */
+type OpenOptions = { newTab?: boolean; line?: number; page?: number; from?: string; reuse?: boolean };
 
 export class Orchid {
   readonly backend: Backend;
@@ -148,10 +151,6 @@ export class Orchid {
   readonly hotkeys: Hotkeys;
   /** The theme ("Change theme"), the same for every vault. */
   theme = $state<ThemeId>(DEFAULT_THEME);
-  /** Whether the theme follows macOS's light and dark looks, and the one for each. */
-  matchSystem = $state(false);
-  systemThemes = $state<SystemThemes>({ ...DEFAULT_SYSTEM_THEMES });
-  #systemDark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
   /** Interface, text and code fonts ("Change … font"), the theme's, the same for every vault. */
   fonts = $state<Record<FontKind, FontId>>({ ...DEFAULT_FONTS });
   /** Their sizes in px (Settings' sliders), the theme's, the same for every vault. */
@@ -522,8 +521,6 @@ export class Orchid {
   }
 
   #reset() {
-    this.#formattingVault = null;
-    this.#formatter = null;
     this.#restored = false;
     this.snippets = [];
     applySnippets([]);
@@ -747,7 +744,16 @@ export class Orchid {
     }, 400);
   }
 
+  /** The open editors', to record where they are before Orchid quits. */
+  #placeKeepers = new Set<() => void>();
+
+  onQuitKeep(keep: () => void): () => void {
+    this.#placeKeepers.add(keep);
+    return () => void this.#placeKeepers.delete(keep);
+  }
+
   flushWorkspace() {
+    for (const keep of this.#placeKeepers) keep();
     this.textPlaces.flush();
     this.pdfPlaces.flush();
     if (this.#webTabsTimer !== null) {
@@ -853,7 +859,7 @@ export class Orchid {
     this.open(path, { ...options, line: starter(path)?.line });
   }
 
-  open(path: string, options: { newTab?: boolean; line?: number; page?: number; from?: string; reuse?: boolean } = {}) {
+  open(path: string, options: OpenOptions = {}) {
     this.workspace.open(path, options);
     // A PDF showing in another pane turns to the page even if its tab already had it.
     if (options.reuse && options.page !== undefined && isPdf(path)) pdfFor(path)?.goTo(options.page);
@@ -956,14 +962,6 @@ export class Orchid {
   async runFile(path: string, compile = false) {
     if (compile && !canCompile(path)) throw new Error("Open a source file that supports compilation.");
     if (!runKind(path)) throw new Error(`Orchid can't run “${displayName(path)}”`);
-    // Formatted first, as a notebook's cells are when they run; code that
-    // doesn't parse runs as it is, to show why, as it does while its
-    // formatter is first installed (not waited for).
-    const view = isSource(path) ? editorFor(path) : null;
-    if (!compile && view && !view.state.readOnly) {
-      const { formatterFor, formatView } = await import("./editor/codeFormat");
-      await formatView(view, formatterFor(this.backend, () => path, false), path);
-    }
     await this.docs.flush(path);
     if (this.docs.unsaved().some((d) => d.path === path)) {
       throw new Error(`“${displayName(path)}” couldn't be saved, so it wasn't ${compile ? "compiled" : "run"}`);
@@ -1375,6 +1373,12 @@ export class Orchid {
     this.ui.overlay = { kind: "notebook-language", path };
   }
 
+  /** Ask which language a code block should be in. */
+  chooseBlockLanguage(ask: LanguageAsk) {
+    void this.notebooks.ensureLoaded();
+    this.ui.overlay = { kind: "block-language", ask };
+  }
+
   /** Create "Untitled.notebook" (or "Untitled N.notebook") in `folder`, in
    *  language `fence` with one empty cell, and open it to be named. */
   async newNotebook(folder: string, fence: string) {
@@ -1474,16 +1478,29 @@ export class Orchid {
   }
 
   /** "Export as PDF": the open Typst or LaTeX file, as typed, compiled to a
-   *  PDF beside it. A PDF of the same name is replaced: it's this file's. */
+   *  PDF beside it. A PDF of the same name is replaced: it's this file's. A
+   *  note's is only if a note's export made it: a book's notes are often kept
+   *  beside the book. */
   async exportPdf() {
     this.#writable();
     const path = this.workspace.activePath;
-    if (!path || !exportsPdf(path)) return this.notify("Open a Typst, LaTeX or HTML file to export it");
+    if (!path || !exportsPdf(path)) return this.notify("Open a note or a Typst, LaTeX or HTML file to export it");
+    let to = `${withoutExtension(path)}.pdf`;
     let bytes: Uint8Array;
     if (isTypeset(path)) {
       const out = await this.backend.typeset(path, await this.textOf(path), []);
       if (!out.pdf) return this.notify(`Couldn't export: ${out.errors[0]?.message ?? "it didn't compile"}`);
       bytes = out.pdf;
+    } else if (isMarkdown(path)) {
+      try {
+        const [{ notePage }, { marked, isMarked }] = await Promise.all([import("./print/notePage"), import("./print/exported")]);
+        bytes = marked(await this.backend.printHtml(await notePage(this, path, await this.textOf(path))));
+        if (this.vault.has(to) && !isMarked(new Uint8Array(await (await fetch(this.backend.assetUrl(to))).arrayBuffer()))) {
+          to = this.#sibling(path, "pdf");
+        }
+      } catch (e) {
+        return this.notify(`Couldn't export: ${errorMessage(e)}`);
+      }
     } else {
       // A page prints as saved: what's typed is saved first.
       await this.docs.flush();
@@ -1496,7 +1513,6 @@ export class Orchid {
         return this.notify(`Couldn't export: ${errorMessage(e)}`);
       }
     }
-    const to = `${withoutExtension(path)}.pdf`;
     if (this.vault.has(to)) await this.backend.replaceFile(to, bytes);
     else await this.backend.createAttachment(to, bytes);
     this.vault.reveal(to);
@@ -1523,28 +1539,6 @@ export class Orchid {
     return Promise.all([this.docs.flush(), this.notebooks.flush()]).then(() => {});
   }
 
-  #formattingVault: Promise<number> | null = null;
-  /** The open vault's, kept as it skips the notes it last left as they were. */
-  #formatter: VaultFormatter | null = null;
-
-  lintVault(): Promise<number> {
-    if (this.#formattingVault) return this.#formattingVault;
-    const run = this.#formatVault().finally(() => {
-      if (this.#formattingVault === run) this.#formattingVault = null;
-    });
-    this.#formattingVault = run;
-    return run;
-  }
-
-  async #formatVault(): Promise<number> {
-    this.#writable();
-    const { docs } = this;
-    const { VaultFormatter } = await import("./formatVault");
-    if (this.docs !== docs) return 0; // another vault opened meanwhile
-    this.#formatter ??= new VaultFormatter(this);
-    return this.#formatter.run();
-  }
-
   /** Show `text` as a toast; returns its number, to clear it by later. */
   notify(text: string, { lasting = false, action }: { lasting?: boolean; action?: NoticeAction } = {}): number {
     this.ui.notice = { text, seq: ++this.#noticeSeq, ...(lasting && { lasting }), ...(action && { action }) };
@@ -1555,19 +1549,6 @@ export class Orchid {
   saveSettings(values: SettingsValues): string | null {
     if (!this.#restored) return "The vault is still opening; try again in a moment.";
     return this.settings.save(values, this.#now());
-  }
-
-  chooseFolderEnvironment(folder = "") {
-    this.#writable();
-    const [collection, title] = folder.split("/");
-    if (/^(books|courses)$/i.test(collection)) {
-      if (!title) {
-        this.notify("Choose a book or course folder to set up its environment.");
-        return;
-      }
-      folder = collection + "/" + title;
-    }
-    this.ui.overlay = { kind: "folder-environment", folder };
   }
 
   /** "New website": ask for the address to keep in `folder`. */
@@ -1675,8 +1656,7 @@ export class Orchid {
   }
 
   /** Clip the webpage at `url` directly into a Markdown note (loading it in a
-   *  hidden webview, running Orchid Clipper, downloading images, and formatting
-   *  code blocks) and open it in a new tab. */
+   *  hidden webview, running Orchid Clipper and downloading images) and open it in a new tab. */
   async clipUrl(folder: string, url: string) {
     this.#writable();
     const host = url.trim().replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0];
@@ -1977,17 +1957,8 @@ export class Orchid {
       this.copilotPlace.restore(layout);
       const theme = this.storage.getItem(THEME_KEY);
       if (isThemeId(theme)) this.theme = theme;
-      for (const side of ["light", "dark"] as const) {
-        const own = this.storage.getItem(systemThemeKey(side));
-        if (isThemeId(own)) this.systemThemes[side] = own;
-      }
-      this.matchSystem = this.storage.getItem(MATCH_SYSTEM_KEY) === "1";
-      if (this.matchSystem) {
-        this.theme = this.systemThemes[this.#systemSide];
-        this.#remember(THEME_KEY, this.theme);
-      }
-      this.#saveStartupTheme();
       this.#loadFonts();
+      this.#loadSizes();
       const fallback = Number(this.storage.getItem(DEFAULT_ZOOM_KEY));
       if (validZoom(fallback)) this.defaultZoom = this.zoom = snapZoom(fallback);
       const zoom = Number(this.storage.getItem(ZOOM_KEY));
@@ -2180,14 +2151,15 @@ export class Orchid {
   }
 
   /** Save a copilot reply as a new note at the top of the vault, named
-   *  after its first heading (else `title`), and open it. */
+   *  after its first heading (else `title`), which goes if it's at its top, and open it. */
   async saveReply(text: string, title: string) {
     this.#writable();
-    const { lintNote } = await import("./editor/format");
+    const { titleHeadingChange } = await import("./editor/format");
     const heading = /^#{1,6}\s+(.+)$/m.exec(text)?.[1] ?? title;
     const name = cleanName(heading.replace(/[*`=~]/g, "")) || "Copilot reply";
     const path = this.#freePath(`${name}.md`);
-    const body = lintNote(text, name);
+    const repeated = titleHeadingChange(text, name);
+    const body = repeated ? text.slice(0, repeated.from) + text.slice(repeated.to) : text;
     await this.backend.createNote(path, body.endsWith("\n") ? body : `${body}\n`);
     this.open(path, { newTab: true });
   }
@@ -2344,73 +2316,35 @@ export class Orchid {
     await this.backend.setZoom(zoom);
   }
 
-  /** The theme's fonts and sizes as picked, else the defaults. */
+  /** The theme's fonts as picked, else its own or the defaults. */
   #loadFonts() {
-    const fonts = { ...DEFAULT_FONTS };
-    const sizes = defaultSizes();
+    const fonts = { ...DEFAULT_FONTS, ...themeFor(this.theme).fonts };
     for (const kind of FONT_KIND_LIST) {
       const font = this.storage.getItem(fontKey(this.theme, kind));
       if (isFontId(kind, font)) fonts[kind] = font;
     }
-    for (const kind of ["interface", "file"] as const) {
-      const size = Number(this.storage.getItem(sizeKey(this.theme, kind)));
-      if (isFontSize(kind, size)) sizes[kind] = size;
-    }
-    sizes.code = codeSizeFor(sizes.file);
     for (const kind of FONT_KIND_LIST) {
       if (this.fonts[kind] !== fonts[kind]) this.fonts[kind] = fonts[kind];
-      if (this.fontSizes[kind] !== sizes[kind]) this.fontSizes[kind] = sizes[kind];
     }
   }
 
-  /** Show `theme`, with its fonts and sizes, and remember it: while the theme
-   *  follows macOS, as the one for how it looks now. */
-  setTheme(theme: ThemeId) {
-    if (this.matchSystem) return this.setSystemTheme(this.#systemSide, theme);
-    this.#showTheme(theme);
+  /** The sizes as picked, the same in every theme. */
+  #loadSizes() {
+    for (const kind of ["interface", "file"] as const) {
+      const key = SIZE_KEYS[kind];
+      const from = [key, ...oldSizeKeys(this.theme, kind)].find((k) => isFontSize(kind, Number(this.storage.getItem(k))));
+      if (!from) continue;
+      this.fontSizes[kind] = Number(this.storage.getItem(from));
+      // Kept as the shared one, so it stays when the theme changes.
+      if (from !== key) this.#remember(key, String(this.fontSizes[kind]));
+    }
+    this.fontSizes.code = codeSizeFor(this.fontSizes.file);
   }
 
-  #showTheme(theme: ThemeId) {
+  /** Show `theme`, with its fonts, and remember it. */
+  setTheme(theme: ThemeId) {
     this.previewTheme(theme);
     this.#remember(THEME_KEY, theme);
-    this.#saveStartupTheme();
-  }
-
-  /** Keep what the next launch paints first. */
-  #saveStartupTheme() {
-    saveStartupTheme(this.storage, this.theme, this.matchSystem, this.systemThemes);
-  }
-
-  get #systemSide() {
-    return this.#systemDark ? ("dark" as const) : ("light" as const);
-  }
-
-  /** The theme to show while macOS is light, or dark. */
-  setSystemTheme(side: "light" | "dark", theme: ThemeId) {
-    this.systemThemes[side] = theme;
-    this.#remember(systemThemeKey(side), theme);
-    this.#saveStartupTheme();
-    this.#followSystem();
-  }
-
-  /** Have the theme follow macOS, or stay as it is now. */
-  setMatchSystem(on: boolean) {
-    // The theme in use stays the one for its own look.
-    if (on) this.setSystemTheme(isDark(this.theme) ? "dark" : "light", this.theme);
-    this.matchSystem = on;
-    this.#remember(MATCH_SYSTEM_KEY, on ? "1" : "");
-    this.#saveStartupTheme();
-    this.#followSystem();
-  }
-
-  /** macOS turned dark, or light. */
-  setSystemDark(dark: boolean) {
-    this.#systemDark = dark;
-    this.#followSystem();
-  }
-
-  #followSystem() {
-    if (this.matchSystem) this.#showTheme(this.systemThemes[this.#systemSide]);
   }
 
   /** Show `theme` without remembering it: the picker previewing it. */
@@ -2429,17 +2363,17 @@ export class Orchid {
   setInterfaceFontSize(size: number) {
     if (!isFontSize("interface", size)) return;
     this.fontSizes.interface = size;
-    this.#remember(sizeKey(this.theme, "interface"), String(size));
+    this.#remember(SIZE_KEYS.interface, String(size));
   }
 
-  /** Show notes' text at `size` px, code in step, and remember it (for this theme). */
+  /** Show notes' text at `size` px, code in step, and remember it. */
   setFontSize(size: number) {
     if (!isFontSize("file", size)) return;
     if (this.fontSizes.file !== size) {
       this.fontSizes.file = size;
       this.fontSizes.code = codeSizeFor(size);
     }
-    this.#remember(sizeKey(this.theme, "file"), String(size));
+    this.#remember(SIZE_KEYS.file, String(size));
   }
 
   /** Show `font` without remembering it: a picker previewing it. */
@@ -2611,9 +2545,10 @@ export class Orchid {
     const { noteTidying, tidySource, tidyView } = await import("./editor/format");
     if (isNote(path)) {
       const title = titleAbove(path);
-      if (noteTidying(view, title)) {
+      const notebook = isNotebook(path);
+      if (noteTidying(view, title, notebook)) {
         await this.#keepVersion(path);
-        tidyView(view, title); // read again: it may have been typed in meanwhile
+        tidyView(view, title, notebook ? "notebook" : "note"); // read again: it may have been typed in meanwhile
       }
     } else tidySource(view, path);
     const { formatterFor, formatView } = await import("./editor/codeFormat");
@@ -2695,7 +2630,6 @@ export class Orchid {
       const text = selected.trim() ? selected : isNote(active.path) ? whole.slice(frontmatterEnd(whole)) : whole;
       this.notify(countLabel(countText(text)));
     },
-    "setup-environment": () => this.chooseFolderEnvironment(parentOf(this.workspace.activePath ?? "")),
     "run-file": async () => {
       if (this.copilotPlace.shownPreview) return this.previewInCopilot(this.copilotPlace.shownPreview);
       // Anything else (a note, data) has nothing to run: ⌘R does nothing.
@@ -2719,6 +2653,13 @@ export class Orchid {
       const insert = (editorBundle() ?? (await import("./editor/fences"))).insertCodeBlock;
       insert(active.view);
       active.view.focus();
+    },
+    "change-block-language": async () => {
+      const active = this.#activeEditor();
+      if (!active || !isNote(active.path)) return this.notify("Open a note to change a block's language");
+      if (active.view.state.readOnly) return this.notify("Switch to editing view to change a block's language");
+      const { askLanguage } = await import("./editor/cells");
+      if (!askLanguage(active.view, active.view.state.selection.main.head)) this.notify("Put the cursor in a code block first");
     },
     "paste-plain": () => this.backend.pastePlain(),
     "fold-all-headings": () => this.#foldHeadings(true),
@@ -2752,13 +2693,8 @@ export class Orchid {
     "pdf-next-page-beside": () => this.turnPdfBeside(1),
     "pdf-previous-page-beside": () => this.turnPdfBeside(-1),
 
-    "lint-vault": () => this.lintVault(),
     "unused-images": () => this.unusedImages(),
     "broken-links": () => this.brokenLinks(),
-    "textbook-review": () => {
-      const path = this.workspace.activePath;
-      if (path && isMarkdownBook(path)) this.ui.overlay = { kind: "textbook-review" };
-    },
     trash: () => (this.ui.overlay = { kind: "trash" }),
 
     "quick-open": () => this.openSwitcher(),
@@ -2793,13 +2729,6 @@ export class Orchid {
     "toggle-reading": () => this.#changeView("toggle-reading", () => this.workspace.toggleMode("read")),
     "toggle-raw": () => this.#changeView("toggle-raw", () => this.workspace.toggleMode("raw")),
     "toggle-split-view": () => this.#changeView("toggle-split-view", () => this.workspace.toggleSplit()),
-    "add-property": async () => {
-      const active = this.#activeEditor();
-      if (!active || !isMarkdown(active.path)) return this.notify("Open a note to add a tag or property");
-      if (active.view.state.readOnly || (this.workspace.activeTab && this.workspace.viewOf(this.workspace.activeTab) === "raw")) return this.notify("Switch to editing view to add a tag or property");
-      const { addProperty } = await import("./editor/propertiesWidget");
-      addProperty(active.view, frontmatterEnd(active.view.state.sliceDoc()) > 0);
-    },
     "toggle-lock": () => {
       const path = this.workspace.activePath;
       if (path && isMarkdown(path)) this.toggleLock(path);
@@ -2890,17 +2819,28 @@ export class Orchid {
     return unlisten;
   }
 
-  /** Open the note a link asked for, as a click in the file tree would,
-   *  first switching to the vault it belongs to as Open Vault would. */
+  /** Open the notes links asked for, oldest first. */
   async openLinked() {
     try {
-      const request = await this.backend.takeOpenRequest();
-      if (!request) return;
-      if (this.vault.info?.root !== request.vault && !(await this.openVault(request.vault))) return;
-      this.open(this.vault.canonical(request.path));
+      for (let request; (request = await this.backend.takeOpenRequest()); ) await this.#openLink(request);
     } catch (e) {
       this.notify(`Couldn't open the link: ${errorMessage(e)}`);
     }
+  }
+
+  /** Open a note as a click in the file tree would, first switching to the
+   *  vault it belongs to as Open Vault would. One the link wrote is a clip,
+   *  whose pictures may take a while: they don't hold up the next link. */
+  async #openLink({ vault, path: asked, clip }: OpenRequest) {
+    if (this.vault.info?.root !== vault && !(await this.openVault(vault))) return;
+    const path = this.vault.canonical(asked);
+    this.open(path);
+    if (clip) void this.backend.websiteClipFinish(path).catch((e) => this.notify(`Couldn't finish the clip: ${errorMessage(e)}`));
+  }
+
+  /** Show PDFs as other windows save them: a save here starts from that. */
+  async listenForPdfs() {
+    return this.backend.onPdfWritten((path) => void reloadPdf(this.backend, path));
   }
 
   async listenForMenu() {
@@ -2918,6 +2858,7 @@ export class Orchid {
       if (event.type === "modified" && event.origin === "local") {
         for (const c of copilots) c.noteUserEdit(event.path);
       }
+      if (event.type === "modified" && event.origin === "external" && isPdf(event.path)) void reloadPdf(this.backend, event.path);
       this.docs.apply(event);
       this.search.changed(event);
       const paths = (event.type === "renamed" ? [event.from, event.to] : "path" in event ? [event.path] : []).filter((p) => !isNote(p));

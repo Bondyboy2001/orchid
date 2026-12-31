@@ -204,13 +204,9 @@ describe("pasting into a note", () => {
     expect(out).toBe(doc.slice(0, at) + "plain" + doc.slice(at));
   });
 
-  test("paste leaves hidden metadata intact and edits the visible body", async () => {
-    const header = "---\na: b\n---\n";
-    const view = await note(header + "body", 5);
-    send(view, rich, "plain");
-    view.dispatch({ selection: { anchor: header.length + 4 } });
-    await paste(view, "<b>bold</b>", "bold");
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(header + "body**bold**"));
+  test("a paste into frontmatter is plain text", async () => {
+    const view = await note("---\na: b\n---\nbody", 5);
+    expect(await paste(view, rich, "plain")).toBe("---\naplain: b\n---\nbody");
   });
 
   test("several cursors paste only the text", async () => {

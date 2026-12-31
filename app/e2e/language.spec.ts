@@ -80,7 +80,7 @@ test("a word clicked in a note is looked up, added, and marked from then on", as
 
   await card(page).getByRole("button", { name: "Remove from Spanish" }).click();
   await expect.poll(() => marked(page)).toEqual(["madrugada"]);
-  await page.getByRole("button", { name: "Undo" }).click();
+  await page.locator(".toast").getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => marked(page)).toEqual(["madrugada", "vacías"]);
 
   // Going to another view closes the card.

@@ -2115,21 +2115,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_error_after_a_long_print_loop_still_shows() {
-        let (cwd, conn) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let Some(s) = python(cwd.path(), conn.path()).await else {
-            return;
-        };
-        let (got, out) = collect();
-        let code = "for i in range(6_000):\n    print(i)\nraise ValueError('late')";
-        assert_eq!(s.execute(1, code, &out).await.1, CellStatus::Error);
-        assert!(got.lock().unwrap().iter().any(
-            |o| matches!(o, CellOutput::Error { name, message, .. } if name == "ValueError" && message == "late")
-        ));
-        s.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn interrupt_stops_a_long_cell_and_keeps_variables() {
         let (cwd, conn) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let Some(s) = python(cwd.path(), conn.path()).await else {
@@ -2186,17 +2171,6 @@ mod tests {
         // The stop was used up: the same cell runs next time.
         assert_eq!(s.execute(5, "print('ran')", &out).await.1, CellStatus::Ok);
         s.shutdown().await;
-    }
-
-    #[test]
-    fn random_hex_is_32_hex_digits_and_differs() {
-        let (a, b) = (
-            super::super::random_hex::<16>(),
-            super::super::random_hex::<16>(),
-        );
-        assert_eq!(a.len(), 32);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2324,6 +2298,15 @@ mod tests {
         };
         assert_eq!(variable(&said, "frame_count"), Some(true), "{said:?}");
         assert_eq!(variable(&said, "print"), Some(false), "{said:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r_completes_installed_packages_and_a_call_s_arguments() {
+        let Some(said) = variables_after("r", "x <- 1", &["library(", "mean(x, "]).await else {
+            return;
+        };
+        assert_eq!(variable(&said, "stats"), Some(false), "{said:?}");
+        assert_eq!(variable(&said, "na.rm = "), Some(false), "{said:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

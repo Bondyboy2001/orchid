@@ -201,6 +201,7 @@ class FindPanel implements Panel {
     const next = iconButton("", "Next", icons.down(), () => findNext(view));
     const selectAll = iconButton("", "Select all", icons.selectAll(), () => selectMatches(view));
     const close = iconButton("", "Close", icons.close(), () => closeSearchPanel(view));
+    close.querySelector("svg")?.setAttribute("data-icon", "x"); // red on hover (app.css)
     const textButton = (label: string, run: () => void) => {
       const button = el("button", "cm-find-text", { type: "button" }, label);
       button.addEventListener("click", run);
@@ -447,34 +448,35 @@ const findTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--accent) 55%, transparent)",
   },
   ".cm-find-mark-current": { height: "4px", marginTop: "-2px", backgroundColor: "var(--accent)" },
-  // Over the card's corners (Pane.svelte), so it has them too.
-  ".cm-panels.cm-panels-bottom": { borderTop: "none", borderRadius: "0 0 var(--radius-card) var(--radius-card)", overflow: "clip" },
+  // Over the card's corners (Pane.svelte), so it has them too; under the
+  // copilot's button, as the other find bars are.
+  ".cm-panels.cm-panels-bottom": { borderTop: "none", zIndex: "10", borderRadius: "0 0 var(--radius-card) var(--radius-card)", overflow: "clip" },
   ".cm-find": {
     display: "grid",
-    gridTemplateColumns: "22px minmax(0, 24rem) auto",
+    gridTemplateColumns: "calc(22px * var(--ui-scale)) minmax(0, 24rem) auto",
     justifyContent: "start",
     alignItems: "center",
     gap: "8px 12px",
-    padding: "9px 14px 9px 10px",
+    padding: "8px calc(14px + var(--orb-room, 0px)) 8px 10px",
     backgroundColor: "var(--bg-alt)",
     color: "var(--fg)",
     fontFamily: "var(--font-ui)",
-    fontSize: "calc(13px * var(--ui-scale))",
+    fontSize: "calc(var(--type-md) * var(--ui-scale))",
   },
   ".cm-find .cm-find-replace": { display: "none" },
   ".cm-find.cm-find-replacing .cm-find-replace": { display: "flex" },
   ".cm-find-icon": {
-    display: "inline-grid", placeItems: "center", flex: "none", width: "26px", height: "26px", padding: "0",
+    display: "inline-grid", placeItems: "center", flex: "none", width: "calc(26px * var(--ui-scale))", height: "calc(26px * var(--ui-scale))", padding: "0",
     border: "0", borderRadius: "var(--radius-md)", background: "transparent", color: "var(--fg-muted)", cursor: "pointer",
   },
-  ".cm-find-icon svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round" },
+  ".cm-find-icon svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round" },
   ".cm-find-icon:hover": { color: "var(--fg)" },
   ".cm-find-icon:disabled": { color: "var(--fg-faint)", background: "transparent", cursor: "default" },
-  ".cm-find-expander": { width: "22px", height: "22px" },
+  ".cm-find-expander": { width: "calc(22px * var(--ui-scale))", height: "calc(22px * var(--ui-scale))" },
   ".cm-find-expander svg": { width: "var(--icon-size)", height: "var(--icon-size)", transition: "transform 0.15s" },
   ".cm-find-expander[aria-expanded=true] svg": { transform: "rotate(90deg)" },
   ".cm-find-field": {
-    display: "flex", alignItems: "center", gap: "4px", minWidth: "0", height: "30px", padding: "0 4px 0 0", boxSizing: "border-box",
+    display: "flex", alignItems: "center", gap: "4px", minWidth: "0", height: "calc(var(--field) * var(--ui-scale))", padding: "0 4px 0 0", boxSizing: "border-box",
     backgroundColor: "var(--soft)", borderRadius: "var(--radius-md)",
   },
   ".cm-find-field:focus-within": { backgroundColor: "var(--bg)", boxShadow: "0 0 0 2px var(--accent)" },
@@ -483,30 +485,30 @@ const findTheme = EditorView.theme({
     background: "transparent", border: "0", outline: "none",
   },
   ".cm-find-field input::placeholder": { color: "var(--fg-muted)" },
-  ".cm-find-regex input[name=search]": { fontFamily: "var(--font-mono)", fontVariantLigatures: "none", fontSize: "calc(12px * var(--ui-scale))" },
+  ".cm-find-regex input[name=search]": { fontFamily: "var(--font-mono)", fontVariantLigatures: "none", fontSize: "calc(var(--type-sm) * var(--ui-scale))" },
   ".cm-find-none input[name=search]": { color: "var(--danger)" },
   ".cm-find-toggle": {
-    display: "inline-grid", placeItems: "center", flex: "none", width: "22px", height: "20px", padding: "0",
-    border: "0", borderRadius: "4px", background: "transparent", color: "var(--fg-muted)",
-    font: "600 calc(11px * var(--ui-scale))/1 var(--font-ui)", cursor: "pointer",
+    display: "inline-grid", placeItems: "center", flex: "none", width: "calc(22px * var(--ui-scale))", height: "calc(20px * var(--ui-scale))", padding: "0",
+    border: "0", borderRadius: "var(--radius-sm)", background: "transparent", color: "var(--fg-muted)",
+    font: "600 calc(var(--type-xs) * var(--ui-scale))/1 var(--font-ui)", cursor: "pointer",
   },
   ".cm-find-toggle:hover": { color: "var(--fg)" },
   ".cm-find-toggle[aria-pressed=true]": { color: "var(--accent)" },
-  ".cm-find-toggle.cm-find-mono": { font: "600 calc(12px * var(--ui-scale))/1 var(--font-mono)", letterSpacing: "-0.5px" },
+  ".cm-find-toggle.cm-find-mono": { font: "600 calc(var(--type-sm) * var(--ui-scale))/1 var(--font-mono)", letterSpacing: "-0.5px" },
   ".cm-find-word": { boxShadow: "inset 0 -1.5px 0 currentColor", paddingBottom: "1px", lineHeight: "1" },
   ".cm-find-actions": { display: "flex", alignItems: "center", gap: "10px" },
   ".cm-find-count": {
-    minWidth: "46px", padding: "0 2px", textAlign: "right", fontSize: "calc(12px * var(--ui-scale))", color: "var(--fg-muted)",
+    minWidth: "46px", padding: "0 2px", textAlign: "right", fontSize: "calc(var(--type-sm) * var(--ui-scale))", color: "var(--fg-muted)",
     fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
   },
   ".cm-find-none .cm-find-count": { color: "var(--danger)" },
   // Previous / Next, the main thing to press: a bare pair.
   ".cm-find-steps": { display: "flex", gap: "1px" },
-  ".cm-find-steps .cm-find-icon": { height: "24px", borderRadius: "7px", color: "var(--fg)" },
+  ".cm-find-steps .cm-find-icon": { color: "var(--fg)" },
   ".cm-find-steps .cm-find-icon:hover": { color: "var(--accent)" },
   ".cm-find-steps .cm-find-icon:disabled": { color: "var(--fg-faint)", background: "transparent" },
   ".cm-find-text": {
-    height: "26px", padding: "0 8px", font: "inherit", fontSize: "calc(12px * var(--ui-scale))", color: "var(--fg-muted)",
+    height: "calc(26px * var(--ui-scale))", padding: "0 8px", font: "inherit", fontSize: "calc(var(--type-sm) * var(--ui-scale))", color: "var(--fg-muted)",
     background: "transparent", border: "0", borderRadius: "var(--radius-md)", cursor: "pointer", whiteSpace: "nowrap",
   },
   ".cm-find-text:hover": { color: "var(--fg)" },

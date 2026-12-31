@@ -64,81 +64,7 @@ pub struct Outputs {
     dir: PathBuf,
 }
 
-#[derive(Deserialize)]
-pub struct FormatEdit {
-    language: String,
-    code: String,
-    out: String,
-    at: usize,
-}
-
 impl Outputs {
-    fn reformat(&self, notebook: &Path, changes: Vec<FormatEdit>) -> CmdResult<()> {
-        use orchid_run::languages;
-        use std::collections::HashMap;
-        let canonical =
-            |s: &str| languages::canonical(s).unwrap_or_else(|| s.trim().to_lowercase());
-        let mut edits = HashMap::new();
-        for edit in changes {
-            let key = (canonical(&edit.language), edit.code);
-            let at = (!edits.contains_key(&key)).then_some(edit.at);
-            edits.insert(key, (edit.out, at));
-        }
-        let db = self.file(notebook);
-        if !db.exists() || edits.is_empty() {
-            return Ok(());
-        }
-        let mut conn = open_rw(&db).map_err(io_error)?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io_error)?;
-        if revision(&tx).map_err(io_error)?.is_none() {
-            return Ok(());
-        }
-        let mut to_update: Vec<(i64, String, Option<i64>)> = Vec::new();
-        {
-            let mut scan = tx
-                .prepare("SELECT id, json_extract(data,'$.language'), json_extract(data,'$.code') FROM cells")
-                .map_err(io_error)?;
-            let mut rows = scan.query([]).map_err(io_error)?;
-            while let Some(row) = rows.next().map_err(io_error)? {
-                let lang: Option<String> = row.get(1).map_err(io_error)?;
-                let code: Option<String> = row.get(2).map_err(io_error)?;
-                let (Some(lang), Some(code)) = (lang, code) else {
-                    continue;
-                };
-                if let Some((out, at)) = edits.get(&(canonical(&lang), code)) {
-                    let id: i64 = row.get(0).map_err(io_error)?;
-                    let at = at.and_then(|n| i64::try_from(n).ok());
-                    to_update.push((id, out.clone(), at));
-                }
-            }
-        }
-        let mut oversized = false;
-        if !to_update.is_empty() {
-            {
-                let mut patch = tx
-                    .prepare("UPDATE cells SET data = json_set(data,'$.code',?2,'$.at',coalesce(?3,json_extract(data,'$.at'))) WHERE id=?1")
-                    .map_err(io_error)?;
-                for (id, code, at) in to_update {
-                    patch.execute(params![id, code, at]).map_err(io_error)?;
-                }
-            }
-            oversized = over_limit(&tx, 0)?;
-            if oversized {
-                tx.execute("DELETE FROM cells", []).map_err(io_error)?;
-            }
-            tx.execute("DELETE FROM state", []).map_err(io_error)?;
-            tx.execute("INSERT INTO state VALUES (hex(randomblob(16)))", [])
-                .map_err(io_error)?;
-        }
-        tx.commit().map_err(io_error)?;
-        if oversized {
-            return Err(too_big());
-        }
-        Ok(())
-    }
-
     /// Under `cache`, without spawning background pruning immediately.
     pub fn new(cache: &Path) -> Outputs {
         Outputs {
@@ -237,24 +163,6 @@ impl Outputs {
         }
         drop(stmt);
         tx.commit()
-    }
-
-    /// Read row ids and the revision together so a background format can
-    /// update only matching outputs, without replacing another window's runs.
-    fn snapshot(&self, notebook: &Path) -> Option<String> {
-        let db = self.file(notebook);
-        let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        conn.query_row(
-            "SELECT revision, (SELECT group_concat('[' || id || ',' || data || ']', ',') FROM cells) FROM state",
-            [],
-            |row| {
-                let revision: String = row.get(0)?;
-                let cells: Option<String> = row.get(1)?;
-                Ok(cells.map(|cells| format!(r#"{{"revision":"{revision}","cells":[{cells}]}}"#)))
-            },
-        )
-        .ok()
-        .flatten()
     }
 
     /// An import replaces all cells, including any left at a reused path.
@@ -364,34 +272,14 @@ impl Outputs {
 pub async fn load_outputs<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     note: String,
-    snapshot: Option<bool>,
 ) -> CmdResult<tauri::ipc::Response> {
     use tauri::Manager as _;
     crate::commands::blocking(move || {
         let file = app.state::<crate::shell::Shell>().file_early(&note)?;
-        let outputs = app.state::<Outputs>();
-        let data = if snapshot.unwrap_or(false) {
-            outputs.snapshot(&file)
-        } else {
-            outputs.load(&file)
-        };
+        let data = app.state::<Outputs>().load(&file);
         Ok(tauri::ipc::Response::new(
             data.unwrap_or_default().into_bytes(),
         ))
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn reformat_outputs<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    note: String,
-    changes: Vec<FormatEdit>,
-) -> CmdResult<()> {
-    use tauri::Manager as _;
-    crate::commands::blocking(move || {
-        let file = app.state::<crate::shell::Shell>().file(&note)?;
-        app.state::<Outputs>().reformat(&file, changes)
     })
     .await
 }
@@ -414,37 +302,6 @@ pub async fn save_outputs<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reformat_closed_cache() {
-        let cache = tempfile::tempdir().unwrap();
-        let store = Outputs::new(cache.path());
-        let path = Path::new("test.notebook");
-        store.save(path,r#"{"cells":[{"language":"Py","code":"a","at":17,"outputs":[1]},{"language":"r","code":"a","at":12},{"language":"jl","code":"b","at":4}]}"#).unwrap();
-        let edit = |lang: &str, code: &str| FormatEdit {
-            language: lang.into(),
-            code: code.into(),
-            out: format!("{code} = 1"),
-            at: 9,
-        };
-        store
-            .reformat(
-                path,
-                vec![
-                    edit("python", "a"),
-                    edit("python3", "a"),
-                    edit("julia", "b"),
-                ],
-            )
-            .unwrap();
-        let data: serde_json::Value = serde_json::from_str(&store.load(path).unwrap()).unwrap();
-        let cells = &data["cells"];
-        assert_eq!(cells[0]["at"], 17);
-        assert_eq!(cells[0]["code"], "a = 1");
-        assert_eq!(cells[0]["outputs"][0], 1);
-        assert_eq!(cells[1]["code"], "a");
-        assert_eq!(cells[2]["at"], 9);
-    }
 
     #[test]
     fn saves_and_loads_by_notebook() {
@@ -503,10 +360,6 @@ mod tests {
         let full = r#"{"version":1,"cells":[{"code":"α"},{"code":"b"}]}"#;
         let init = r#"{"base":null,"remove":[],"cells":[[7,{"code":"b"}],[3,{"code":"α"}]]}"#;
         let revision = store.update(path, init).unwrap().unwrap();
-        let snapshot: serde_json::Value =
-            serde_json::from_str(&store.snapshot(path).unwrap()).unwrap();
-        assert_eq!(snapshot["revision"], revision);
-        assert_eq!(snapshot["cells"].as_array().unwrap().len(), 2);
         assert_eq!(store.load(path).unwrap(), full);
         let patch =
             |cells: &str| format!(r#"{{"base":"{revision}","remove":[7],"cells":[{cells}]}}"#);

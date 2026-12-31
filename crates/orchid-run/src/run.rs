@@ -894,14 +894,14 @@ impl Runs {
                 stopped,
             })
         };
+        if self.is_stopped(id) {
+            return ended(None, true);
+        }
         if let Err(why) = ready {
             out(RunOutput::Stderr {
                 text: format!("{why}\n"),
             });
             return ended(Some(1), false);
-        }
-        if self.is_stopped(id) {
-            return ended(None, true);
         }
         tokio::task::block_in_place(|| {
             orchid_api::guard(|| self.run_vault_file(id, file, root, &|o| out(o)))
@@ -1637,6 +1637,10 @@ fn login_path() -> OsString {
             ]
             .map(PathBuf::from),
         );
+        // A Mac's /home is for network folders: each look in a missing one
+        // takes 10 ms, and every program is looked for in all of these.
+        #[cfg(target_os = "macos")]
+        dirs.retain(|dir| !dir.starts_with("/home") || dir.is_dir());
         dirs.extend(tex_dirs());
         dirs.extend(
             [

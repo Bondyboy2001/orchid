@@ -370,6 +370,25 @@ fn try_blank_md_link(out: &mut [u8], start: usize, bracket: usize) -> Option<usi
     Some(end)
 }
 
+/// Where the first `$$` in TeX `line` from `at` on is; `\$` is a dollar in the TeX
+/// (`closeAt` in `syntax.ts`).
+fn dollars_at(line: &[u8], at: usize) -> Option<usize> {
+    let mut i = at;
+    while i < line.len() {
+        if line[i..].starts_with(b"$$") {
+            return Some(i);
+        }
+        i += if line[i] == b'\\' { 2 } else { 1 };
+    }
+    None
+}
+
+/// Whether a `$$` at `at` starts a block (`opensMathBlock` in `syntax.ts`).
+fn opens_math_block(line: &[u8], at: usize) -> bool {
+    line[at..].starts_with(b"$$")
+        && dollars_at(line, at + 2).is_none_or(|close| trim_end_js(&line[close + 2..]).is_empty())
+}
+
 fn blank_prose(line: &[u8], out: &mut Vec<u8>) {
     out.clear();
     out.extend_from_slice(line);
@@ -668,12 +687,15 @@ pub(super) fn scan_references(input: &[u8], out: &mut Vec<u32>) {
         } else if let Some(m) = marker {
             fence = Some(m);
         } else {
+            // Where a `$$` closing the block may be in this line.
+            let mut close_from = 0;
             if math_from.is_none() && (flags & F_DOLLAR) != 0 {
                 let mut i = 0;
                 while i < line.len() && matches!(line[i], b' ' | b'\t' | b'>') {
                     i += 1;
                 }
-                if line[i..].starts_with(b"$$") {
+                if opens_math_block(line, i) {
+                    close_from = i + 2;
                     let mut cur = LineUtf16::new(line, line_start_u16, non_ascii);
                     math_from = Some(cur.col(i) as usize);
                 }
@@ -720,15 +742,11 @@ pub(super) fn scan_references(input: &[u8], out: &mut Vec<u32>) {
                         i = at + 1;
                     }
                 }
-                if (flags & F_DOLLAR) != 0 {
-                    let te = trim_end_js(line);
-                    if te.ends_with(b"$$") {
-                        let te_u16 = cur.col(te.len()) as usize;
-                        if te_u16 >= mfrom + 4 {
-                            out.extend([3, (te_u16 - 2) as u32]);
-                            math_from = None;
-                        }
-                    }
+                if (flags & F_DOLLAR) != 0
+                    && let Some(at) = dollars_at(line, close_from)
+                {
+                    out.extend([3, cur.col(at)]);
+                    math_from = None;
                 }
             } else {
                 let h_num = if (flags & F_HASH) != 0 && (flags & F_DIGIT) != 0 {

@@ -15,13 +15,14 @@ mod packages;
 mod panic;
 mod rust_batch;
 mod rust_cells;
+mod rust_package;
 mod rust_source;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::Mutex;
@@ -37,6 +38,7 @@ use note_state::{LanguageState, NoteState};
 use orchid_api::error::{CmdError, CmdResult};
 pub use output::{BatchCellResult, CellExit, CellOutput, CellStatus};
 use rust_cells::{Place, RustCells};
+pub(crate) use rust_package::{file_line as package_file_line, package_body};
 pub(crate) use rust_source::evcxr_command;
 use session::{Groups, Session};
 
@@ -201,7 +203,7 @@ impl Notebook {
             cells: Cells::default(),
             seq: AtomicU32::new(0),
             hinted: parking_lot::Mutex::new(HashSet::new()),
-            rust: Arc::new(RustCells::new(cache.join("rust-env-deps"))),
+            rust: Arc::new(RustCells::new(cache)),
             groups: Groups::default(),
         }
     }
@@ -370,10 +372,12 @@ impl Notebook {
     }
 
     /// The file `%%writefile` cell `code` wrote goes from the working folder
-    /// (the cell was deleted, or changed), unless one of `kept` writes it.
+    /// (the cell was deleted, or changed), unless one of `kept` writes it;
+    /// so does what a `%%package` cell of `note` wrote.
     pub fn drop_written_files(
         &self,
         runs: &Runs,
+        note: &str,
         folder: &Path,
         fence: &str,
         code: &str,
@@ -382,6 +386,11 @@ impl Notebook {
         let Some(language) = languages::canonical(fence) else {
             return;
         };
+        if language == "rust"
+            && let Some(note) = self.notes.lock().get(note)
+        {
+            note.rust.lock().packages.drop_cell(code, kept);
+        }
         let Some(file) = magic::obsolete_file(&language, code, kept) else {
             return;
         };
@@ -459,6 +468,25 @@ impl Notebook {
                 };
                 return Ok(exit(None, magic::result(written, out)));
             }
+            Some(magic::Magic::Package { args, body }) => {
+                if language != "rust" {
+                    out(CellOutput::Started {
+                        kernel: "Orchid".into(),
+                    });
+                    let why = Err("%%package works in Rust cells".into());
+                    return Ok(exit(None, magic::result(why, out)));
+                }
+                let Some(note) = self.page_note(key.0, note_path) else {
+                    return Ok(exit(None, CellStatus::Stopped));
+                };
+                let kernel = || self.kernel_for("rust");
+                let place = self.place(runs, folder, &note, &kernel);
+                let (count, status) = self
+                    .rust
+                    .run_package(&place, code, args, body, key, rust_warnings, out)
+                    .await;
+                return Ok(exit(count, status));
+            }
             Some(magic::Magic::Error { want, body }) => (body, Some(want)),
             None => (code, None),
         };
@@ -498,6 +526,19 @@ impl Notebook {
             !matches!(language.as_str(), "rust" | "c" | "cpp")
                 || self.kernel_for(&language).is_none()
         });
+        // A stop while the environment is made ends the making of it.
+        let cancel = Arc::new(AtomicBool::new(false));
+        if !self
+            .cells
+            .run_as(key, cells::Running::Batch(Arc::clone(&cancel)))
+        {
+            return Ok(finish(None, CellStatus::Stopped));
+        }
+        let stopped = || cancel.load(Ordering::Relaxed);
+        let ready = |made: Result<(), String>| match made {
+            Err(_) if stopped() => Ok(()),
+            made => made.map_err(CmdError::CantRun),
+        };
         if let Some(dir) = &title {
             // Julia and R kernels resolve their own imports in packages::ensure.
             let source = if matches!(language.as_str(), "julia" | "r") {
@@ -505,9 +546,11 @@ impl Notebook {
             } else {
                 code
             };
-            crate::folder_env::ensure_title_env(dir, &language, source, folder, runs.search_path())
-                .await
-                .map_err(CmdError::CantRun)?;
+            let path = runs.search_path();
+            ready(
+                crate::folder_env::ensure_title_env(dir, &language, source, folder, path, &stopped)
+                    .await,
+            )?;
         } else if matches!(language.as_str(), "rust" | "c" | "cpp")
             && self.kernel_for(&language).is_none()
             && let Some(root) = note_root(&file, note_path)
@@ -515,6 +558,23 @@ impl Notebook {
             crate::folder_env::ensure_code_env(folder, root, &language, code, runs.search_path())
                 .await
                 .map_err(CmdError::CantRun)?;
+        }
+        if language == "python"
+            && !stopped()
+            && let Some(root) = note_root(&file, note_path)
+        {
+            let path = runs.search_path();
+            let notify = |text| {
+                out(CellOutput::Note { text });
+            };
+            ready(
+                crate::folder_env::ensure_recorded_python(&file, root, path, &stopped, &notify)
+                    .await,
+            )?;
+        }
+        self.cells.leave(key);
+        if stopped() {
+            return Ok(finish(None, CellStatus::Stopped));
         }
         let folder_python =
             cell_folder_python(&file, note_path, &language).map_err(CmdError::CantRun)?;
@@ -640,10 +700,25 @@ impl Notebook {
         };
         let code = code.as_ref();
         let ahead = std::mem::take(&mut *here.ahead.lock());
+        if language == "rust" {
+            let kernel = || self.kernel_for("rust");
+            let place = self.place(runs, folder, &note, &kernel);
+            if let Some(status) = self
+                .rust
+                .load_packages(&place, &session, run, code, &ahead, out)
+                .await
+            {
+                return Ok(finish(None, status));
+            }
+        }
         let ahead: Vec<_> = ahead
             .iter()
             .filter(|c| {
-                python || !matches!(magic::parse(c, false), Some(magic::Magic::Write { .. }))
+                python
+                    || !matches!(
+                        magic::parse(c, false),
+                        Some(magic::Magic::Write { .. } | magic::Magic::Package { .. })
+                    )
             })
             .map(|c| {
                 if python {
@@ -1279,6 +1354,184 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_package_cell_builds_runs_and_is_used_by_later_cells() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let book = Notebook::new(&tmp.path().join("cache"), None);
+        if book.kernel_for("rust").is_none() {
+            return;
+        }
+        let runs = Runs::new(&tmp.path().join("cache"), std::env::var_os("PATH"));
+        let run = async |code: &str, id| {
+            let (got, out) = sink();
+            let exit = book
+                .run_cell(&runs, "p.notebook", folder.path(), "rust", code, id, &out)
+                .await
+                .unwrap();
+            let text: String = got
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|o| match o {
+                    CellOutput::Stream { text, .. } => Some(text.clone()),
+                    CellOutput::Error {
+                        message, traceback, ..
+                    } => Some(format!("{message}\n{}\n", traceback.join("\n"))),
+                    _ => None,
+                })
+                .collect();
+            (exit.status, text)
+        };
+        let uses = "fn main() {\n    println!(\"{}\", hello_package::hosting::seat());\n}";
+        let lib = "%%package hello-package\npub mod hosting {\n    pub fn seat() -> i32 { 1 }\n}";
+        assert_eq!(run(lib, 1).await, (CellStatus::Ok, String::new()));
+        // Queued together, as Run All sends them, with a `use` in one.
+        let with_use =
+            "use hello_package::hosting;\nfn main() { println!(\"{}\", hosting::seat() + 1); }";
+        book.install_ahead("p.notebook", "rust", vec![with_use.into()]);
+        assert_eq!(run(uses, 2).await, (CellStatus::Ok, "1\n".into()));
+        assert_eq!(run(with_use, 3).await, (CellStatus::Ok, "2\n".into()));
+
+        // Edited, in files, with programs of its own.
+        let files = "%%package hello-package\n-- lib.rs --\npub mod hosting;\n\n-- hosting.rs --\npub fn seat() -> i32 { 7 }\n\n-- main.rs --\nfn main() { println!(\"m {}\", hello_package::hosting::seat()); }\n\n-- bin/again.rs --\nfn main() { println!(\"again\"); }\n";
+        book.drop_written_files(
+            &runs,
+            "p.notebook",
+            folder.path(),
+            "rust",
+            lib,
+            &[files.into()],
+        );
+        assert_eq!(
+            run(files, 4).await,
+            (
+                CellStatus::Ok,
+                "hello-package:\nm 7\nagain:\nagain\n".into()
+            )
+        );
+        assert_eq!(run(uses, 5).await, (CellStatus::Ok, "7\n".into()));
+
+        // Its errors are the cell's lines.
+        let (status, text) = run(&files.replace("{ 7 }", "{ \"no\" }"), 6).await;
+        assert_eq!(status, CellStatus::Error);
+        assert!(text.contains("line 6 (src/hosting.rs:1:"), "{text}");
+        let (status, text) = run(uses, 7).await;
+        assert_eq!(status, CellStatus::Error);
+        assert!(text.starts_with("hello-package didn't build"), "{text}");
+        // Cells that have nothing to do with it still run in the session.
+        let other = "println!(\"hi\");";
+        assert_eq!(run(other, 10).await, (CellStatus::Ok, "hi\n".into()));
+        let program = "%%package only\n\nfn main() {\n    panic!(\"oh\");\n}";
+        let (status, text) = run(program, 8).await;
+        assert_eq!(status, CellStatus::Error);
+        assert!(
+            text.starts_with("oh\n") && text.contains("line 4 (src/main.rs)"),
+            "{text}"
+        );
+        let (status, text) = run("only::x()", 9).await;
+        assert_eq!(status, CellStatus::Error);
+        assert!(text.starts_with("only is only a program"), "{text}");
+        assert!(std::fs::read_dir(folder.path()).unwrap().next().is_none());
+        book.close_sessions("p.notebook").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_package_changed_under_another_stops_only_what_uses_that() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let book = Notebook::new(&tmp.path().join("cache"), None);
+        if book.kernel_for("rust").is_none() {
+            return;
+        }
+        let runs = Runs::new(&tmp.path().join("cache"), std::env::var_os("PATH"));
+        let next = std::cell::Cell::new(0);
+        let run = async |code: &str| {
+            next.set(next.get() + 1);
+            let (got, out) = sink();
+            let exit = book
+                .run_cell(
+                    &runs,
+                    "u.notebook",
+                    folder.path(),
+                    "rust",
+                    code,
+                    next.get(),
+                    &out,
+                )
+                .await
+                .unwrap();
+            let text = got
+                .lock()
+                .unwrap()
+                .iter()
+                .fold(String::new(), |all, o| match o {
+                    CellOutput::Stream { text, .. } => all + text,
+                    CellOutput::Error { message, .. } => all + message,
+                    _ => all,
+                });
+            (exit.status, text)
+        };
+        let ok = |text: &str| (CellStatus::Ok, text.to_string());
+        let b = |code: &str| format!("%%package low\npub fn {code}");
+        let a = |name: &str| format!("%%package high\npub fn two() -> i32 {{ low::{name}() + 1 }}");
+        let uses_a = "println!(\"{}\", high::two());";
+        assert_eq!(run(&b("one() -> i32 { 1 }")).await, ok(""));
+        assert_eq!(run(&a("one")).await, ok(""));
+        assert_eq!(run(uses_a).await, ok("2\n"));
+        assert_eq!(run("println!(\"{}\", low::one());").await, ok("1\n"));
+        // A change it still builds with reaches it.
+        assert_eq!(run(&b("one() -> i32 { 5 }")).await, ok(""));
+        assert_eq!(run(uses_a).await, ok("6\n"));
+        // One it doesn't build with stops only the cells that use it.
+        assert_eq!(run(&b("uno() -> i32 { 7 }")).await, ok(""));
+        assert_eq!(run("println!(\"hi\");").await, ok("hi\n"));
+        assert_eq!(run("println!(\"{}\", low::uno());").await, ok("7\n"));
+        let (status, text) = run(uses_a).await;
+        assert_eq!(status, CellStatus::Error);
+        assert!(text.starts_with("high didn't build"), "{text}");
+        // Undone, it's usable again without being run; and so on.
+        assert_eq!(run(&b("one() -> i32 { 5 }")).await, ok(""));
+        assert_eq!(run(uses_a).await, ok("6\n"));
+        assert_eq!(run(&b("uno() -> i32 { 7 }")).await, ok(""));
+        assert_eq!(run(uses_a).await.0, CellStatus::Error);
+        assert_eq!(run(&a("uno")).await, ok(""));
+        assert_eq!(run(uses_a).await, ok("8\n"));
+        book.close_sessions("u.notebook").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "downloads crates"]
+    async fn a_package_cell_gets_its_crates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let book = Notebook::with_dirs(&tmp.path().join("cache"), vec![]);
+        let runs = Runs::new(&tmp.path().join("cache"), std::env::var_os("PATH"));
+        for (id, code, want) in [
+            (
+                1,
+                "%%package c\nuse twox_hash::XxHash64;\nfn main() { println!(\"{}\", XxHash64::oneshot(0, b\"\") > 0); }",
+                "Stream { stderr: false, text: \"true",
+            ),
+            (
+                2,
+                "%%package d\n-- Cargo.toml --\n[dependencies]\nitoa = \"1\"\n-- main.rs --\nfn main() { println!(\"{}\", itoa::Buffer::new().format(5)); }",
+                "Stream { stderr: false, text: \"5",
+            ),
+            (
+                3,
+                "%%package e\nuse no_such_crate_as_this::x;\nfn main() {}",
+                "no matching package",
+            ),
+        ] {
+            let (got, out) = sink();
+            book.run_cell(&runs, "c.notebook", tmp.path(), "rust", code, id, &out)
+                .await
+                .unwrap();
+            let got = format!("{:?}", got.lock().unwrap());
+            assert!(got.contains(want), "{got}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn rust_batch_runs_standalone_cells_via_ahead() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -1739,12 +1992,12 @@ mod tests {
         }
         let was = "# 8-15. Printing Models\n%%writefile\ndef f(): pass";
         let code = "# 8-15. Printing Models\n%%writefile printing_functions\ndef f(): pass";
-        book.drop_written_files(&runs, tmp.path(), "py", was, &[code.into()]);
+        book.drop_written_files(&runs, "a.md", tmp.path(), "py", was, &[code.into()]);
         assert!(!work.join("printing_models.py").exists());
         assert!(work.join("keep.py").exists());
         // A shell cell's implicit extension is not .py.
         std::fs::write(work.join("printing_models.py"), "x = 1").unwrap();
-        book.drop_written_files(&runs, tmp.path(), "bash", was, &[code.into()]);
+        book.drop_written_files(&runs, "a.md", tmp.path(), "bash", was, &[code.into()]);
         assert!(work.join("printing_models.py").exists());
     }
 
@@ -1763,17 +2016,24 @@ mod tests {
         std::fs::write(work.join("shared.txt"), "text").unwrap();
 
         let deleted = "%%writefile siddhartha.txt\nhttps://example.com/pg2500.txt";
-        book.drop_written_files(&runs, &note_dir, "python", deleted, &[]);
+        book.drop_written_files(&runs, "a.md", &note_dir, "python", deleted, &[]);
         assert!(!work.join("siddhartha.txt").exists());
 
         // A file still written by another remaining cell stays.
         let shared = "%%writefile shared.txt\nhello";
-        book.drop_written_files(&runs, &note_dir, "python", shared, &[shared.to_string()]);
+        book.drop_written_files(
+            &runs,
+            "a.md",
+            &note_dir,
+            "python",
+            shared,
+            &[shared.to_string()],
+        );
         assert!(work.join("shared.txt").exists());
 
         // A symlink pointing into the vault is never deleted.
         let vault_link_cell = "%%writefile vault.txt\noverwrite";
-        book.drop_written_files(&runs, &note_dir, "python", vault_link_cell, &[]);
+        book.drop_written_files(&runs, "a.md", &note_dir, "python", vault_link_cell, &[]);
         assert!(work.join("vault.txt").symlink_metadata().is_ok());
         assert!(note_dir.join("vault.txt").exists());
     }
@@ -2228,15 +2488,9 @@ mod tests {
         let course = vault.join("course");
         std::fs::create_dir_all(&course).unwrap();
         let runs = Runs::new(&tmp.path().join("runs"), std::env::var_os("PATH"));
-        crate::setup_folder_env(
-            &course,
-            "python",
-            "3.13",
-            "pytest==9.2.0",
-            runs.search_path(),
-        )
-        .await
-        .unwrap();
+        // On record, not yet made here: the first run makes it.
+        std::fs::write(course.join(".python-version"), "3.13\n").unwrap();
+        std::fs::write(course.join("requirements.txt"), "pytest==9.2.0\n").unwrap();
         let source = course.join("exercise.py");
         std::fs::write(
             &source,
@@ -2244,7 +2498,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runs.run_vault_file(1, &source, &vault, &|_| {})
+            runs.run_file(1, &source, &vault, &|_| {})
+                .await
                 .unwrap()
                 .code,
             Some(0)

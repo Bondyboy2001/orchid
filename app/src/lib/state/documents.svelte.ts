@@ -3,7 +3,7 @@
 // when the file changes on disk: a clean note reloads silently, and a note
 // with unsaved edits merges the two (via `diffWasm`), then saves.
 import { type Backend, isBackendError, type NoteContent, type VaultEvent } from "../ipc";
-import { movedPath, titleAbove, under } from "../paths";
+import { movedPath, under } from "../paths";
 import { errorMessage } from "../primitives/errorMessage";
 
 /** The longest a note's edits wait for a pause in the typing to be saved. */
@@ -57,12 +57,9 @@ export class Doc {
   #loading: Promise<void> | null = null;
   #backend: Backend;
 
-  #onLoad: (doc: Doc) => void | Promise<void>;
-
-  constructor(path: string, backend: Backend, onLoad: (doc: Doc) => void | Promise<void>) {
+  constructor(path: string, backend: Backend) {
     this.path = path;
     this.#backend = backend;
-    this.#onLoad = onLoad;
   }
 
   load(): Promise<void> {
@@ -96,7 +93,6 @@ export class Doc {
     this.loadedText = read.note.text;
     this.baseHash = read.note.hash;
     this.#textAt = null;
-    await this.#onLoad(this);
     this.status = "ready";
   }
 
@@ -228,7 +224,7 @@ export class Documents {
   get(path: string): Doc {
     let doc = this.#docs.get(path);
     if (!doc) {
-      doc = new Doc(path, this.#backend, (d) => this.#loaded(d));
+      doc = new Doc(path, this.#backend);
       this.#docs.set(path, doc);
     }
     return doc;
@@ -479,25 +475,6 @@ export class Documents {
     doc.version++; // a save under way doesn't mark the merged text saved
     doc.dirty = merged !== disk.text;
     if (doc.dirty) this.#schedule(doc, 0);
-  }
-
-  /** A note just read: a heading at its top repeating its name (shown above
-   *  it) goes before any editor shows it, saved straight away so an edit
-   *  made elsewhere soon after reloads rather than merging. */
-  async #loaded(doc: Doc) {
-    const title = titleAbove(doc.path);
-    if (title === undefined) return;
-    const disk = doc.loadedText;
-    // Fast skip when the top of the note cannot contain a title heading.
-    if (!/(?:^|\n)[ \t]*(?:#|={2,})/.test(disk.slice(0, 4096))) return;
-    const { titleHeadingChange } = await import("../editor/format");
-    if (doc.loadedText !== disk || doc.dirty) return;
-    const heading = titleHeadingChange(disk, title);
-    if (!heading) return;
-    const next = disk.slice(0, heading.from) + disk.slice(heading.to);
-    doc.show(next);
-    this.changed(doc.path);
-    this.#schedule(doc, 0);
   }
 
   async cleanRemovedImages() {

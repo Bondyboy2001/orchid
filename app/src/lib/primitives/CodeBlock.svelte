@@ -1,15 +1,19 @@
 <script lang="ts">
   // A fenced code block in a reply, drawn as the editor draws one in a note:
-  // the opening fence's row holds Wrap and Copy, then numbered lines coloured
+  // the opening fence's row holds the language's icon (its name if it has none),
+  // Wrap and Copy, then numbered lines coloured
   // as the editor colours code. `error`: it should have rendered (a diagram)
-  // and couldn't, so its bar says Error. Plain text (```text) is drawn as a
+  // and couldn't, so its bar says why. Plain text (```text) is drawn as a
   // cell's output is: no numbers, just the text and Copy.
   import { highlightNow, loadLanguage, type Span } from "../agent/highlight";
   import { fenceWords } from "../editor/codeBlocks";
+  import { fileIcon, onExtraFileLogosLoaded } from "../icons/fileIcons";
+  import { extensionFor } from "../notebook/blockLanguages";
+  import FileKindIcon from "../ui/FileKindIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import { Copied, writeClipboard } from "../ui/copied.svelte";
 
-  let { code, lang, error = false, streaming = false, defaultWrap = false, onrun }: { code: string; lang: string; error?: boolean; streaming?: boolean; defaultWrap?: boolean; onrun?: (code: string, lang: string) => void } = $props();
+  let { code, lang, error, streaming = false, defaultWrap = false, onrun }: { code: string; lang: string; error?: string; streaming?: boolean; defaultWrap?: boolean; onrun?: (code: string, lang: string) => void } = $props();
 
   let wrapOverride = $state<boolean | null>(null);
   const wrap = $derived(wrapOverride ?? defaultWrap);
@@ -30,6 +34,10 @@
     return coloured ?? text.split("\n").map((line): Span[] => (line ? [{ text: line, cls: "" }] : []));
   });
   const label = $derived(fenceWords(lang)[0] ?? "");
+  // Most logos load when first asked for: the icon is worked out again with them.
+  let logos = $state(0);
+  $effect(() => onExtraFileLogosLoaded(() => logos++));
+  const icon = $derived((void logos, fileIcon(`file.${extensionFor(label)}`, "attachment", false)));
   const PLAIN = new Set(["text", "txt", "plain", "plaintext", "output", "out"]);
   const RUNNABLE = new Set(["html", "htm", "svg"]);
   const plainText = $derived(!error && PLAIN.has(label.toLowerCase()));
@@ -57,7 +65,7 @@
 {:else}
 <div class="code" class:wrap>
   <div class="bar">
-    {#if error}<span class="render-error">Error</span>{:else if label}<span class="lang">{label}</span>{/if}
+    {#if error}<span class="render-error" title={error}>{error}</span>{:else if label && "logo" in icon}<span class="lang" role="img" aria-label={label}><FileKindIcon {icon} /></span>{:else if label}<span class="lang">{label}</span>{/if}
     <span class="grow"></span>
     {#if runnable}
       <button class="run-btn" aria-label="Save file and run live" onclick={() => onrun?.(text, label)}><Icon name="play" /><span>Run</span></button>
@@ -123,16 +131,18 @@
     align-items: center;
     gap: 4px;
     height: 1lh;
+    margin-bottom: var(--code-bar-gap);
     padding: 0 6px;
   }
   .bar .render-error {
+    min-width: 0;
     margin-left: 8px;
     font-family: var(--font-ui);
   }
   .bar .lang {
     margin-left: 8px;
     font-family: var(--font-ui);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
     font-variant-numeric: tabular-nums;
     color: var(--fg-faint);
     user-select: none;
@@ -174,8 +184,8 @@
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
     font-family: var(--font-ui);
-    font-size: calc(11px * var(--ui-scale));
-    font-weight: 550;
+    font-size: calc(var(--type-xs) * var(--ui-scale));
+    font-weight: 600;
     cursor: pointer;
   }
   .body {
@@ -213,9 +223,21 @@
     user-select: none;
     -webkit-user-select: none;
   }
-  /* Python's built-in names, as the editor colours them (theme.ts). */
+  /* The names builtins.ts picks out, as the editor colours them (theme.ts). */
   .line :global(.cm-builtin) {
+    color: var(--code-function);
+  }
+  .line :global(.cm-keyword) {
     color: var(--code-keyword);
+  }
+  .line :global(.cm-number) {
+    color: var(--code-number);
+  }
+  .line :global(.cm-self) {
+    color: var(--code-self);
+  }
+  .line :global(.cm-type) {
+    color: var(--code-type, var(--code-property));
   }
   .line :global(.cm-magic),
   .line :global(.cm-magic *) {

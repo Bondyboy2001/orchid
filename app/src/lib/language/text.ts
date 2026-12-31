@@ -107,7 +107,7 @@ export function writtenIn(note: string, code: string): Token[][] {
     at += line.length + 1;
     const mark = /^[ \t>]*(`{3,}|~{3,}|\$\$)/.exec(line)?.[1];
     if (fence) {
-      if (mark?.startsWith(fence)) fence = "";
+      if (mark?.startsWith(fence) || (fence === "$$" && line.includes(fence))) fence = "";
       continue;
     }
     if (mark) {

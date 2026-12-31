@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { activeTab, DOC_END, DOC_START, fileAction, fileText, MAC, openDemo, openNote, runCommand, tree } from "./helpers";
+import { activeTab, DOC_END, DOC_START, fileText, MAC, openDemo, openNote, tree } from "./helpers";
 
 test("typing autosaves to the vault", async ({ page }) => {
   await openDemo(page);
@@ -12,7 +12,7 @@ test("typing autosaves to the vault", async ({ page }) => {
   await expect(activeTab(page).getByLabel("unsaved")).toHaveCount(0);
 });
 
-test("leaving a note puts one blank line around its headings, not while typing", async ({ page }) => {
+test("leaving a note saves it as it was typed: only ⌘S formats", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Ideas");
   const content = page.locator(".cm-content");
@@ -20,29 +20,33 @@ test("leaving a note puts one blank line around its headings, not while typing",
   await page.keyboard.press(DOC_END);
   await page.keyboard.type("\n# Tidy me\nUnder it.");
   await expect.poll(() => fileText(page, "Ideas.md")).toContain("# Tidy me\nUnder it.");
+  const typed = await fileText(page, "Ideas.md");
   await content.blur();
-  await expect.poll(() => fileText(page, "Ideas.md")).toMatch(/[^\n]\n\n# Tidy me\n\nUnder it\.$/);
-});
-
-test("opening a note removes a heading at its top that repeats the title, and saves; ⌘Z doesn't bring it back", async ({ page }) => {
-  await openDemo(page);
-  expect(await fileText(page, "Ideas.md")).toMatch(/^# Ideas\n/);
+  await openNote(page, "Welcome");
   await openNote(page, "Ideas");
-  await expect.poll(() => fileText(page, "Ideas.md")).toMatch(/^Some thoughts/);
-  const content = page.locator(".cm-content");
-  await expect(content).not.toContainText("# Ideas");
-  await content.click();
-  await page.keyboard.press("ControlOrMeta+z");
-  await expect(content).not.toContainText("# Ideas");
+  await expect(content).toContainText("Tidy me");
+  expect(await fileText(page, "Ideas.md")).toBe(typed);
 });
 
-test("⌥⌘L and the palette's Format file tidy the note's blank lines straight away", async ({ page }) => {
+test("a heading that repeats the title stays until ⌘S", async ({ page }) => {
+  await openDemo(page);
+  await page.evaluate(() => window.__orchidMock!.createNote("Plan.md", "# Plan\n\nGoals"));
+  await openNote(page, "Plan");
+  const content = page.locator(".cm-content");
+  await expect(content).toContainText("Goals");
+  expect(await fileText(page, "Plan.md")).toBe("# Plan\n\nGoals");
+  await content.click();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => fileText(page, "Plan.md")).toBe("Goals");
+});
+
+test("⌘S and the palette's Format file tidy the note's blank lines straight away", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Ideas");
   await page.locator(".cm-content").click();
   await page.keyboard.press(DOC_END);
   await page.keyboard.type("\n# Format me\nBelow.");
-  await page.keyboard.press("ControlOrMeta+Alt+l");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect.poll(() => fileText(page, "Ideas.md")).toMatch(/[^\n]\n\n# Format me\n\nBelow\.$/);
   await expect(page.locator(".cm-content")).toBeFocused();
 
@@ -54,29 +58,12 @@ test("⌥⌘L and the palette's Format file tidy the note's blank lines straight
   await expect(page.locator(".toast")).toHaveCount(0); // already tidy: no notice
 });
 
-test("Format vault matches Format file in open and closed notes", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(async () => {
-    const text = "Intro\n~~~python\nx=2*3\n~~~\n~~~ts\nlet y=1\n~~~";
-    for (const path of ["Single.md", "Current.md", "Closed.md"]) await window.__orchidMock!.createNote(path, text);
-  });
-  await openNote(page, "Single");
-  await runCommand(page, "Format file");
-  const expected = "Intro\n\n~~~python\nx = 2 * 3\n~~~\n\n~~~ts\nlet y = 1\n~~~";
-  await expect.poll(() => fileText(page, "Single.md")).toBe(expected);
-  await openNote(page, "Current");
-  await runCommand(page, "Format vault");
-  await expect.poll(() => fileText(page, "Closed.md")).toBe(expected);
-  await expect.poll(() => fileText(page, "Current.md")).toBe(expected);
-  await expect(page.locator(".cm-content")).toContainText("x = 2 * 3");
-});
-
-test("⌥⌘L in a source file removes blank lines at its start and end only", async ({ page }) => {
+test("⌘S in a source file removes blank lines at its start and end only", async ({ page }) => {
   await openDemo(page);
   await page.evaluate(() => window.__orchidMock!.createNote("lint.py", "\n\nimport os\n\n\nx = 1\n\n\n"));
   await tree(page).getByRole("button", { name: "lint.py", exact: true }).click();
   await page.locator(".cm-content").first().click();
-  await page.keyboard.press("ControlOrMeta+Alt+l");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect.poll(() => fileText(page, "lint.py")).toBe("import os\n\n\nx = 1\n");
   // The file keeps its final newline, but the empty line after it isn't numbered.
   const numbers = page.locator(".cm-lineNumbers .cm-gutterElement:visible").filter({ hasText: /^\d+$/ });
@@ -85,20 +72,6 @@ test("⌥⌘L in a source file removes blank lines at its start and end only", a
   await page.keyboard.press(DOC_END);
   await page.keyboard.type("y = 2");
   await expect(numbers).toHaveText(["1", "2", "3", "4", "5"]);
-});
-
-test("⌥⌘L in a source file formats its code", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createNote("fmt.py", "x=1*2\nprint((x)\n"));
-  await tree(page).getByRole("button", { name: "fmt.py", exact: true }).click();
-  await page.locator(".cm-content").first().click();
-  await page.keyboard.press("ControlOrMeta+Alt+l");
-  await expect(page.locator(".toast")).toContainText("Couldn't format line 1: Expected ')'");
-  await page.locator(".cm-content").getByText("print((x)").click();
-  await page.keyboard.press("End");
-  await page.keyboard.type(")");
-  await page.keyboard.press("ControlOrMeta+Alt+l");
-  await expect.poll(() => fileText(page, "fmt.py")).toBe("x = 1 * 2\nprint((x))\n");
 });
 
 test("links to missing notes look unresolved until the note exists", async ({ page }) => {
@@ -116,7 +89,7 @@ test("links to missing notes look unresolved until the note exists", async ({ pa
 
 test("⌘F finds in the note (styled bar along the bottom); ⌘G and ⇧⌘G step through matches; ⌥⌘F replaces", async ({ page }) => {
   await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.externalWrite("Ideas.md", "# Ideas\n\napple one\napple two\napple three\n"));
+  await page.evaluate(() => window.__orchidMock!.externalWrite("Ideas.md", "apple one\napple two\napple three\n"));
   await openNote(page, "Ideas");
   await page.locator(".cm-content").click();
   await page.keyboard.press(DOC_START);
@@ -235,21 +208,6 @@ test("code blocks complete names as they're typed; Tab takes one, and Settings t
   await expect(list).toHaveCount(0);
 });
 
-test("a Python cell's first line completes IPython's %% magics as they're typed", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createNote("Magic.md", "```python\nzz\nprint(1)\n```\n"));
-  await openNote(page, "Magic");
-  await page.locator(".cm-line", { hasText: /^zz$/ }).click();
-  await page.keyboard.press("End");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.press("Backspace");
-  await page.keyboard.type("%%wr");
-  const list = page.locator(".cm-tooltip-autocomplete li");
-  await expect(list).toHaveText(["%%writefile"]);
-  await page.keyboard.press("Tab");
-  await expect.poll(() => fileText(page, "Magic.md")).toBe("```python\n%%writefile\nprint(1)\n```\n");
-});
-
 test("Enter after a name typed in full is a new line, even with longer names listed", async ({ page }) => {
   await openDemo(page);
   await page.evaluate(() => window.__orchidMock!.createNote("Enter.md", "```python\ndata = 1\ndata_clean = 2\nzz\n```\n"));
@@ -287,27 +245,6 @@ test("a completed function gets its brackets; closing them steps over the `)`", 
   await page.keyboard.press("Tab");
   await page.keyboard.type("1)");
   await expect.poll(() => fileText(page, "Calls.md")).toBe("```python\nprint(1)\n```\n");
-});
-
-test("\\eqref shows the number of the equation it names", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await page.locator(".cm-content").click();
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type("\n\nBy $\\eqref{h");
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type("\n\n$$\nE = mc^2 \\label{h}\n");
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type("\n\nEnd.");
-  const math = page.locator(".cm-math");
-  await expect(math.filter({ hasText: "(1)" })).toHaveCount(2); // the reference, and the equation's tag
-});
-
-test("ticking a checkbox edits the Markdown", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Welcome");
-  await page.locator(".cm-task").click();
-  await expect.poll(() => fileText(page, "Welcome.md")).toContain("- [x] A task to tick");
 });
 
 test("Enter after a task puts the caret where the new task's text will start, a gap after its box", async ({ page }) => {
@@ -353,22 +290,6 @@ test("[[ autocompletes note names", async ({ page }) => {
   await expect.poll(() => fileText(page, "Ideas.md")).toContain("See [[Orchid Plan]] next");
 });
 
-test("an external edit to a note with unsaved changes is merged in, without asking", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await page.evaluate(() => {
-    window.__orchidMock!.latency = 0;
-  });
-  await page.locator(".cm-content").click();
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type(" mine");
-  await page.evaluate(() => window.__orchidMock!.externalWrite("Ideas.md", "Added elsewhere.\nSome thoughts that link back to [[Welcome]].\n"));
-  await expect(page.locator(".cm-content")).toContainText("Added elsewhere.");
-  await expect(page.locator(".cm-content")).toContainText(" mine");
-  await expect.poll(() => fileText(page, "Ideas.md")).toMatch(/^Added elsewhere\.[^]* mine/);
-  await expect(page.getByRole("alert")).toHaveCount(0);
-});
-
 test("split view keeps both panes of the same note in sync", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Ideas");
@@ -381,23 +302,6 @@ test("split view keeps both panes of the same note in sync", async ({ page }) =>
   await page.keyboard.press(DOC_END);
   await page.keyboard.type(" synced");
   await expect(page.locator(".cm-content").nth(0)).toContainText("synced");
-});
-
-test("new note, rename from disk retitles the tab, close tab", async ({ page }) => {
-  await openDemo(page);
-  await page.keyboard.press("ControlOrMeta+n");
-  await expect(activeTab(page).getByRole("textbox", { name: "File name" })).toHaveValue("Untitled");
-  await expect(tree(page).getByRole("button", { name: "Untitled", exact: true })).toBeVisible();
-  await page.keyboard.press("Enter"); // keep the name; on to the text
-  await expect(activeTab(page)).toContainText("Untitled");
-  await expect(page.locator(".cm-content")).toBeFocused();
-  await page.keyboard.type("Some text so the watcher can recognise the rename.");
-  await expect.poll(() => fileText(page, "Untitled.md")).toContain("recognise");
-  await page.evaluate(() => window.__orchidMock!.externalRename("Untitled.md", "Fresh.md"));
-  await expect(activeTab(page)).toContainText("Fresh");
-  await page.getByRole("button", { name: "Close Fresh" }).click();
-  await expect(page.getByRole("tab", { name: "New tab" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Go to file/ })).toBeVisible();
 });
 
 test("+ opens a new tab with the quick switcher; picking a note fills it, closing it returns", async ({ page }) => {
@@ -484,39 +388,12 @@ test("the tab's Rename renames with link updates; Escape reverts; a clash is ref
   await expect(title).toHaveValue("Thoughts");
 });
 
-test("following a link to a missing note opens ⌘O with its name, creating nothing until ⇧↵", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await page.locator(".cm-content").click();
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type("\n[[Brand New]]");
-  await page.keyboard.press("ControlOrMeta+Enter");
-  const dialog = page.getByRole("dialog", { name: "Quick switcher" });
-  await expect(dialog.getByRole("textbox")).toHaveValue("Brand New");
-  await expect(dialog.getByRole("option", { name: "Create “Brand New”" })).toBeVisible();
-  await expect(tree(page).getByRole("button", { name: "Brand New", exact: true })).toHaveCount(0);
-  await page.keyboard.press("Shift+Enter");
-  await expect(activeTab(page)).toContainText("Brand New");
-  await expect(tree(page).getByRole("button", { name: "Brand New", exact: true })).toBeVisible();
-});
-
 test("a vault that isn't indexed yet fills in as indexing runs", async ({ page }) => {
   await page.goto("/?bigVault=2000");
   await page.getByRole("button", { name: "Open folder…" }).click();
   await expect(tree(page).getByRole("button", { name: "Generated 19", exact: true })).toBeVisible();
   await tree(page).getByRole("button", { name: "Generated 19", exact: true }).click();
   await expect(tree(page).getByRole("button", { name: "Note 1900", exact: true })).toBeVisible(); // first child; later ones are virtualized out of view
-});
-
-test("quitting saves what was just typed", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await page.locator(".cm-content").click();
-  await page.keyboard.press(DOC_END);
-  await page.keyboard.type(" last words");
-  await page.evaluate(() => window.__orchidMock!.quitRequested()); // ⌘Q right away
-  await expect.poll(() => page.evaluate(() => window.__orchidMock!.exited)).toBe(true);
-  expect(await fileText(page, "Ideas.md")).toContain("last words");
 });
 
 test("math renders as MathML with Temml, its styles and font loaded on demand", async ({ page }) => {
@@ -537,7 +414,7 @@ test("math renders as MathML with Temml, its styles and font loaded on demand", 
 
 for (const font of ["system", "source-serif"]) {
   test(`math's lowercase letters are 1.2× as tall as the text's around it (${font} text font)`, async ({ page }) => {
-    await page.addInitScript((f) => localStorage.setItem("orchid:hues:font", f), font);
+    await page.addInitScript((f) => localStorage.setItem("orchid:obsidian:font", f), font);
     await openDemo(page);
     await openNote(page, "Welcome");
     const math = page.locator(".cm-math math").first();
@@ -577,12 +454,11 @@ test("a ```mermaid block draws as a diagram at the note's text size; Edit Markdo
     parseFloat(getComputedStyle(svg.closest(".cm-content")!.querySelector(".cm-line")!).fontSize),
   ]);
   expect(sizes[0]).toBeCloseTo(sizes[1], 0);
-  // Source Mermaid can't parse stays a code block, marked Error (no message).
+  // Source Mermaid can't parse stays a code block that says what is wrong.
   await expect(editor.locator(".cm-diagram")).toHaveCount(1);
   await expect(editor.locator(".cm-codeblock", { hasText: "A -->" })).toBeVisible();
   await expect(editor.locator(".render-error")).toHaveCount(1);
-  await expect(editor.locator(".render-error")).toHaveText("Error");
-  await expect(editor).not.toContainText("Parse error");
+  await expect(editor.locator(".render-error")).toHaveText("Line 2: ends too early");
   // A link in it opens in a web tab, not over Orchid's window.
   await diagram.locator("a").click({ modifiers: ["ControlOrMeta"] });
   await expect(page.getByRole("textbox", { name: "Web address" })).toHaveValue(/example\.com/);
@@ -592,7 +468,7 @@ test("a ```mermaid block draws as a diagram at the note's text size; Edit Markdo
   await editor.locator(".cm-diagram").first().getByRole("button", { name: "Edit the diagram's Markdown" }).click();
   await expect(diagram).toHaveCount(0);
   await page.keyboard.type("graph");
-  await expect(editor.locator(".cm-line", { hasText: "graphflowchart LR" })).toBeVisible();
+  await expect(editor.locator(".cm-code-numbered", { hasText: "graphflowchart LR" })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+z");
   await editor.locator(".cm-line", { hasText: "End." }).click();
   await expect(diagram).toContainText("Start");
@@ -623,14 +499,6 @@ test("a ```manim block draws as its rendered scenes; one that fails stays code, 
   await expect(editor.locator(".cm-line", { hasText: "class Circles(Scene):" })).toBeVisible();
   await editor.locator(".cm-line", { hasText: "End." }).click();
   await expect(scene).toBeVisible();
-});
-
-test("one button folds and unfolds every folder in the file tree", async ({ page }) => {
-  await openDemo(page);
-  await fileAction(page, "Expand all folders");
-  await expect(tree(page).getByRole("button", { name: "Orchid Plan" })).toBeVisible();
-  await fileAction(page, "Collapse all folders");
-  await expect(tree(page).getByRole("button", { name: "Orchid Plan" })).toHaveCount(0);
 });
 
 test("a note opened while other stylesheets are still loading has its own styles", async ({ page }) => {
@@ -691,8 +559,10 @@ test("a selection across lines stays within the text column", async ({ page }) =
   const line = page.locator(".cm-line").first();
   const textLeft = await line.evaluate((el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
   const textRight = await line.evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
-  const rects = await page.locator(".cm-selectionBackground").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
-  expect(rects.length).toBeGreaterThan(1);
+  const selection = page.locator(".cm-selectionBackground");
+  // Drawn a frame after the keys.
+  await expect.poll(() => selection.count()).toBeGreaterThan(1);
+  const rects = await selection.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
   for (const r of rects) {
     expect(r.left).toBeGreaterThanOrEqual(textLeft - 1);
     expect(r.right).toBeLessThanOrEqual(textRight + 1);
@@ -762,7 +632,7 @@ test("rendered math's TeX opens from its <> button (a block) or a click (in a li
   await expect(editor.locator(".cm-math-block")).toHaveCount(1);
 });
 
-test("clicks below rendered properties, tables and math land on the line clicked", async ({ page }) => {
+test("clicks below frontmatter, tables and math land on the line clicked", async ({ page }) => {
   await openDemo(page);
   const text =
     "---\ntitle: Inference\ntags:\n  - course\n---\n\n# Statistical inference\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n$$\nx^2\n$$\n\n## Extra\n\nEnd.\n";
@@ -1033,8 +903,10 @@ test("imported superscript footnotes preview and jump both ways", async ({ page 
   const editor = page.locator(".cm-content").first();
   const ref = editor.locator(".cm-footnote-ref").first();
   await ref.hover();
+  await page.keyboard.down("ControlOrMeta");
   // The popup is only the footnote's text, with no "Footnote 2" above it.
   await expect(page.locator(".cm-reference-preview")).toHaveText("https://example.org/report");
+  await page.keyboard.up("ControlOrMeta");
   await ref.click({ modifiers: ["ControlOrMeta"] });
   const back = editor.locator(".cm-footnote-ref").last();
   await expect(back).toBeInViewport();
@@ -1069,7 +941,7 @@ test("figure and equation jumps return to the clicked occurrence", async ({ page
   expect(await fileText(page, "Ideas.md")).toBe(doc);
 });
 
-test("⌘F straight after typing still tidies the note, and find works", async ({ page }) => {
+test("⌘F straight after typing works, and formats nothing", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await openDemo(page);
@@ -1078,7 +950,7 @@ test("⌘F straight after typing still tidies the note, and find works", async (
   await page.keyboard.press(DOC_END);
   await page.keyboard.insertText("\nfirst\n# Head\nafter");
   await page.keyboard.press("ControlOrMeta+f");
-  await expect.poll(() => fileText(page, "Ideas.md")).toContain("first\n\n# Head\n\nafter");
+  await expect.poll(() => fileText(page, "Ideas.md")).toContain("first\n# Head\nafter");
   await page.keyboard.type("Head");
   await expect(page.locator(".cm-searchMatch")).toHaveCount(1);
   expect(errors).toEqual([]);

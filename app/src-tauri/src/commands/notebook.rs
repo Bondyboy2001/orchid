@@ -46,7 +46,7 @@ pub async fn run_cell<R: Runtime>(
             let notebook = app.state::<Notebook>();
             if let Some(was) = was {
                 let runs = app.state::<Runs>();
-                notebook.drop_written_files(&runs, &folder, &language, &was, &[code]);
+                notebook.drop_written_files(&runs, &note, &folder, &language, &was, &[code]);
             }
             if let Some(codes) = ahead.filter(|c| !c.is_empty()) {
                 notebook.install_ahead(&note, &language, codes);
@@ -208,6 +208,7 @@ pub async fn drop_written_files<R: Runtime>(
         let kept = kept.unwrap_or_default();
         app.state::<Notebook>().drop_written_files(
             &app.state::<Runs>(),
+            &note,
             &folder,
             &language,
             &code,

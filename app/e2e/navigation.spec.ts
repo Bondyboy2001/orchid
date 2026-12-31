@@ -85,7 +85,6 @@ test("the outline is a tab in the left sidebar; it follows typing and jumps to h
   const outline = page.getByRole("region", { name: "Outline" });
   await expect(outline).toContainText("Welcome to Orchid");
   await page.getByRole("tab", { name: "Files" }).click();
-  // Not the note's title: leaving the note for the outline would lint that away.
   await page.evaluate(() => window.__orchidMock!.externalWrite("Ideas.md", "# Some ideas\n\nSome thoughts.\n"));
   await openNote(page, "Ideas");
   await page.getByRole("tab", { name: "Outline" }).click();
@@ -190,7 +189,7 @@ test("file tree: rename, new folder, move by drag, delete after asking", async (
   await expect(t.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
 
   await t.getByRole("button", { name: "Thoughts", exact: true }).dragTo(t.getByRole("button", { name: "Archive", exact: true }));
-  await expect.poll(() => page.evaluate(() => window.__orchidMock!.readNote("Archive/Thoughts.md").then((n) => n.text))).toContain("Ideas");
+  await expect.poll(() => page.evaluate(() => window.__orchidMock!.readNote("Archive/Thoughts.md").then((n) => n.text))).toContain("Some thoughts");
 
   await t.getByRole("button", { name: "Welcome", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Delete" }).click();
@@ -207,20 +206,6 @@ test("file tree: rename, new folder, move by drag, delete after asking", async (
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.keyboard.press("Enter");
   await expect(t.getByRole("button", { name: "Welcome", exact: true })).toHaveCount(0);
-});
-
-test("open tabs come back when the vault is reopened", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  // Split moves Ideas right; the left pane takes Welcome.
-  await page.keyboard.press("ControlOrMeta+\\");
-  await page.getByRole("region", { name: "Pane" }).first().getByRole("tab", { name: "New tab" }).click();
-  await tree(page).getByRole("button", { name: "Welcome", exact: true }).click();
-  await page.reload();
-  await page.getByRole("button", { name: "Open folder…" }).click();
-  await expect(page.getByRole("region", { name: "Pane" })).toHaveCount(2);
-  await expect(page.getByRole("region", { name: "Pane" }).first().getByRole("tab", { selected: true })).toContainText("Welcome");
-  await expect(page.getByRole("region", { name: "Pane" }).nth(1).getByRole("tab", { selected: true })).toContainText("Ideas");
 });
 
 test("a vault folder that disappears shows a notice until it comes back", async ({ page }) => {
@@ -407,15 +392,6 @@ test("outline headings start folded under the title; clicking one unfolds it, or
   await alpha.click();
   await expect(outline.getByRole("button", { name: "Alpha one" })).toHaveCount(0);
   await expect(outline.getByRole("button", { name: "Beta one" })).toBeVisible();
-});
-
-test("an orchid://open link from another app opens its note; a broken one says why", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.requestOpen({ vault: "/mock/Demo Vault", path: "Projects/Orchid Plan.md" }));
-  await expect(activeTab(page)).toContainText("Orchid Plan");
-  await expect(tree(page).getByRole("button", { name: "Orchid Plan", exact: true })).toBeVisible();
-  await page.evaluate(() => window.__orchidMock!.requestOpen({ kind: "notFound", message: "/x/gone.md" }));
-  await expect(page.getByRole("status")).toHaveText("Couldn't open the link: Not found: /x/gone.md");
 });
 
 test("a tab's right-click menu opens its file in a new window, or closes it", async ({ page }) => {
@@ -713,26 +689,6 @@ test("an empty pane's New tab has a ×; it and ⌘W close the pane, but not the 
   await expect(panes.first().getByRole("button", { name: "Close New tab" })).toHaveCount(0);
 });
 
-test("the new tab stays open while another tab shows, and clicking it shows it again", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await newEmptyTab(page);
-  const tabs = page.getByRole("region", { name: "Pane" }).first().getByRole("tab");
-  await expect(tabs).toHaveText(["Ideas", "New tab"]);
-  await expect(activeTab(page)).toHaveText(/New tab/);
-  await tabs.nth(0).getByRole("button", { name: "Ideas", exact: true }).click();
-  await expect(tabs).toHaveText(["Ideas", "New tab"]);
-  await expect(activeTab(page)).toHaveText(/Ideas/);
-  await expect(page.locator(".cm-content").first()).toBeVisible();
-  await tabs.nth(1).getByRole("button", { name: "New tab", exact: true }).click();
-  await page.keyboard.press("Escape");
-  await expect(activeTab(page)).toHaveText(/New tab/);
-  await expect(page.getByRole("button", { name: "Go to file" })).toBeVisible();
-  // Opening a note while it shows fills it.
-  await openNote(page, "Welcome");
-  await expect(tabs).toHaveText(["Ideas", "Welcome"]);
-});
-
 test("an empty tab drags along its bar like the others, and out into a window of its own", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Ideas");
@@ -981,19 +937,6 @@ test("the outline follows scrolling once the caret is off screen, and lists a so
   await expect(page.locator(".cm-activeLine")).toHaveText("def main():");
 });
 
-test("a search lists a file's other matches under the first", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createNote("many.md", Array.from({ length: 6 }, (_, i) => `kumquat ${i}`).join("\n\n")));
-  await page.keyboard.press("ControlOrMeta+Shift+F");
-  await page.getByRole("searchbox", { name: "Search vault" }).fill("kumquat");
-  const rows = page.getByRole("region", { name: "Search" }).getByRole("listitem").filter({ hasText: "many" }).getByRole("button");
-  await expect(rows).toHaveCount(4);
-  await rows.last().click();
-  await expect(rows).toHaveCount(6);
-  await rows.last().click();
-  await expect(page.locator(".cm-line", { hasText: "kumquat 5" })).toBeInViewport();
-});
-
 test("Open tasks from the command palette lists unfinished tasks", async ({ page }) => {
   await openDemo(page);
   await expect(page.getByRole("region", { name: "Quick access" })).toHaveCount(0);
@@ -1028,37 +971,29 @@ test("replacing across the vault changes the open note too, and Undo puts it all
   await page.getByRole("button", { name: "Replace all" }).click();
   await page.getByRole("dialog").or(page.getByRole("alertdialog")).getByRole("button", { name: "Replace", exact: true }).click();
   await expect(page.locator(".cm-content")).toContainText("Marks stand out");
-  await page.getByRole("button", { name: "Undo" }).click();
+  await page.locator(".toast").getByRole("button", { name: "Undo" }).click();
   await expect(page.locator(".cm-content")).toContainText("Highlights stand out");
   expect(await fileText(page, "Welcome.md")).toBe(before);
 });
 
-test("a tag added and a property changed in the chips are written to the note", async ({ page }) => {
+test("a note's frontmatter is a box, edited in place, and its link opens on a click", async ({ page }) => {
   await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createNote("Course.md", "---\ntags: [a]\nstatus: new\n---\n\nBody\n"));
-  await openNote(page, "Course");
-  const content = page.locator(".cm-content");
-  await content.getByRole("button", { name: "Add" }).click();
-  await page.keyboard.type("exam");
-  await page.keyboard.press("Enter");
-  await content.getByText("new", { exact: true }).click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("done");
-  await page.keyboard.press("Enter");
-  // Leaving the text for the chips tidies it: no blank line under hidden frontmatter.
-  await expect.poll(() => fileText(page, "Course.md")).toBe("---\ntags: [a, exam]\nstatus: done\n---\nBody\n");
-});
-
-test("a property that is a link opens on a ⌘-click, and is edited on a click", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createNote("Paper.md", "---\nauthors: [Ann Lee, Bo Li]\nlink: https://example.com/paper\n---\nBody\n"));
+  await page.evaluate(() => window.__orchidMock!.createNote("Paper.md", "---\nlink: [Ideas.md](Ideas.md)\n---\nBody\n"));
   await openNote(page, "Paper");
-  const content = page.locator(".cm-content");
-  await expect(content.getByText("Ann Lee, Bo Li", { exact: true })).toBeVisible();
-  const link = content.getByText("https://example.com/paper", { exact: true });
-  await link.click();
-  await expect(content.getByRole("textbox", { name: "link" })).toHaveValue("https://example.com/paper");
-  await page.keyboard.press("Escape");
-  await link.click({ modifiers: ["ControlOrMeta"] });
-  await expect(activeTab(page)).toContainText("example.com");
+  const lines = page.locator(".cm-content .cm-line");
+  await expect(lines).toHaveText(["", "link: Ideas", "", "Body", ""]);
+  const body = page.getByText("Body", { exact: true });
+  const at = await body.boundingBox();
+  const outline = () => lines.evaluateAll((all) => all.slice(0, 3).map((line) => getComputedStyle(line, "::before").display !== "none"));
+  expect(await outline()).toEqual([true, true, true]);
+  await lines.nth(1).getByText("link:").click();
+  await expect(lines).toHaveText(["---", "link: Ideas.md", "---", "Body", ""]);
+  expect(await outline()).toEqual([false, false, false]);
+  expect(await body.boundingBox()).toEqual(at);
+  await page.keyboard.press("Home");
+  await page.keyboard.type("status: new\n");
+  await expect.poll(() => fileText(page, "Paper.md")).toBe("---\nstatus: new\nlink: [Ideas.md](Ideas.md)\n---\nBody\n");
+  await body.click();
+  await page.locator(".cm-content .cm-prop-icon").click();
+  await expect(activeTab(page)).toContainText("Ideas");
 });

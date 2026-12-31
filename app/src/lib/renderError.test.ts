@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { htmlSvgFails, svgFails } from "./renderError";
+import { errorLabel, errorOnLine, htmlSvgFails, svgFails } from "./renderError";
 
 describe("render errors", () => {
   test("an SVG that parses doesn't fail", () => {
@@ -21,4 +21,11 @@ describe("render errors", () => {
     expect(htmlSvgFails('<svg width="20"><rect/></svg> <svg width="20"><circle r="5"/></svg>')).toBe(false);
     expect(htmlSvgFails('<svg width="20"><rect/></svg> <svg width="20"><rect></svg>')).toBe(true);
   });
+});
+
+test("an error says its line only where there are several", () => {
+  expect(errorOnLine("a\nb", 2, "Tag mismatch.")).toBe("Line 2: tag mismatch");
+  expect(errorOnLine("a", 1, "tag mismatch")).toBe("Tag mismatch");
+  expect(errorOnLine("a\nb", null, "tag mismatch")).toBe("Tag mismatch");
+  expect(errorLabel().textContent).toBe("Error");
 });

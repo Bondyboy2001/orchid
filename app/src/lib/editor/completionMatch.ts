@@ -76,11 +76,11 @@ export const enterTypedInFull = Prec.highest(
 );
 
 /** Where `q` (lowercased) starts one of `name`'s words after its first
- *  (after `_` or `.`, or a capital after a small letter); -1 if nowhere. */
+ *  (after `_`, `.` or `::`, or a capital after a small letter); -1 if nowhere. */
 export function wordStartAt(name: string, q: string, lower = name.toLowerCase()): number {
   for (let i = lower.indexOf(q, 1); i > 0; i = lower.indexOf(q, i + 1)) {
     const before = name[i - 1]!;
-    if (before === "_" || before === "." || (/\p{Ll}/u.test(before) && /\p{Lu}/u.test(name[i]!))) return i;
+    if (before === "_" || before === "." || before === ":" || (/\p{Ll}/u.test(before) && /\p{Lu}/u.test(name[i]!))) return i;
   }
   return -1;
 }

@@ -16,7 +16,7 @@
   // The sidebar's Outline and Annotations panels list its bookmarks and
   // annotations (see `PdfNav`).
   import { flushSync, onMount, untrack } from "svelte";
-  import { annotationIdAt, errorText, ANNOTATION_COLORS, HIGHLIGHT_THICKNESSES, annotationColorOf, kindOf, nearestLevel, highlightColorsOption, OPACITIES, pageFromLabelInput, pageLabelOf, usableLabels, PEN_THICKNESSES, quadBoxes, uncoveredBoxes, zoomStep, type PageAnnotation, type PdfAnnotation, type PdfOutlineItem } from "./model";
+  import { annotationIdAt, errorText, ANNOTATION_COLORS, HIGHLIGHT_THICKNESSES, annotationColorOf, kindOf, nearestLevel, highlightColorsOption, OPACITIES, pageFromLabelInput, pageLabelOf, usableLabels, PEN_THICKNESSES, quadBoxes, uncoveredBoxes, zoomStep, type PageAnnotation, type PageBox, type PdfAnnotation, type PdfOutlineItem } from "./model";
   import { ZOOM_MODES } from "./zoomModes";
   import type { PdfHandle, PdfHost, PdfPlace } from "./host";
   import Icon from "./Icon.svelte";
@@ -27,8 +27,11 @@
   import { focusMenu, menuKeys } from "../primitives/menuKeys";
   import { PdfNav } from "./nav.svelte";
   import FindBar from "./FindBar.svelte";
+  import { findMarks, type MarkedPage } from "./findMarks";
+  import { formulaCopy } from "./formulas";
+  import { drawnWidths } from "./letterWidths";
   import { type EditorManager, type Highlight, type HighlightClass, type PdfPage, SAVE_MS, savedSettings, type Tool, TOOLS, TOOLS_KEY } from "./tools";
-  import { annotationReader, loadPdfjs, MAX_CANVAS_PIXELS, openingHighlightOf, openPdf, outlineOf, pagesOf, textOf, withoutOrchidAnnotations } from "./pdfjs";
+  import { annotationReader, loadPdfjs, MAX_PAGE_PIXELS, openingHighlightOf, openPdf, openRanged, outlineOf, pagesOf, takeAhead, textOf, VIEWED, withoutOrchidAnnotations } from "./pdfjs";
   import { startFreehand } from "./pdfFreehand";
   import { pinchZoom } from "./pinch";
 
@@ -188,7 +191,6 @@
   let activeSaves = 0;
   let docLength: number | null = null;
   let rangeFailure: Promise<never> | null = null;
-  let failRange: ((err: unknown) => void) | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** The file is being deleted: highlights are no longer saved. */
   let gone = false;
@@ -241,7 +243,13 @@
     const was = pressed;
     pressed = null;
     const at = was && document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (at && container.contains(at.startContainer) && was.range.isPointInRange(at.startContainer, at.startOffset)) textglide?.controller.setSelection(was.anchor, was.focus);
+    if (!at || !container.contains(at.startContainer) || !was.range.isPointInRange(at.startContainer, at.startOffset)) return;
+    // Select all may have reached the PDF's last page since the press: that is
+    // what's put back then, not the part of it selected at the press.
+    const now = textglide?.controller.getSelection();
+    const grown = now && now.anchor.page === was.anchor.page && now.focus.page > was.focus.page;
+    const back = grown ? now : was;
+    textglide?.controller.setSelection(back.anchor, back.focus);
   }
   function openTextMenu(e: MouseEvent) {
     keepPressedSelection(e);
@@ -269,6 +277,7 @@
   }
   /** The selected text as a Markdown quote with its page link under it. */
   function copyQuote(page: number) {
+    if (textglide?.controller.isLoading()) return runText(() => copyWhole((text) => host.quote(text, page)));
     const text = codeText() ?? textglide?.controller.getSelection()?.text ?? document.getSelection()?.toString() ?? selected;
     if (text?.trim()) runText(() => navigator.clipboard.writeText(host.quote(text, page)));
   }
@@ -292,19 +301,65 @@
       const s = document.getSelection();
       if (!s?.anchorNode || !container.contains(s.anchorNode)) return;
     }
+    if (textglide?.controller.isLoading() && !editable(e.target) && !editable(document.activeElement)) {
+      e.preventDefault();
+      e.stopPropagation();
+      void copyWhole();
+      return;
+    }
     const text = codeText();
     if (text === null || !e.clipboardData) return;
     e.preventDefault();
     e.stopPropagation();
     e.clipboardData.setData("text/plain", text);
   }
+  const editable = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea"));
+  let copies = 0;
+  /** Copy the selected text, put through `as`, once all of its pages are
+   *  read. The clipboard is asked for at once and given the text later:
+   *  WebKit refuses a copy that starts long after the key was pressed. */
+  async function copyWhole(as: (text: string) => string = (text) => text) {
+    const controller = textglide?.controller;
+    if (!controller) return;
+    const copy = ++copies;
+    const change = controller.changes();
+    let failure = "Couldn't use the clipboard";
+    let unread = 0;
+    let told = false;
+    const slow = setTimeout(() => {
+      if (copy !== copies) return;
+      told = true;
+      host.notify("Copying…");
+    }, 1000);
+    const read = async () => {
+      const text = await withWholeSelection(() => {
+        if (controller.changes() !== change) return null;
+        unread = controller.getSelection()?.incompletePages.length ?? 0;
+        return codeText() ?? controller.getSelection()?.text;
+      });
+      if (typeof text === "string" && text) return new Blob([as(text)], { type: "text/plain" });
+      failure = closed ? "Nothing copied: the PDF was closed" : "Nothing copied: the selection changed";
+      throw new Error(failure);
+    };
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": read() })]);
+      if (copy !== copies) return;
+      if (unread) host.notify(`Copied without ${unread} ${unread === 1 ? "page" : "pages"} that couldn't be read`);
+      else if (told) host.notify("Copied");
+    } catch {
+      // Copying again takes over from this one.
+      if (copy === copies) host.notify(failure);
+    } finally {
+      clearTimeout(slow);
+    }
+  }
   /** Run `action` once the text of every page selected has been read (a
    *  book's takes a moment after Select all). */
   function withWholeSelection(action: () => unknown): unknown {
-    const reading = () => !!textglide?.controller.getSelection()?.incompletePages.length;
+    const reading = () => !!textglide?.controller.isLoading();
     if (!reading()) return action();
     return new Promise<void>((resolve) => {
-      const until = performance.now() + 15_000;
+      const until = performance.now() + 60_000;
       const timer = setInterval(() => {
         if (!closed && reading() && performance.now() < until) return;
         clearInterval(timer);
@@ -378,14 +433,19 @@
           eventBus,
           linkService,
           findController,
-          maxCanvasPixels: MAX_CANVAS_PIXELS,
+          maxCanvasPixels: MAX_PAGE_PIXELS,
           annotationEditorMode: pdfjs.AnnotationEditorType.NONE,
           annotationEditorHighlightColors: highlightColorsOption(),
         });
         linkService.setViewer(pdfViewer);
         textglide = TG.attachTextglide(pdfViewer, {
+          letterWidths: (page) => drawnWidths(page, pdfjs.OPS),
+          textWriter: formulaCopy((n) => pdfViewer.pdfDocument?.getPage(n)),
+          // A line highlighted near the pane's edge doesn't creep: only a
+          // drag out of the pane scrolls it.
+          edgeZonePx: () => (tool === "text" ? 0 : 20),
           shouldIgnoreTarget: (target) => {
-            if (tool !== "select" || stroking || (hasSelection && clickedHighlight) || annotMenu || textMenu) return true;
+            if ((tool !== "select" && tool !== "text") || stroking || (hasSelection && clickedHighlight) || annotMenu || textMenu) return true;
             return (
               target instanceof Element &&
               target.closest(".annotationEditorLayer .highlightEditor.selectedEditor, .annotationEditorLayer .inkEditor.selectedEditor") !== null
@@ -467,6 +527,13 @@
           over = byHand && e.scale > fitScale() + 0.005 ? e.scale / fitScale() : 1;
         });
         const counted = (e: { matchesCount: { current: number; total: number } }) => (matches = e.matchesCount);
+        const placeMarks = findMarks(pdfjs.OPS);
+        const marked = (index: number) => placeMarks(pdfViewer.getPageView(index) as MarkedPage | undefined);
+        eventBus.on("updatetextlayermatches", (e: { pageIndex: number }) => {
+          if (e.pageIndex >= 0) return marked(e.pageIndex);
+          for (let i = 0; i < pdfViewer.pagesCount; i++) marked(i);
+        });
+        eventBus.on("textlayerrendered", (e: { pageNumber: number }) => marked(e.pageNumber - 1));
         eventBus.on("updatefindmatchescount", counted);
         eventBus.on("updatefindcontrolstate", counted);
         eventBus.on("annotationeditoruimanager", (e: { uiManager: EditorManager }) => {
@@ -556,7 +623,9 @@
           letGoOfNew();
           // A colour picked while a highlight was selected only reached that
           // one; new highlights get it from here on.
-          if (had && !hasSelection) sendColor(color);
+          // pdf.js can say so just before it lets go: sent then, the colour
+          // would change that highlight (and undo would only take that back).
+          if (had && !hasSelection) queueMicrotask(() => !closed && !editor?.firstSelectedEditor && sendColor(color));
           if (had && !hasSelection && backToSelect) setTool("select");
           scheduleSave();
         });
@@ -566,14 +635,14 @@
         generation = host.generation();
         let loading: ReturnType<typeof openPdf>;
         if (host.openRange) {
-          const opened = await host.openRange(host.loading.rangeChunkSize);
-          if (closed) return;
+          const opened = await ((host.aheadKey && takeAhead(host.aheadKey, generation)) || openRanged(pdfjs, host.openRange, host.loading));
+          if (closed) {
+            void opened.task.destroy();
+            return;
+          }
           docLength = opened.length;
-          rangeFailure = new Promise<never>((_resolve, reject) => {
-            failRange = reject;
-          });
-          rangeFailure.catch(() => {});
-          loading = openSource(pdfjs, { range: { ...opened, onError: (err) => failRange?.(err) } });
+          rangeFailure = opened.failure;
+          loading = opened.task;
         } else {
           resetRangeState(null);
           loading = openSource(pdfjs, { url: host.url });
@@ -809,16 +878,16 @@
     refit();
   }
 
-  /** The width the pages are held at while a sidebar slides (`hold`). */
+  /** The width the pages are held at while a sidebar's edge is dragged (`hold`). */
   let heldWidth = $state<number | null>(null);
   let holdTimer = 0;
   let holdFrame = 0;
 
-  function hold(ms: number, grow: number) {
+  function hold(ms: number) {
     // Hidden (another tab in front), it has nothing to hold.
     if (!container?.clientWidth || !viewer?.pagesCount) return;
-    // Its whole width, scrollbar and all, and room to scale up into.
-    heldWidth ??= container.offsetWidth + grow;
+    // Its whole width, scrollbar and all.
+    heldWidth ??= container.offsetWidth;
     cancelAnimationFrame(holdFrame);
     holdFrame = requestAnimationFrame(follow);
     clearTimeout(holdTimer);
@@ -837,7 +906,7 @@
     holdFrame = requestAnimationFrame(follow);
   }
 
-  /** The slide is done: the pages fill the pane again at the zoom they were
+  /** The drag is done: the pages fill the pane again at the zoom they were
    *  shown at, in the same frame. */
   function letGo() {
     cancelAnimationFrame(holdFrame);
@@ -908,7 +977,7 @@
         const canvas = hidden.getPageView(id - 1)?.canvas;
         return canvas ? canvas.width * canvas.height : 0;
       };
-      let remaining = MAX_CANVAS_PIXELS - pixels(hidden.currentPageNumber);
+      let remaining = MAX_PAGE_PIXELS - pixels(hidden.currentPageNumber);
       for (const { id } of visiblePages) {
         if (keep.has(id)) continue;
         const size = pixels(id);
@@ -1110,13 +1179,15 @@
   }
 
   /** Text to highlight once pdf.js is in its highlighting mode, and the tool to go back to. */
-  let toHighlight: { range: Range; back: Tool } | null = null;
+  let toHighlight: { range: Range; boxes: Map<number, PageBox[]>; back: Tool } | null = null;
+  /** The printed letters' boxes by page, while the selection is highlighted. */
+  let printedBoxes: Map<number, PageBox[]> | null = null;
   /** Highlight the selected text in the toolbar's colour, keeping the tool in hand. */
   function highlightSelected() {
     const s = document.getSelection();
     if (!viewer || !lib || !editing || !s || s.isCollapsed) return;
     if (selectionBeyondDrawn()) host.notify("Highlighted only the pages loaded so far");
-    toHighlight = { range: s.getRangeAt(0).cloneRange(), back: tool };
+    toHighlight = { range: s.getRangeAt(0).cloneRange(), boxes: textglide?.controller.getTextBoxes() ?? new Map(), back: tool };
     tool = "text";
     backToSelect = false;
     pickedToEdit = false;
@@ -1124,12 +1195,17 @@
     else setMode(modeFor(tool));
   }
   function highlightNow() {
-    const { range, back } = toHighlight!;
+    const { range, boxes, back } = toHighlight!;
     toHighlight = null;
     const s = document.getSelection();
     s?.removeAllRanges();
     s?.addRange(range);
-    editor?.highlightSelection("context_menu");
+    printedBoxes = boxes;
+    try {
+      editor?.highlightSelection("context_menu");
+    } finally {
+      printedBoxes = null;
+    }
     s?.removeAllRanges();
     textglide?.controller.clear();
     // Once pdf.js has let go of the new one (`letGoOfNew`).
@@ -1281,9 +1357,11 @@
       // closed) is that view's to highlight. Taken here, it would be lost
       // to a page that isn't there.
       if (closed || !textLayer || !container?.contains(textLayer)) return null;
-      const boxes = boxesOf(textLayer);
-      if (!boxes || tool !== "text") return boxes;
       const on = pageOf(textLayer);
+      const printed = on && (printedBoxes ?? textglide?.controller.getTextBoxes())?.get(on.index + 1);
+      const native = boxesOf(textLayer);
+      const boxes = native && printed?.length ? printed : native;
+      if (!boxes || tool !== "text") return boxes;
       const pdfPage = on?.view.pdfPage;
       if (!on || !pdfPage) return boxes;
       const covered: number[][] = [];
@@ -1306,12 +1384,15 @@
     manager.highlightSelection = (how) => {
       const s = document.getSelection();
       const parts = s && !s.isCollapsed && container ? rangesByLayer(s.getRangeAt(0), container) : [];
-      if (!s || parts.length < 2) return highlight(how);
-      for (const part of parts) {
-        s.removeAllRanges();
-        s.addRange(part);
-        highlight(how);
+      if (!s || parts.length < 2) highlight(how);
+      else {
+        for (const part of parts) {
+          s.removeAllRanges();
+          s.addRange(part);
+          highlight(how);
+        }
       }
+      textglide?.controller.clear();
     };
   }
 
@@ -1618,6 +1699,14 @@
     );
   }
 
+  /** ⌘Z and ⇧⌘Z are the toolbar's Undo and Redo. True when `e` is one. */
+  function undoKey(e: KeyboardEvent): boolean {
+    if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.altKey) return false;
+    e.preventDefault();
+    if (editing && (e.shiftKey ? canRedo : canUndo)) history(e.shiftKey ? "redo" : "undo");
+    return true;
+  }
+
   function onKeydown(e: KeyboardEvent) {
     if ((e.target as Element).closest("input, textarea, [contenteditable]")) return;
     // No key deletes a highlight (trimKeys), and ⌫ isn't WebKit's Back either.
@@ -1625,6 +1714,14 @@
     // ⌘A with a highlighter in hand selected every highlight; it selects
     // nothing now (with the select tool it still selects the text).
     if (e.key.toLowerCase() === "a" && (e.metaKey || e.ctrlKey) && tool !== "select") return void e.preventDefault();
+    // Taken here, as textglide leaves it to WebKit until it has a page's text:
+    // pressed right after the PDF opened, it selected only the pages drawn.
+    if (e.key.toLowerCase() === "a" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && textglide && viewer?.pdfDocument) {
+      e.preventDefault();
+      textglide.controller.selectAll();
+      return;
+    }
+    if (undoKey(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const picked = TOOLS.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
     if (e.key === "Escape" && (colourOpen || strokeOpen)) colourOpen = strokeOpen = false;
@@ -1650,8 +1747,8 @@
     proto._focusKept = true;
   }
 
-  /** Undo and redo are the toolbar's buttons only, and a highlight is
-   *  deleted only by the eraser, the right-click menu's Delete or the
+  /** Undo and redo are Orchid's own keys (`undoKey`: only for the PDF in
+   *  use) and the toolbar's buttons, and a highlight is deleted only by the eraser, the right-click menu's Delete or the
    *  Annotations bin: pdf.js's ⌘Z, ⇧⌘Z, ⌃Y, ⌘A (select all), ⌫ and Delete
    *  are taken out of its keymap (one for every PDF open). Its other keys
    *  reach a PDF only from inside its view: pdf.js hears the whole window's,
@@ -1688,7 +1785,12 @@
 
   function history(step: "undo" | "redo") {
     if (!editor) return;
+    const picked = editor.firstSelectedEditor;
     editor[step]();
+    // pdf.js selects and focuses one it brings back; only one clicked is
+    // selected (`letGoOfNew`), and the focus would leave with it later.
+    if (editor.firstSelectedEditor !== picked) editor.unselectAll();
+    if (document.activeElement?.closest(".annotationEditorLayer") && !editor.firstSelectedEditor) container.focus({ preventScroll: true });
     scheduleSave();
   }
 
@@ -1754,7 +1856,6 @@
   function resetRangeState(length: number | null) {
     docLength = length;
     rangeFailure = null;
-    failRange = null;
   }
 
   /** Wait for a PDF.js byte read, failing immediately if the range transport errors. */
@@ -1823,7 +1924,7 @@
   /** Start opening the PDF as this view needs it. Glyphs are drawn as paths,
    *  not through FontFaces: a book often embeds its fonts again for each page,
    *  and WebKit is slow to load each new face (a fresh page of a book 200 → 70 ms). */
-  const openSource = (pdfjs: Lib, source: Parameters<typeof openPdf>[1]) => openPdf(pdfjs, { ...source, ...host.loading, disableFontFace: true });
+  const openSource = (pdfjs: Lib, source: Parameters<typeof openPdf>[1]) => openPdf(pdfjs, { ...source, ...host.loading, ...VIEWED });
 
   /** `loaded` is the document shown, saved and annotated from here on. */
   function adopt(loaded: Doc, viewer: Viewer, links: Links) {
@@ -1984,6 +2085,9 @@
    *  doesn't take it in WebKit). */
   function onWindowKey(e: KeyboardEvent) {
     if (e.key === "Escape") moreOpen = false;
+    // Nothing has the focus once a menu closes or a highlight goes: the
+    // PDF in the pane in use still takes ⌘Z.
+    if (focused && e.target === document.body) undoKey(e);
   }
 
   /** Escape in the More menu closes it, back on its button. */
@@ -2308,7 +2412,7 @@
 <style>
   /* The module's own base: an app's page styles needn't match Orchid's. */
   .pdf-view {
-    font: calc(13px * var(--ui-scale))/1.4 var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale))/1.4 var(--font-ui);
     color: var(--fg);
   }
   .pdf-view,
@@ -2416,7 +2520,7 @@
     gap: 4px;
     height: 24px;
     padding: 0 3px;
-    font: 400 calc(13px * var(--ui-scale))/1 var(--font-ui);
+    font: 400 calc(var(--type-md) * var(--ui-scale))/1 var(--font-ui);
     font-variant-numeric: tabular-nums lining-nums;
     cursor: text;
   }
@@ -2502,7 +2606,7 @@
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 10px;
-    font: 400 calc(12px * var(--ui-scale))/1 var(--font-ui);
+    font: 400 calc(var(--type-sm) * var(--ui-scale))/1 var(--font-ui);
     color: var(--fg-muted);
   }
   .strokes > * {
@@ -2523,7 +2627,7 @@
     min-width: 58px;
     padding: 0 4px 0 7px;
     color: var(--fg);
-    font: 500 calc(13px * var(--ui-scale))/1 var(--font-ui);
+    font: 500 calc(var(--type-md) * var(--ui-scale))/1 var(--font-ui);
     font-variant-numeric: tabular-nums lining-nums;
     white-space: nowrap;
   }
@@ -2645,7 +2749,7 @@
     background: var(--bg-raised);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-menu);
-    font: 400 calc(13px * var(--ui-scale))/1 var(--font-ui);
+    font: 400 calc(var(--type-md) * var(--ui-scale))/1 var(--font-ui);
   }
   .more-items {
     display: grid;
@@ -2728,7 +2832,7 @@
        for a 581-page book), and those near the view a page-sized picture. */
     isolation: isolate;
   }
-  /* Held while a sidebar slides (see `hold`): moved with the pane, never
+  /* Held while a sidebar's edge is dragged (see `hold`): moved with the pane, never
      laid out or painted again until it's let go. */
   .stage.held {
     overflow: clip;
@@ -2859,6 +2963,23 @@
   .container :global(.textLayer .highlight) {
     --highlight-bg-color: var(--mark);
     --highlight-selected-bg-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+  /* A match inside a line is drawn by a box on the printed word (findMarks.ts). */
+  .container :global(.textLayer .highlight > i) {
+    position: absolute;
+    inset-block: -0.08em;
+    box-sizing: content-box;
+    margin-left: -1px;
+    padding-inline: 1px;
+    border-radius: inherit;
+    background-color: var(--highlight-bg-color);
+  }
+  .container :global(.textLayer .highlight.selected > i) {
+    background-color: var(--highlight-selected-bg-color);
+  }
+  .container :global(.textLayer .highlight:has(> i)),
+  .container :global(.textLayer.placing .highlight) {
+    background-color: transparent;
   }
   /* Pages sit on the grey, a little apart, like Firefox. */
   .container :global(.pdfViewer .page) {

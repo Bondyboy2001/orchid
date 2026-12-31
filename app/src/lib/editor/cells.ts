@@ -2,17 +2,20 @@
 // its output in a block under the closing fence, and ⇧↵ to run the block at
 // the cursor. Outputs live in the note's Notebook (shared by split views);
 // each view keeps where every cell's block starts, mapped through edits.
+import { isolateHistory } from "@codemirror/commands";
 import { foldedRanges, syntaxTree } from "@codemirror/language";
 import { type ChangeSpec, type EditorState, type Extension, Facet, MapMode, Prec, type Range, StateEffect, StateField, type Text, Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
-import { diagramFails } from "../diagram/render";
+import { diagramError } from "../diagram/render";
 import type { AnsiPart } from "../ipc";
 import { ICONS } from "../icons/icons";
+import { drawLanguageIcon } from "../icons/languageIcon";
 import { adoptScenes, sceneFails, sceneRendered, scenesRunning } from "../manim/render";
 import { isNotebook } from "../paths";
-import { fencedHtmlFails } from "../renderError";
+import { errorLabel, fencedHtmlError, PLAIN_ERROR } from "../renderError";
 import type { CodeAsk } from "../state/copilotHelpers";
+import { isPlainText } from "../notebook/blockLanguages";
 import { canonicalLanguage, fencedCell, isPython, notebookLanguage } from "../notebook/notebook";
 import { type Cell, cellErrorText, cellOutputText, errorSummary, type Notebook } from "../state/notebooks.svelte";
 import { OUTPUT_LIMIT } from "../notebook/run";
@@ -26,9 +29,9 @@ import { blockFromFence, type CodeBlock, codeBlocks, codeLineRange, drawnAcross,
 import { cellMagic } from "../notebook/cellMagic";
 import { SHOWN } from "./codeGeometry";
 import { isScrollable, setScrollable } from "./codeWindow";
-import { appEdit, CELL_ADDED, CELL_DELETED, CODE_LINE_ADDED } from "./editOrigins";
+import { appEdit, CELL_ADDED, CELL_DELETED, CODE_LINE_ADDED, LANGUAGE_CHANGED } from "./editOrigins";
 import { type ErrorMark, errorRulerSource } from "./errorRuler";
-import { heightOf, measure, outputGuess, unmeasure } from "./heights";
+import { fontPx, heightOf, measure, metrics, outputGuess, unmeasure } from "./heights";
 import { breaksLines, changesFenceMarks, editedCode, editOutsideFences, editStaysInline, FENCE_MARK, hasFence, linesAround } from "./inlineEdit";
 import { drawnBlocks, notePath } from "./livePreview";
 import { sceneDrawn } from "./scenes";
@@ -40,7 +43,7 @@ import { diagramFailed } from "./widgets";
 export function cellNumberAt(state: EditorState, from: number): number | undefined {
   let n = 0;
   for (const b of codeBlocks(state)) {
-    if (!cellFences(state, b)) continue;
+    if (!cellFences(state, b) || !state.facet(cellHooks)?.runs(b.language)) continue;
     n++;
     if (b.from === from) return n;
   }
@@ -417,6 +420,40 @@ function deleteBlockAt(view: EditorView, pos: number): boolean {
   return true;
 }
 
+/** Give the code block at `pos` the language `fence`: the first word of its
+ *  opening fence (a chunk's `{r}` loses its braces as text, which has none).
+ *  Its output goes: it was the old language's. */
+export function setBlockLanguage(view: EditorView, pos: number, fence: string): boolean {
+  const { state } = view;
+  const block = blockAt(state, pos);
+  if (!block || state.readOnly) return false;
+  if (isPlainText(fence) ? isPlainText(block.language) : canonicalLanguage(block.language) === canonicalLanguage(fence)) return true;
+  const line = state.doc.lineAt(block.from);
+  const [, marks, info] = /^([`~]+[ \t]*)(.*)$/.exec(state.sliceDoc(block.from, line.to))!;
+  const at = block.from + marks.length;
+  const chunk = info.startsWith("{");
+  const from = chunk && !isPlainText(fence) ? at + info.indexOf(block.languageAsWritten) : at;
+  const to = chunk && isPlainText(fence) ? line.to : from + block.languageAsWritten.length;
+  const id = cellIdAt(state, block.from);
+  view.dispatch({ changes: { from, to, insert: fence }, userEvent: LANGUAGE_CHANGED, annotations: isolateHistory.of("full") });
+  if (id !== undefined) {
+    holdScroll(view);
+    view.state.facet(cellHooks)?.clear(id);
+  }
+  return true;
+}
+
+/** Ask for another language for the code block at `pos`; false if there is
+ *  none. The block is followed through edits made meanwhile. */
+export function askLanguage(view: EditorView, pos: number): boolean {
+  const block = blockAt(view.state, pos);
+  const hooks = view.state.facet(cellHooks);
+  if (!block || !hooks?.chooseLanguage || view.state.readOnly) return false;
+  const { places, done } = keepPlaces(view, [block.from]);
+  hooks.chooseLanguage({ choose: (fence) => void setBlockLanguage(view, places()[0], fence), done });
+  return true;
+}
+
 const iconMarkup = (name: keyof typeof ICONS) =>
   `<svg class="icon" data-icon="${name}" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -430,14 +467,14 @@ function scrollButton(state: EditorState, block: CodeBlock): ScrollButton {
 }
 
 const buttonTemplates = new Map<number, HTMLSpanElement>();
-function buttonTemplate(runnable: boolean, failed: boolean, busy: boolean, scroll: ScrollButton): HTMLSpanElement {
-  const key = (runnable ? 1 : 0) | (failed ? 2 : 0) | (busy ? 4 : 0) | (scroll === "on" ? 8 : scroll === "off" ? 16 : 0);
+function buttonTemplate(runnable: boolean, busy: boolean, scroll: ScrollButton): HTMLSpanElement {
+  const key = (runnable ? 1 : 0) | (busy ? 4 : 0) | (scroll === "on" ? 8 : scroll === "off" ? 16 : 0);
   let tpl = buttonTemplates.get(key);
   if (!tpl) {
     tpl = document.createElement("span");
     tpl.className = "cm-cell-button";
     let html = "";
-    if (failed) html += '<span class="render-error">Error</span>';
+    html += '<button class="cell-language" data-act="language" aria-label="Change language"></button>';
     html += `<button class="cell-copy" data-act="copy" aria-label="Copy code">${iconMarkup("copy")}</button>`;
     html += `<button class="cell-ask" data-act="ask" aria-label="Send to Copilot">${iconMarkup("sparkles")}</button>`;
     html += `<button class="cell-delete" data-act="delete" aria-label="Delete code block">${iconMarkup("trash")}</button>`;
@@ -481,10 +518,11 @@ async function copyWithTick(btn: HTMLButtonElement, write: () => unknown, idleLa
 
 class ButtonWidget extends WidgetType {
   constructor(
+    readonly language: string,
     readonly runnable: boolean,
     readonly id: number | undefined,
-    /** A ```mermaid diagram (or ```manim scene, ```svg image) that can't be drawn: marked Error beside Copy. */
-    readonly failed: boolean,
+    /** A ```mermaid diagram (or ```manim scene, ```svg image) that can't be drawn: why, said beside Copy. */
+    readonly error: string | null,
     readonly scroll: ScrollButton,
     /** A notebook cell's: a block of no height over its code, so no line of
      *  code holds it (on an empty line the caret would take its height). */
@@ -493,7 +531,13 @@ class ButtonWidget extends WidgetType {
     super();
   }
   eq(other: ButtonWidget) {
-    return other.id === this.id && other.runnable === this.runnable && other.failed === this.failed && other.scroll === this.scroll && other.block === this.block;
+    return other.language === this.language && other.id === this.id && other.runnable === this.runnable && other.error === this.error && other.scroll === this.scroll && other.block === this.block;
+  }
+  /** Before it's drawn: the row its buttons sit on and the gap under it
+   *  (`--code-bar-gap`). Counted as less, the cells above a notebook's place
+   *  would come up short, and its scroll drift as they're drawn. */
+  get estimatedHeight() {
+    return metrics.lineHeight + fontPx() / 2;
   }
   toDOM(view: EditorView) {
     // The controls hang at the line's right edge, but the widget is placed at
@@ -510,7 +554,9 @@ class ButtonWidget extends WidgetType {
       return status === "running" || status === "queued";
     };
     let busy = isBusy();
-    const bar = buttonTemplate(this.runnable, this.failed, busy, this.scroll).cloneNode(true) as HTMLSpanElement;
+    const bar = buttonTemplate(this.runnable, busy, this.scroll).cloneNode(true) as HTMLSpanElement;
+    if (this.error) bar.prepend(errorLabel(this.error));
+    drawLanguageIcon(bar.querySelector<HTMLElement>(".cell-language")!, this.language);
     wrapper.appendChild(bar);
 
     wrapper.addEventListener("mousedown", (e) => {
@@ -541,6 +587,9 @@ class ButtonWidget extends WidgetType {
           if (block) void copyWithTick(btn, () => copyCode(block.code), "Copy code");
           break;
         }
+        case "language":
+          askLanguage(view, view.posAtDOM(wrapper));
+          break;
         case "ask":
           askAbout(view, view.posAtDOM(wrapper));
           break;
@@ -664,7 +713,12 @@ function renderStaticOutput(
         if (sv.pages.length || sv.tail.length) {
           const pre = document.createElement("pre");
           if (o.stderr) pre.className = "stderr";
-          for (const page of sv.pages) appendAnsiParts(pre, page);
+          for (const page of sv.pages) {
+            const block = document.createElement("span");
+            block.className = "output-page";
+            appendAnsiParts(block, page);
+            pre.appendChild(block);
+          }
           appendAnsiParts(pre, sv.tail);
           body.appendChild(pre);
         }
@@ -830,7 +884,7 @@ function decorations(state: EditorState): DecorationSet {
     if (fences) {
       // Its controls over its first line of code; its output under its last,
       // joined to it as a note's is (past the hidden closing fence).
-      out.push(Decoration.widget({ widget: new ButtonWidget(true, id, false, scrollButton(state, block), true), block: true, side: -1 }).range(block.from));
+      out.push(Decoration.widget({ widget: new ButtonWidget(block.language, runnable, id, null, scrollButton(state, block), true), block: true, side: -1 }).range(block.from));
       if (id !== undefined && !foldedOver(folds, block)) {
         out.push(outputBelow.range(state.doc.line(fences.close.number - 1).from));
         out.push(Decoration.widget({ widget: new OutputWidget(book.cells[id], book), block: true, side: 1 }).range(block.to));
@@ -840,8 +894,8 @@ function decorations(state: EditorState): DecorationSet {
     out.push(firstLine.range(block.from));
     const lastLine = state.doc.lineAt(block.to);
     const drawnLanguage = drawnAs(block.language, () => block.code, note);
-    const failed = block.closed && !!drawFails[drawnLanguage]?.(block.code, note);
-    out.push(Decoration.widget({ widget: new ButtonWidget(runnable, id, failed, scrollButton(state, block)), side: 1 }).range(block.from));
+    const error = (block.closed && drawErrors[drawnLanguage]?.(block.code, note)) || null;
+    out.push(Decoration.widget({ widget: new ButtonWidget(block.language, runnable, id, error, scrollButton(state, block)), side: 1 }).range(block.from));
     // A note's scene showing its videos in place: a run that worked leaves no
     // output under it (one that failed shows manim's traceback; one the
     // block doesn't show, under the cursor or not drawn, shows its videos).
@@ -857,13 +911,14 @@ function decorations(state: EditorState): DecorationSet {
   return Decoration.set(out, true);
 }
 
-/** The blocks drawn in place of their code, each with whether it can't be
- *  (in `note`): it is then marked Error. */
-const drawFails: Record<string, (code: string, note: string) => boolean> = {
-  mermaid: (code) => diagramFails(code),
-  manim: (code, note) => sceneFails(note, code),
-  svg: (code, note) => !isNotebook(note) && fencedHtmlFails("svg", code.trim()),
-  html: (code, note) => !isNotebook(note) && fencedHtmlFails("html", code.trim()),
+/** The blocks drawn in place of their code, each with why it can't be
+ *  (in `note`), which its buttons then say; null if it can. */
+const drawErrors: Record<string, (code: string, note: string) => string | null> = {
+  mermaid: (code) => diagramError(code),
+  // Its output has manim's traceback.
+  manim: (code, note) => (sceneFails(note, code) ? PLAIN_ERROR : null),
+  svg: (code, note) => (isNotebook(note) ? null : fencedHtmlError("svg", code.trim())),
+  html: (code, note) => (isNotebook(note) ? null : fencedHtmlError("html", code.trim())),
 };
 
 /** Whether a note's scene block shows its rendered videos in place of its code. */
@@ -878,7 +933,7 @@ const sameSpans = (a: readonly { from: number; to: number }[] | null, b: readonl
  *  change. A note's Python counts only while it is (or was) a manim scene. */
 function inDrawnBlock(tr: Transaction): boolean {
   const note = notePath(tr.state);
-  const drawn = (language: string | null) => !!language && Object.hasOwn(drawFails, language);
+  const drawn = (language: string | null) => !!language && Object.hasOwn(drawErrors, language);
   return drawnAcross(tr, note, (before, after) => drawn(before) || drawn(after));
 }
 
@@ -1058,9 +1113,9 @@ const cellRulerMarks = StateField.define<ErrorMark[]>({
         : marks,
 });
 
-const WRITEFILE_TOKEN = /%%(?:write)?file\b/;
+const WRITEFILE_TOKEN = /%%(?:(?:write)?file|package)\b/;
 
-/** When a `%%writefile` / `%%file` cell is deleted (or emptied), ask the
+/** When a `%%writefile` / `%%file` / `%%package` cell is deleted (or emptied), ask the
  *  backend to remove the file it wrote unless another remaining cell still
  *  writes the same filename. */
 function dropDeletedWritefiles(u: ViewUpdate, hooks: CellHooks) {

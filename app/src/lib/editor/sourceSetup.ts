@@ -5,7 +5,6 @@ import { Compartment, type Extension } from "@codemirror/state";
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { extensionOf, fileName } from "../paths";
 import { runKind } from "../notebook/run";
-import { isPython } from "../notebook/notebook";
 import { sourceBuiltins } from "./builtins";
 import { flashChanges } from "./flash";
 import { chevron } from "../icons/lineIcon";
@@ -99,7 +98,7 @@ export function sourceExtensions(
     language.of(loaded ?? []),
     load,
     syntaxHighlighting(codeHighlight),
-    sourceBuiltins(() => isPython(extensionOf(path()).slice(1))),
+    sourceBuiltins(() => extensionOf(path()).slice(1)),
     completion ? sourceCompletion(path, completion) : [],
     typesetEditing(typesetKind(path())),
     // A click on a Typst or LaTeX file's pages flashes the text it shows.

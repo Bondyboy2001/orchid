@@ -3,12 +3,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Orchid } from "../app.svelte";
 import FileTree from "./FileTree.svelte";
 import { liveVault } from "./FileTree.fixture.svelte";
-import { loadPdfPane } from "./pdfLoader";
+import { loadPdfPane, openPdfAhead } from "./pdfLoader";
 import { loadEditor, loadNotebook } from "../editor/loader";
 import { trackEditor } from "../editor/active";
 import type { EditorView } from "@codemirror/view";
 
-vi.mock("./pdfLoader", () => ({ loadPdfPane: vi.fn(async () => ({})) }));
+vi.mock("./pdfLoader", () => ({ loadPdfPane: vi.fn(async () => ({})), openPdfAhead: vi.fn() }));
 vi.mock("../editor/loader", () => ({ loadEditor: vi.fn(async () => ({})), loadNotebook: vi.fn(async () => {}) }));
 
 const row = (path: string, kind: string, depth: number, expanded = false, pos = 1, size = 1) => ({ path, name: path.split("/").pop()!, kind, depth, expanded, pos, size });
@@ -43,6 +43,7 @@ function setup(activePath: string | null = null, rows = ROWS) {
       kind: (p: string) => vault.rows.find((r) => r.path === p)?.kind,
       has: (p: string) => vault.rows.some((r) => r.path === p),
       toggle: vi.fn(),
+      fileCount: (p: string) => (p === "Empty" ? 0 : 3),
       showsHidden: vi.fn(() => false),
       toggleHidden: vi.fn(async () => {}),
     }),
@@ -58,7 +59,6 @@ function setup(activePath: string | null = null, rows = ROWS) {
     setFolderLocked: vi.fn(async () => {}),
     chooseWebsiteUrl: vi.fn(),
     newNote: vi.fn(async () => {}),
-    chooseFolderEnvironment: vi.fn(),
     renamedPath: (path: string, name: string) => (vault.rows.find((r) => r.path === path)?.kind === "folder" ? name : `${name}.md`),
     // As the app does: the tree has the new name before the rename resolves.
     rename: vi.fn(async (path: string, name: string) => {
@@ -139,18 +139,6 @@ describe("FileTree keys", MOUNTING, () => {
     button("Archive").focus();
     await press("F10", { shiftKey: true });
     expect(focused()).toBe("New note");
-    await press("ArrowDown");
-    expect(focused()).toBe("New source file");
-    await press("ArrowDown");
-    expect(focused()).toBe("New drawing");
-    await press("ArrowDown");
-    expect(focused()).toBe("New notebook");
-    await press("ArrowDown");
-    expect(focused()).toBe("New language");
-    await press("ArrowDown");
-    expect(focused()).toBe("New website");
-    await press("ArrowDown");
-    expect(focused()).toBe("New folder");
     await press("Escape");
     expect(document.querySelector("[role=menu]")).toBeNull();
     expect(focused()).toBe("Archive");
@@ -186,7 +174,7 @@ describe("FileTree keys", MOUNTING, () => {
   });
 
   it("offers Show hidden on folder right-click and root right-click", async () => {
-    const { app, button } = setup(null, [row("Books", "folder", 0), row("Books/.pdf", "folder", 1)]);
+    const { app, button } = setup(null, [row("Books", "folder", 0), row("Books/.pdf", "folder", 1), row(".git", "folder", 0)]);
     button("Books").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await tick();
     const folderItems = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")];
@@ -204,18 +192,38 @@ describe("FileTree keys", MOUNTING, () => {
     rootShowHidden!.click();
     expect(app.vault.toggleHidden).toHaveBeenCalledWith("");
 
-    // Right-clicking a hidden folder skips folderLock and avoids vault-mutating actions.
+    // Right-clicking a hidden folder skips folderLock, and it can be deleted.
     app.backend.folderLock.mockClear();
     button(".pdf").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await tick();
     expect(app.backend.folderLock).not.toHaveBeenCalled();
     const hiddenItems = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].map((b) => b.textContent);
     expect(hiddenItems).toContain("Copy path");
-    expect(hiddenItems).not.toContain("Delete");
+    expect(hiddenItems).toContain("Delete");
+
+    // What Orchid or version control keeps can't be.
+    button(".git").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await tick();
+    const gitItems = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].map((b) => b.textContent);
+    expect(gitItems).toContain("Copy path");
+    expect(gitItems).not.toContain("Delete");
   });
 });
 
 describe("FileTree", MOUNTING, () => {
+  it("rings the right-clicked row until its menu closes", async () => {
+    const { button } = setup();
+    const ringed = () => [...document.querySelectorAll(".row.menu-open")].map((r) => r.getAttribute("aria-label"));
+    for (const name of ["Archive", "readme.md"]) {
+      button(name).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await tick();
+      expect(ringed()).toEqual([name]);
+    }
+    window.dispatchEvent(new MouseEvent("click"));
+    await tick();
+    expect(ringed()).toEqual([]);
+  });
+
   it("shows file names without their extension, keeping it in the accessible name", () => {
     const { button } = setup(null, [row("brief.pdf", "file", 0)]);
     expect(button("brief.pdf").querySelector(".name")?.textContent).toBe("brief");
@@ -339,15 +347,6 @@ describe("FileTree", MOUNTING, () => {
     vi.unstubAllGlobals();
   });
 
-  it("does not clutter folder menus with manual environment setup", async () => {
-    const { button, press } = setup();
-    button("Projects").focus();
-    await press("F10", { shiftKey: true });
-    const action = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]
-      .find((item) => /environment/i.test(item.textContent ?? ""));
-    expect(action).toBeUndefined();
-  });
-
   it("focuses a renamed folder whose name has a dot, under its new name", async () => {
     const { button, press, focused } = setup(null, [row("v1.2", "folder", 0), row("readme.md", "note", 0)]);
     button("v1.2").focus();
@@ -359,19 +358,6 @@ describe("FileTree", MOUNTING, () => {
     input.value = "v2.0";
     await press("Enter");
     await vi.waitFor(() => expect(focused()).toBe("v2.0"));
-  });
-
-  it("shuts a menu left open when focus goes elsewhere, keeping its keys to itself", async () => {
-    const { button, press } = setup();
-    button("readme.md").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    flushSync();
-    expect(document.querySelector("[role=menu]")).not.toBeNull();
-    const field = document.body.appendChild(document.createElement("input"));
-    field.focus();
-    flushSync();
-    expect(document.querySelector("[role=menu]")).toBeNull();
-    await press("ArrowDown");
-    expect(document.activeElement).toBe(field);
   });
 });
 
@@ -390,6 +376,7 @@ it("starts the relevant viewer on primary press without opening the file", MOUNT
   expect(loadEditor).not.toHaveBeenCalled();
   down("Paper.pdf");
   expect(loadPdfPane).toHaveBeenCalledTimes(1);
+  expect(openPdfAhead).toHaveBeenCalledTimes(1);
   expect(app.docs.get).not.toHaveBeenCalled();
   down("Notes.md");
   expect(loadEditor).toHaveBeenCalledTimes(1);
@@ -398,27 +385,37 @@ it("starts the relevant viewer on primary press without opening the file", MOUNT
   expect(app.open).not.toHaveBeenCalled();
 });
 
-describe("FileTree folder rows", MOUNTING, () => {
-  const item = (button: HTMLElement) => button.closest<HTMLElement>(".item")!;
+it("loads what a file needs once the pointer rests on it, not as it passes over", MOUNTING, () => {
+  vi.useFakeTimers();
+  try {
+    const { app, button } = setup(null, [row("Paper.pdf", "attachment", 0), row("Notes.md", "note", 0)]);
+    vi.mocked(loadPdfPane).mockClear();
+    vi.mocked(loadEditor).mockClear();
+    const point = (name: string, type: string) => button(name).dispatchEvent(new PointerEvent(type));
+    point("Paper.pdf", "pointerenter");
+    vi.advanceTimersByTime(20);
+    point("Paper.pdf", "pointerleave");
+    point("Notes.md", "pointerenter");
+    vi.advanceTimersByTime(100);
+    expect(loadPdfPane).not.toHaveBeenCalled();
+    expect(loadEditor).toHaveBeenCalledTimes(1);
+    expect(openPdfAhead).not.toHaveBeenCalled();
+    expect(app.docs.get).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
+describe("FileTree folder rows", MOUNTING, () => {
   it("has no tooltips", () => {
     setup();
     expect(document.querySelector("[title]")).toBeNull();
   });
 
-  it("makes a note in the folder with +, without opening or closing it", () => {
-    const { app, button } = setup();
-    item(button("Archive")).querySelector<HTMLButtonElement>(".add")!.click();
-    expect(app.newNote).toHaveBeenCalledExactlyOnceWith("Archive");
-    expect(app.vault.toggle).not.toHaveBeenCalled();
-    expect(item(button("readme.md")).querySelector(".add")).toBeNull();
-  });
-
-  it("opens the folder's own menu from a right-click on its +", async () => {
+  it("counts a folder's files, and has no count on a file", () => {
     const { button } = setup();
-    item(button("Archive")).querySelector(".add")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    // Only a folder's menu has it.
-    await vi.waitFor(() => expect([...document.querySelectorAll("[role=menuitem]")].map((m) => m.textContent)).toContain("Lock folder"));
+    expect(button("Archive").querySelector(".count")!.textContent).toBe("3");
+    expect(button("readme.md").querySelector(".count")).toBeNull();
   });
 
   it("opens a folder's menu whole, so it doesn't grow under the pointer", () => {
@@ -430,8 +427,13 @@ describe("FileTree folder rows", MOUNTING, () => {
     expect(items.at(-1)).toBe("Delete");
   });
 
-  it("has neither on a hidden folder", () => {
+  it("has no count on an empty folder", () => {
+    const { button } = setup(null, [row("Empty", "folder", 0)]);
+    expect(button("Empty").querySelector(".count")).toBeNull();
+  });
+
+  it("has no count on a hidden folder", () => {
     const { button } = setup(null, [row(".git", "folder", 0)]);
-    expect(item(button(".git")).querySelector(".side")).toBeNull();
+    expect(button(".git").querySelector(".count")).toBeNull();
   });
 });

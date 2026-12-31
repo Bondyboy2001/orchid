@@ -78,7 +78,7 @@
     cursor: grab;
     user-select: none;
     touch-action: none;
-    font-size: 13px;
+    font-size: var(--type-md);
   }
   .sizes:active {
     cursor: grabbing;
@@ -94,7 +94,6 @@
     min-height: var(--row-lg);
   }
   .name {
-    font-size: 13.5px;
     white-space: nowrap;
   }
 </style>

@@ -75,7 +75,7 @@
   }
   h2 {
     margin: 0;
-    font-size: calc(16px * var(--ui-scale));
+    font-size: calc(var(--type-xl) * var(--ui-scale));
     font-weight: 700;
     line-height: 1.35;
     color: var(--fg);

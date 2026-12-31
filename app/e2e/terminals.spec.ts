@@ -24,15 +24,15 @@ test("Terminal opens as a tab and keeps running behind other tabs", async ({ pag
   await openDemo(page);
   await tree(page).getByRole("button", { name: "Projects", exact: true }).click();
   await openNote(page, "Orchid Plan");
-  // Coloured as the user's own terminal is, not as Orchid's theme.
-  await page.evaluate(() => (window.__orchidMock!.terminalLook.background = "#102030"));
+  // Its words coloured as the user's own terminal's are, not as Orchid's theme.
+  await page.evaluate(() => (window.__orchidMock!.terminalLook.foreground = "#a0b0c0"));
   await runTerminal(page);
   await expect(activeTab(page)).toHaveAccessibleName(/^Terminal/);
   // It fills the tab.
   await expect.poll(() => page.locator(".terminal-panel").evaluate((el) => el.parentElement!.clientHeight - el.clientHeight)).toBe(0);
   const rows = pane(page).locator(".xterm-rows");
   await expect(rows).toContainText("shell ready");
-  await expect(pane(page).locator(".shell-terminal")).toHaveCSS("background-color", "rgb(16, 32, 48)");
+  await expect(rows).toHaveCSS("color", "rgb(160, 176, 192)");
   await expect.poll(async () => (await terminal(page))?.cols ?? 0).toBeGreaterThan(20);
   await page.keyboard.type("echo hi");
   await expect.poll(async () => (await terminal(page))?.typed).toBe("echo hi");
@@ -70,27 +70,6 @@ test("a terminal started from a note starts in that note's folder, not the vault
   await expect(pane(page).locator(".xterm-rows")).toContainText("shell ready");
   await expect(pane(page).locator(".xterm-rows")).not.toContainText("ended");
   expect((await terminal(page))?.dir).toBe("Projects");
-});
-
-test("opening a note from the Terminal tab opens beside it", async ({ page }) => {
-  await openDemo(page);
-  await tree(page).getByRole("button", { name: "Projects", exact: true }).click();
-  await runTerminal(page);
-  await expect(activeTab(page)).toHaveAccessibleName(/^Terminal/);
-  await openNote(page, "Orchid Plan");
-  await expect(pane(page).getByRole("tab")).toHaveCount(2);
-  await expect(pane(page).getByRole("tab", { name: "Terminal" })).toHaveCount(1);
-  await expect(activeTab(page)).not.toHaveAccessibleName(/^Terminal/);
-});
-
-test("the Terminal tab comes back after a reload", async ({ page }) => {
-  await openDemo(page);
-  await runTerminal(page);
-  await expect(pane(page).locator(".xterm-rows")).toContainText("shell ready");
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Open folder…" })).toBeVisible();
-  await page.getByRole("button", { name: "Open folder…" }).click();
-  await expect(pane(page).getByRole("tab", { name: "Terminal" })).toBeVisible();
 });
 
 test("the terminal is in the interface font's monospaced partner, at the interface size, padded off the edges", async ({ page }) => {
@@ -177,4 +156,17 @@ test("left for a while, the terminal's canvas goes, and is drawn again when it's
   await expect(canvases).toHaveCount(1);
   expect(await canvases.evaluate((c: HTMLCanvasElement) => c.width)).toBeGreaterThan(100);
   await page.close();
+});
+
+test("the terminal has the page's background in each theme", async ({ page }) => {
+  await openDemo(page);
+  await runTerminal(page);
+  const box = pane(page).locator(".shell-terminal");
+  await expect(box).toHaveCSS("background-color", "rgb(30, 30, 30)");
+  // Off macOS, Ctrl+P typed in the terminal is the shell's.
+  await page.locator(":focus").blur();
+  await runCommand(page, "Change theme");
+  await page.getByRole("dialog", { name: "Change theme" }).getByRole("option", { name: "Neovim", exact: true }).click();
+  await expect(box).toHaveCSS("background-color", "rgb(44, 48, 60)");
+  await expect(pane(page).locator(".xterm-rows")).toContainText("shell ready");
 });

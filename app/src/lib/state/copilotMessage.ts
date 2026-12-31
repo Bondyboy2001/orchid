@@ -9,6 +9,7 @@ import type { AgentFiles } from "../agent/files";
 import { BLOCK_OUTPUT_MAX, digest, type SentState, tailOf } from "../agent/history";
 import { PDF_WINDOW_LIMIT, pdfPageWindow } from "../agent/pdfPages";
 import { builtinSkillBody, type Skill } from "../agent/skills";
+import { BoundedMap } from "../boundedMap";
 import type { Backend } from "../ipc";
 import type { CopilotHub } from "./copilotHub";
 import { base64Of, BESIDE_INLINE_LIMIT, citing, linesAround, mimeOf, named, PDF_INLINE_LIMIT, type PromptContext, type Turn } from "./copilotHelpers";
@@ -33,13 +34,16 @@ export class CopilotMessage {
   #pdfsSent = new Map<string, string | null>();
   /** The address each web page among them was read at. */
   #sitesSent = new Map<string, string>();
-  /** The text of each note this chat has had (null once the chat is reopened,
-   *  when only its `digest` is kept), and whether the agent has it
+  /** The text of each note this chat has had (null if the chat was reopened
+   *  after a relaunch, when only its `digest` is kept), and whether the agent has it
    *  `whole` (it went in a message, not as a link: a change then goes as a
    *  diff). opencode puts a linked note's whole text in the message, so a
    *  note goes again only once changed. `edited`: the agent has changed it
    *  since, and the user may have taken that back (`noteEdited`). */
   #notesSent = new Map<string, { text: string | null; hash: string; whole: boolean; edited?: boolean }>();
+  /** The texts last sent, by `digest`: a chat reopened (the agent rests after
+   *  10 minutes unused) can then be sent a note's changes, not all of it again. */
+  readonly #texts = new BoundedMap<string, string>(8);
   /** The lines last sent of each note too long to send whole (`#openFile`). */
   #linesSent = new Map<string, { hash: string; from: number; to: number }>();
   #skillsSent = new Map<string, string>();
@@ -78,7 +82,7 @@ export class CopilotMessage {
   /** A reopened session still has what it was sent (`sentState`). */
   recall(sent: SentState) {
     this.#primerSent = sent.primer === this.#primerHash();
-    for (const [path, note] of Object.entries(sent.notes)) this.#notesSent.set(path, { ...note, text: null });
+    for (const [path, note] of Object.entries(sent.notes)) this.#notesSent.set(path, { ...note, text: this.#texts.get(note.hash) ?? null });
     for (const path of sent.inline) this.#pdfsSent.set(path, null);
     if (sent.skills) {
       for (const [name, hash] of Object.entries(sent.skills)) this.#skillsSent.set(name, hash);
@@ -137,9 +141,8 @@ export class CopilotMessage {
 
   async build({ message, context, beside, attached, snippets }: Turn, root: string, skill: Skill | undefined, bareEmbeds = false): Promise<ContentBlock[]> {
     const blocks: ContentBlock[] = [{ type: "text", text: message || "(See the text I pasted.)" }];
-    const isTextbook = skill?.name === "textbook";
     if (skill) {
-      const body = skill.path ? await this.#deps.backend.skillRead(skill.path) : builtinSkillBody(skill.name, message);
+      const body = skill.path ? await this.#deps.backend.skillRead(skill.path) : builtinSkillBody(skill.name);
       const hash = body ? digest(body) : "";
       if (body && this.#skillsSent.get(skill.name) === hash) {
         blocks.push({ type: "text", text: `(Continue applying Orchid skill /${skill.name} already provided earlier in this chat.)` });
@@ -168,11 +171,9 @@ export class CopilotMessage {
             const uri = fileUri(path);
             const itemBlocks: ContentBlock[] = [];
             let line = `\n- “${path}”`;
-            // A vault PDF goes as its text alone (see `#pdfContext`), except for `/textbook` where it's a reference PDF.
+            // A vault PDF goes as its text alone (see `#pdfContext`).
             if (isPdf(path) && !path.startsWith("/")) {
-              line += isTextbook
-                ? " (reference PDF — use `outline` and `read_pdf_pages` to verify specific pages)"
-                : `:${await this.#pdfContext(path, uri, itemBlocks)}`;
+              line += `:${await this.#pdfContext(path, uri, itemBlocks)}`;
             }
             else if (this.images && MODEL_IMAGES.has(mimeOf(path).mimeType ?? "")) itemBlocks.push(await this.#image(path, uri));
             else itemBlocks.push({ type: "resource_link", uri, name: fileName(path), ...mimeOf(path) });
@@ -184,7 +185,7 @@ export class CopilotMessage {
     const openWork = Promise.all(
       openFiles.map(async (open) => {
         const fileBlocks: ContentBlock[] = [];
-        await this.#openFile(open, open === context, fileUri, fileBlocks, isTextbook);
+        await this.#openFile(open, open === context, fileUri, fileBlocks);
         return fileBlocks;
       }),
     );
@@ -203,7 +204,7 @@ export class CopilotMessage {
 
   /** Add file `open` to a message's `blocks`: the one the user is looking at
    *  (`active`), or one showing beside it. */
-  async #openFile(open: PromptContext, active: boolean, fileUri: (path: string) => string, blocks: ContentBlock[], skipPdfEmbed = false) {
+  async #openFile(open: PromptContext, active: boolean, fileUri: (path: string) => string, blocks: ContentBlock[]) {
     const uri = fileUri(open.path);
     const lead = active ? "I'm looking at" : open.tab ? "Also open in another tab:" : "Also open beside it:";
     const pdf = isPdf(open.path);
@@ -237,7 +238,10 @@ export class CopilotMessage {
         blocks.push({ type: "resource_link", uri, name: fileName(open.path), mimeType });
         whole = false;
       }
-      if (now !== null) this.#notesSent.set(open.path, { text: now, hash, whole });
+      if (now !== null) {
+        this.#notesSent.set(open.path, { text: now, hash, whole });
+        this.#texts.set(hash, now);
+      }
     } else if (unchanged && before!.edited) {
       before!.edited = false;
       blocks.push({ type: "text", text: `(“${open.path}” is exactly as I last gave it to you: any change you've made to it since isn't in it.)` });
@@ -272,9 +276,7 @@ export class CopilotMessage {
           : ` Its preview doesn't compile:\n${open.errors}\n`;
     }
     if (pdf) {
-      where += skipPdfEmbed
-        ? " Use `outline` and `read_pdf_pages` to verify specific pages."
-        : await this.#pdfContext(open.path, uri, blocks, active, open.page);
+      where += await this.#pdfContext(open.path, uri, blocks, active, open.page);
     }
     if (website) where += await this.#websiteContext(open.path, uri, blocks, active, open.url);
     where += ")";

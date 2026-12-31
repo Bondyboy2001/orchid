@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/orchid-api", "crates/orchid-sites", "crates/orchid-run", "crates/orchid-typeset", "crates/orchid-cells", "crates/orchid-core", "crates/orchid-gen", "crates/orchid-render", "crates/orchid-tables", "crates/orchid-stroke-wasm", "crates/orchid-paste-wasm", "crates/orchid-diff-wasm", "crates/orchid-text-wasm", "app/src-tauri", "mobile/src-tauri"]
+members = ["crates/orchid-api", "crates/orchid-sites", "crates/orchid-run", "crates/orchid-typeset", "crates/orchid-cells", "crates/orchid-core", "crates/orchid-gen", "crates/orchid-render", "crates/orchid-pdf", "crates/orchid-tables", "crates/orchid-stroke-wasm", "crates/orchid-paste-wasm", "crates/orchid-diff-wasm", "crates/orchid-text-wasm", "app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
 edition = "2024"
@@ -70,6 +70,10 @@ opt-level = 3
 
 [profile.release.package.orchid-tables]
 opt-level = 3
+
+# As they were inside orchid-app: -O3 was no faster on a book (2026-12-28).
+[profile.release.package.orchid-pdf]
+opt-level = 1
 
 # Local installs keep the large Tauri glue crate at -O1 for fast incremental
 # rebuilds; hot crates (orchid-core, orchid-typeset, orchid-cells, orchid-tables)
@@ -254,6 +258,9 @@ incremental = false
 [profile.dist.package.orchid-app]
 opt-level = 3
 strip = true
+
+[profile.dist.package.orchid-pdf]
+opt-level = 3
 
 # `--profile wasm-release`: full LTO + single CGU + abort-on-panic for small,
 # fast WebAssembly binaries (scripts/build-wasm.sh).

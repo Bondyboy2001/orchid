@@ -41,7 +41,7 @@ pub async fn format_code<R: Runtime>(
         .map_err(CmdError::CantFormat)
 }
 
-type FormatCellsResult = Option<Vec<Result<Option<String>, String>>>;
+type FormatCellsResult = Vec<Result<Option<String>, String>>;
 
 #[tauri::command]
 pub async fn format_cells<R: Runtime>(
@@ -51,7 +51,6 @@ pub async fn format_cells<R: Runtime>(
     language: String,
     codes: Vec<String>,
     wait: Option<bool>,
-    folder_batch: Option<bool>,
 ) -> CmdResult<FormatCellsResult> {
     let (file, path_env) = blocking(move || {
         let file = app
@@ -63,17 +62,9 @@ pub async fn format_cells<R: Runtime>(
         Ok((file, path_env))
     })
     .await?;
-    if folder_batch.unwrap_or(false) {
-        let Some(file) = file else { return Ok(None) };
-        return Ok(formatters
-            .folder_batch(&language, &codes, &file, &path_env)
-            .await);
-    }
-    Ok(Some(
-        formatters
-            .format_cells(&language, codes, file, wait.unwrap_or(true), path_env)
-            .await,
-    ))
+    Ok(formatters
+        .format_cells(&language, codes, file, wait.unwrap_or(true), path_env)
+        .await)
 }
 
 #[tauri::command]

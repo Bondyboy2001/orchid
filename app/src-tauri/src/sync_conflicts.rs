@@ -3,9 +3,10 @@
 //! text that lost). Both are made one again without asking: what each machine
 //! changed since the text they shared, found in Note history, goes into the
 //! note, and the copy into the Trash. Where they changed the same lines the
-//! note's own stay; the copy's text is one of the note's versions. A copy
-//! with nothing to go by (no history of its note, or a PDF, an image) is left
-//! where it is.
+//! note's own stay; the copy's text is one of the note's versions. Two
+//! copies of a PDF give one with both machines' highlights: what they shared
+//! is the start of both files. A copy with nothing to go by (no history of
+//! its note, or an image) is left where it is.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -134,6 +135,9 @@ fn settle(vault: &Vault, history: &History, path: &str) -> bool {
         return false;
     };
     let file = root.join(&note);
+    if orchid_core::is_pdf(&note) {
+        return settle_pdf(vault, &file, path);
+    }
     let (Ok(current), Ok(copy)) = (
         std::fs::read_to_string(&file),
         std::fs::read_to_string(root.join(path)),
@@ -152,6 +156,29 @@ fn settle(vault: &Vault, history: &History, path: &str) -> bool {
         history.merged(root, &note, [current, copy, merged.clone()]);
         // As any other program's change: an open editor merges it in.
         if orchid_api::fs::write_whole(&file, merged).is_err() {
+            return false;
+        }
+    }
+    vault.delete(path).is_ok()
+}
+
+/// `settle` for a PDF. The file keeps every byte it had, with the copy's
+/// highlights after them, and both machines make the same file of them.
+fn settle_pdf(vault: &Vault, file: &Path, path: &str) -> bool {
+    let (Ok(current), Ok(copy)) = (std::fs::read(file), std::fs::read(vault.root().join(path)))
+    else {
+        return false;
+    };
+    let Some(merged) = orchid_core::merge_pdfs(&current, &copy) else {
+        return false;
+    };
+    if merged != current {
+        // Saved to since it was read: the next time the vault opens.
+        if std::fs::read(file).ok().as_ref() != Some(&current) {
+            return false;
+        }
+        // As any other program's change: a view showing it loads it again.
+        if orchid_api::fs::write_whole(file, merged).is_err() {
             return false;
         }
     }
@@ -291,5 +318,59 @@ mod tests {
             "here\n"
         );
         assert!(root.join(COPY).exists());
+    }
+
+    /// `pdf` with a highlight at `x` on its first page, saved as the viewer
+    /// saves: the new objects after the bytes it had.
+    fn highlighted(pdf: &[u8], x: usize) -> Vec<u8> {
+        let mut out = pdf.to_vec();
+        let page = out.len();
+        out.extend(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [8 0 R] >>\nendobj\n");
+        let mark = out.len();
+        out.extend(
+            format!("8 0 obj\n<< /Type /Annot /Subtype /Highlight /Rect [{x} 700 {} 720] /C [1 1 0] >>\nendobj\n", x + 50)
+                .bytes(),
+        );
+        let xref = out.len();
+        let text = String::from_utf8_lossy(pdf);
+        let prev = text.rsplit("startxref\n").next().unwrap();
+        let prev = prev.lines().next().unwrap();
+        out.extend(
+            format!("xref\n3 1\n{page:010} 00000 n \n8 1\n{mark:010} 00000 n \ntrailer\n<< /Size 9 /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n")
+                .bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn two_copies_of_a_pdf_become_one_with_both_highlights() {
+        const PDF_COPY: &str = "Book.sync-conflict-20261225-122426-4EJVGB4.pdf";
+        let m = machine(&["a\n"]);
+        let root = m.vault.root().to_path_buf();
+        let base = orchid_pdf::testing::two_page_pdf();
+        std::fs::write(root.join("Book.pdf"), highlighted(&base, 72)).unwrap();
+        std::fs::write(root.join(PDF_COPY), highlighted(&base, 300)).unwrap();
+        m.vault.rescan().unwrap();
+        assert!(settle(&m.vault, &m.history, PDF_COPY));
+        let merged = std::fs::read(root.join("Book.pdf")).unwrap();
+        assert!(merged.starts_with(&highlighted(&base, 72)));
+        let text = String::from_utf8_lossy(&merged);
+        for x in [72, 300] {
+            let rect = format!("/Rect [{x} 700 {} 720]", x + 50);
+            assert_eq!(text.matches(&rect).count(), 1, "{x}");
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            orchid_pdf::pdf_annotations(&root.join("Book.pdf")).map(|a| a.len()),
+            Some(2)
+        );
+        assert!(!root.join(PDF_COPY).exists());
+        assert_eq!(m.vault.trash().len(), 1);
+
+        // Another book under a copy's name: both stay.
+        std::fs::write(root.join(PDF_COPY), "%PDF-1.4 something else").unwrap();
+        m.vault.rescan().unwrap();
+        assert!(!settle(&m.vault, &m.history, PDF_COPY));
+        assert!(root.join(PDF_COPY).exists());
     }
 }

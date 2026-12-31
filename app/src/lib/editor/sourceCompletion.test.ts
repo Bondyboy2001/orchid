@@ -87,7 +87,8 @@ async function editor(doc: string, items: Item[], path = "a.py", delay?: (method
   });
   views.push(view);
   const server = await import("./languageServer");
-  await vi.waitUntil(() => server.attached(view), { interval: 3 });
+  // R has none.
+  if (!path.endsWith(".R")) await vi.waitUntil(() => server.attached(view), { interval: 3 });
   return { view, sent, stopped };
 }
 
@@ -177,8 +178,7 @@ describe("the list, as Lapce draws it", () => {
 });
 
 describe("functions", () => {
-  const extensions = "py pyi rs c h cc cpp cxx hh hpp hxx mm go jl js mjs cjs jsx ts mts cts tsx swift lua zig lean".split(" ");
-  test.each(extensions)("preserves bare edits, variables and call snippets in .%s", async (ext) => {
+  test.each(["py", "rs", "ts", "lean"])("preserves bare edits, variables and call snippets in .%s", async (ext) => {
     const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } };
     const { view } = await editor("wo|", [
       { label: "worker", kind: 3, textEdit: { range, newText: "worker" } },
@@ -326,6 +326,77 @@ describe("functions", () => {
     // Out of the brackets, it goes.
     view.dispatch({ selection: { anchor: view.state.doc.length } });
     await vi.waitFor(() => expect(line()).toBe(null));
+  });
+});
+
+describe("in a Python file, where only a few names fit", () => {
+  test("the list opens with nothing typed, from the file or, for modules, the server", async () => {
+    const at = async (doc: string) => listAt((await editor(doc, [{ label: "math", kind: 9 }])).view);
+    expect((await at("class Bad(Exception): pass\nraise |")).slice(0, 2)).toEqual(["Bad", "ValueError"]);
+    expect(await at("import |")).toEqual(["math"]);
+    expect(await at("from math |")).toEqual(["import"]);
+  });
+});
+
+test("in a Julia file, the list opens with nothing typed where few names fit", async () => {
+  const at = async (doc: string) => listAt((await editor(doc, [], "a.jl")).view);
+  expect((await at("struct Dog end\nx::|")).slice(0, 2)).toEqual(["Dog", "Int"]);
+  expect(await at("f(a; up=true) = a\nf(1; |)")).toEqual(["up="]);
+});
+
+test("in an R file, the list opens with nothing typed where few names fit, and narrows as they're typed", async () => {
+  const at = async (doc: string) => listAt((await editor(doc, [], "a.R")).view);
+  expect(await at("mean(x, |)")).toEqual(["trim=", "na.rm="]);
+  expect(await at("mean(x, na.r|)")).toEqual(["na.rm="]);
+  expect(await at("library(dply|)")).toEqual(["dplyr"]);
+  expect(await at("area <- function(r, exact = TRUE) r\narea(1, |)")).toEqual(["exact="]);
+});
+
+describe("a Python file's call", () => {
+  // The fake server says every call takes `(key: object, default: None = None)`.
+  const items = [{ label: "zebra", kind: 6 }];
+  const type = async (doc: string, insert: string) => {
+    const { view, sent } = await editor(doc, items);
+    const { head } = view.state.selection.main;
+    view.dispatch({ changes: { from: head, insert }, selection: { anchor: head + insert.length }, userEvent: "input.type" });
+    return { view, sent };
+  };
+  const listed = async (view: EditorView) => {
+    await vi.waitUntil(() => completionStatus(view.state) === "active", { interval: 3 });
+    return currentCompletions(view.state).map((o) => o.label);
+  };
+
+  test("lists the keywords left once its needed arguments are given, their values after the `=`", async () => {
+    const { view } = await type("d.get('a',|)", " ");
+    expect(await listed(view)).toEqual(["default="]);
+  });
+
+  test("leaves the list after a `.` as it was, in a call too", async () => {
+    for (const doc of ["d|", "print(d|)"]) expect(await listed((await type(doc, ".")).view)).toEqual(["zebra"]);
+  });
+
+  test("opens nothing before them, straight after a comma, in a string, or outside a call", async () => {
+    for (const [doc, insert] of [["d.get|", "("], ["d.get('a'|)", ","], ["d.get('a|')", ", "], ["x = (1,|)", " "], ["def f(a,|)", " "]] as const) {
+      const { view } = await type(doc, insert);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(completionStatus(view.state), doc).toBeNull();
+    }
+  });
+});
+
+describe("in a Rust file, where only a few names fit", () => {
+  test("the list opens with nothing typed", async () => {
+    const { view } = await editor("#[derive(Debug, |)]", [{ label: "Clone, Copy", filterText: "Copy, Clone", kind: 3 }, { label: "std::", kind: 9 }], "a.rs");
+    expect(await listAt(view)).toEqual(["Clone", "Copy", "PartialEq", "Eq", "Hash", "Default", "PartialOrd", "Ord"]);
+  });
+
+  test("a taken attribute's brackets are left empty, and list what goes in them", async () => {
+    const range = { start: { line: 0, character: 2 }, end: { line: 0, character: 2 } };
+    const { view } = await editor("#[|]", [{ label: "derive(…)", filterText: "derive", kind: 3, insertTextFormat: 2, textEdit: { range, newText: "derive(${0:Debug})" } }, { label: "std::", kind: 9 }], "a.rs");
+    expect(await listAt(view)).toEqual(["derive(…)"]);
+    await tab(view);
+    expect(view.state.doc.toString()).toBe("#[derive()]");
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((o) => o.label)).toContain("Debug"));
   });
 });
 

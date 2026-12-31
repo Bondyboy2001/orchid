@@ -7,10 +7,11 @@ import { highlightTree } from "@lezer/highlight";
 import { LRParser } from "@lezer/lr";
 import { StyleModule } from "style-mod";
 import { codeHighlightsFor } from "../editor/theme";
-import { BUILTINS, magicRanges } from "../editor/builtins";
+import { magicRanges, namerOf } from "../editor/builtins";
+import { isPlainText } from "../notebook/blockLanguages";
 import { isPython } from "../notebook/notebook";
 import { fenceWords } from "../editor/codeBlocks";
-import { magicAt } from "../notebook/cellMagic";
+import { isRustFile, magicAt, packageFiles } from "../notebook/cellMagic";
 import { fencedMarkdown } from "../editor/syntax";
 import { BoundedMap } from "../boundedMap";
 
@@ -67,7 +68,8 @@ const described = new Map<string, Resolved | null>();
  *  alias, or file extension (`py`, `rs`). */
 function describe(lang: string): Resolved | null {
   const word = fenceWords(lang)[0] ?? "";
-  if (!word) return null;
+  // Not looked up: `text` would match LaTeX's `tex`.
+  if (isPlainText(word)) return null;
   const key = word.toLowerCase();
   let cached = described.get(key);
   if (cached === undefined) {
@@ -163,7 +165,17 @@ export function highlightNow(code: string, lang: string): Span[][] | null | unde
     lines = splitLines(code, extra);
   } else {
     const bodyOffset = header && !python ? header.body : 0;
-    const body = bodyOffset > 0 ? code.slice(bodyOffset) : code;
+    let body = bodyOffset > 0 ? code.slice(bodyOffset) : code;
+    if (header?.packageName !== undefined) {
+      // What isn't Rust is blanked, so the rest stays where it is.
+      const blank = (from: number, to: number) => {
+        body = body.slice(0, from - bodyOffset) + body.slice(from - bodyOffset, to - bodyOffset).replace(/[^\n]/g, " ") + body.slice(to - bodyOffset);
+      };
+      for (const f of packageFiles(code, bodyOffset)) {
+        if (f.to > f.from) extra.push([f.from, f.to, "cm-magic"]);
+        blank(f.from, isRustFile(f) ? f.to : f.end);
+      }
+    }
     const baseParser = found.parser ?? found.desc!.support!.language.parser;
     const parser = parserOf(baseParser);
     const end = last?.code.length ?? 0;
@@ -173,19 +185,18 @@ export function highlightNow(code: string, lang: string): Span[][] | null | unde
       : undefined;
     const tree = parser.parse(body, fragments);
     last = { parser, code: body, tree };
-    if (python) {
-      for (const [f, t] of magicRanges(code)) extra.push([f, t, "cm-magic"]);
+    if (python) for (const [f, t] of magicRanges(code)) extra.push([f, t, "cm-magic"]);
+    else if (header) extra.push([header.from, header.to, "cm-magic"]);
+    const namer = namerOf(found.name);
+    if (namer) {
       tree.iterate({
         enter: (node) => {
-          if (node.name === "VariableName" && node.to - node.from <= 12 && BUILTINS.has(body.slice(node.from, node.to))) {
-            extra.push([node.from + bodyOffset, node.to + bodyOffset, "cm-builtin"]);
-          }
+          const cls = namer(node, () => body.slice(node.from, node.to));
+          if (cls) extra.push([node.from + bodyOffset, node.to + bodyOffset, cls]);
         },
       });
-      extra.sort((a, b) => a[0] - b[0]);
-    } else if (header) {
-      extra.push([header.from, header.to, "cm-magic"]);
     }
+    extra.sort((a, b) => a[0] - b[0]);
     lines = splitLines(code, extra, (emit) => {
       if (bodyOffset < code.length) {
         highlightTree(tree, styles, (from, to, cls) => emit(from + bodyOffset, to + bodyOffset, cls));

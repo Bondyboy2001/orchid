@@ -10,6 +10,8 @@ export const CELL_ADDED = "input.cell";
 export const CELL_DELETED = "delete.cell";
 /** The line put in a block left without one. */
 export const CODE_LINE_ADDED = "input.codeline";
+/** A block given another language: its fence, which typing can't reach in a notebook. */
+export const LANGUAGE_CHANGED = "language";
 /** Code or prose rewritten by its formatter: it means the same. */
 export const FORMATTED = "format";
 

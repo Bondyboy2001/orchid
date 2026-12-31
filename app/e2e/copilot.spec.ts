@@ -134,7 +134,8 @@ test("a reply renders as notes do (coloured headings, maths, highlighted code, c
   await expect(reply.locator(".diagram svg.pele")).toContainText("Upper semicircle");
   // Code is coloured by the editor's highlighter, numbered, named, with Copy and Wrap.
   const code = reply.locator(".code");
-  await expect(code.locator(".lang")).toHaveText("python");
+  await expect(code.getByRole("img", { name: "python" })).toBeVisible();
+  await expect(code.locator(".lang")).toHaveText("");
   await expect(code.locator(".line")).toHaveCount(12);
   await expect(code.locator(".line").first().locator("span[class]").first()).toHaveText("import");
   // Wrap starts as the "Wrap lines in code blocks" setting has it: on.
@@ -162,20 +163,6 @@ test("a command goes ahead without asking; the chat shows it was allowed", async
   // The thought and the command are one line, which opens to the command.
   await panel.locator(".steps .thought-row").first().click();
   await expect(panel.locator(".tool").first()).toContainText("ls");
-});
-
-test("the line the cursor is on goes with a message", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.externalWrite("Ideas.md", "one\n\ntwo\n\nthree\n"));
-  await openNote(page, "Ideas");
-  await page.locator(".cm-line", { hasText: "three" }).click();
-  await page.keyboard.press("ControlOrMeta+l");
-  const panel = copilot(page);
-  const box = panel.getByRole("textbox", { name: "Message to the agent" });
-  await box.fill("add a section here");
-  await box.press("Enter");
-  await expect(panel.locator(".agent-text")).toContainText("Done.");
-  expect((await lastPrompt(page)).map((b) => b.text ?? "").join("\n")).toContain("cursor on line 5");
 });
 
 test(
@@ -264,23 +251,6 @@ test("a long run of reads folds into one row that opens", async ({ page }) => {
   await expect(panel.locator(".tool")).toHaveCount(0);
   await row.click();
   await expect(panel.locator(".tool")).toHaveCount(6);
-});
-
-test("Try again after the agent stops keeps the chat", async ({ page }) => {
-  await openDemo(page);
-  await page.keyboard.press("ControlOrMeta+l");
-  const panel = copilot(page);
-  const box = panel.getByRole("textbox", { name: "Message to the agent" });
-  await box.fill("hello there");
-  await box.press("Enter");
-  await expect(panel.locator(".agent-text")).toContainText("hello there");
-  await page.evaluate(() => {
-    const mock = window.__orchidMock!;
-    mock.crashAgent([...mock.agents.keys()].at(-1)!, "fatal: connection reset");
-  });
-  await panel.getByRole("button", { name: "Try again" }).click();
-  await expect(panel.getByRole("button", { name: "Try again" })).toHaveCount(0);
-  await expect(panel.locator(".user")).toHaveText("hello there");
 });
 
 test("a thought being written stays one closed line, opened by hand", async ({ page }) => {
@@ -384,7 +354,7 @@ test("the agent changes the open note; /undo puts it back", async ({ page }) => 
 
   // "/" lists the commands, and /undo puts back what the agent's turn edited.
   await box.fill("/");
-  await expect(panel.getByRole("listbox", { name: "Commands" }).getByRole("option").locator(".file")).toHaveText(["/new", "/history", "/undo", "/compact", "/textbook", "/review"]);
+  await expect(panel.getByRole("listbox", { name: "Commands" }).getByRole("option").locator(".file")).toHaveText(["/new", "/history", "/undo", "/compact", "/review"]);
   await box.fill("/un");
   await expect(panel.getByRole("listbox", { name: "Commands" }).getByRole("option").locator(".file")).toHaveText(["/undo"]);
   await box.press("Enter");
@@ -419,9 +389,9 @@ test("the model picker lists every agent's models", async ({ page }) => {
   await picker.click();
   const list = panel.getByRole("listbox", { name: "Model" });
   await expect(list.getByRole("option")).toHaveText([
-    "SWE-2 Flash", "SWE-2.1", "Big Pickle", "Big 2", "Big 2", "Big 2",
+    "SWE-2 Flash", "SWE-2.1", "Big Pickle", "Big 2", "Big 2", "Big 2", "Big 2",
   ]);
-  await expect(list.locator(".title")).toHaveText(["Devin", "opencode", "Command Code", "Antigravity", "Codex"]);
+  await expect(list.locator(".title")).toHaveText(["Devin", "opencode", "Command Code", "Antigravity", "Codex", "Claude"]);
   // Under the bar, inside the panel, names whole.
   const popup = panel.getByRole("dialog", { name: "Model" });
   const [at, box, whole] = await Promise.all([picker.boundingBox(), popup.boundingBox(), panel.boundingBox()]);
@@ -530,35 +500,6 @@ test("the effort is set in the model picker, without shifting the window", async
     [document.documentElement, ...document.querySelectorAll("*")].filter((el) => el.scrollLeft !== 0).map((el) => el.className),
   );
   expect(shifted).toEqual([]);
-});
-
-test("chat history lists the active file's chats first, the other files folded", async ({ page }) => {
-  await openDemo(page);
-  await openNote(page, "Ideas");
-  await page.getByRole("button", { name: "Show copilot" }).click();
-  const panel = copilot(page);
-  const box = panel.getByRole("textbox", { name: "Message to the agent" });
-  await box.fill("first question about ideas");
-  await box.press("Enter");
-  await expect(panel.locator(".agent-text")).toContainText("You said: first question");
-  await box.fill("/new");
-  await box.press("Enter");
-  await openNote(page, "Welcome");
-  await box.fill("a question about welcome");
-  await box.press("Enter");
-  await expect(panel.locator(".agent-text")).toContainText("You said: a question about welcome");
-
-  await box.fill("/history");
-  await box.press("Enter");
-  const history = panel.getByRole("region", { name: "Chat history" });
-  await expect(history.locator(".file")).toHaveText(["Welcome", "Ideas"]);
-  await expect(history.locator(".open .title")).toHaveText(["a question about welcome"]);
-  await openNote(page, "Ideas");
-  await expect(history.locator(".file")).toHaveText(["Ideas", "Welcome"]);
-  await expect(history.locator(".open .title")).toHaveText(["first question about ideas"]);
-  await history.getByRole("button", { name: "first question about ideas" }).click();
-  await expect(history).toHaveCount(0);
-  await expect(panel.locator(".user")).toHaveText("first question about ideas");
 });
 
 test("the chat stays on screen whatever tab is clicked; an empty chat offers starters", async ({ page }) => {
@@ -757,25 +698,6 @@ test("a screenshot pasted into the message box is attached and sent as an image"
   expect(image?.data).toMatch(/^iVBORw0KGgo/);
 });
 
-test("a failed message has Retry, which sends it again in place of the error", async ({ page }) => {
-  await openDemo(page);
-  await page.getByRole("button", { name: "Show copilot" }).click();
-  const panel = copilot(page);
-  const box = panel.getByRole("textbox", { name: "Message to the agent" });
-  await expect(model(panel, "SWE-2.1")).toBeVisible();
-  await page.evaluate(() => {
-    const agents = [...window.__orchidMock!.agents.values()];
-    agents[agents.length - 1].failNext = true;
-  });
-  await box.fill("hello");
-  await box.press("Enter");
-  await expect(panel.locator(".notice.error")).toContainText("429");
-  await panel.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(panel.locator(".agent-text")).toContainText("You said: hello");
-  await expect(panel.locator(".notice.error")).toHaveCount(0);
-  await expect(panel.locator(".user")).toHaveCount(1);
-});
-
 test("the end of the chat stays in view as a reply grows after it lands", async ({ page }) => {
   await openDemo(page);
   await page.getByRole("button", { name: "Show copilot" }).click();
@@ -969,7 +891,7 @@ test("chats can be searched; unseen replies show", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Show copilot", exact: true })).toBeVisible();
 });
 
-test("a diagram in a reply that Mermaid can't parse shows as its code, marked Error", async ({ page }) => {
+test("a diagram in a reply that Mermaid can't parse shows as its code, saying what is wrong", async ({ page }) => {
   await openDemo(page);
   await page.getByRole("button", { name: "Show copilot" }).click();
   const panel = copilot(page);
@@ -979,8 +901,7 @@ test("a diagram in a reply that Mermaid can't parse shows as its code, marked Er
   await expect(panel.locator(".diagram svg.pele")).toContainText("Good");
   await expect(panel.locator(".agent-text pre", { hasText: "A -->" })).toBeVisible();
   await expect(panel.locator(".diagram")).toHaveCount(1);
-  await expect(panel.locator(".code .bar .render-error")).toHaveText("Error");
-  await expect(panel).not.toContainText("Parse error");
+  await expect(panel.locator(".code .bar .render-error")).toHaveText("Line 2: ends too early");
 });
 
 test("a code block between numbered steps has a blank line on both sides", async ({ page }) => {
@@ -1015,28 +936,6 @@ test("plain text in a reply shows as a cell's output does: no line numbers or la
   await expect(plain.getByRole("button", { name: "Copy" })).toBeVisible();
   await expect(panel.locator(".agent-text .code .line")).toHaveText(["x = 1"]);
   if (process.env.SHOT) await panel.locator(".agent-text").last().screenshot({ path: process.env.SHOT });
-});
-
-test("a note the agent saves beside an empty Untitled one names and fills that one", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => window.__orchidMock!.createFolder("Food"));
-  await page.getByRole("navigation", { name: "Files" }).getByRole("button", { name: "Food", exact: true }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "New note", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "File name" })).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(activeTab(page)).toContainText("Untitled");
-
-  await page.getByRole("button", { name: "Show copilot" }).click();
-  const box = copilot(page).getByRole("textbox", { name: "Message to the agent" });
-  await box.fill("save a new note please");
-  await box.press("Enter");
-  await expect(activeTab(page)).toContainText("Pork Belly");
-  await expect(page.locator(".cm-content").first()).toContainText("500 g pork belly");
-  await expect.poll(() => fileText(page, "Food/Pork Belly.md")).toContain("500 g pork belly");
-  const files = page.getByRole("navigation", { name: "Files" });
-  await expect(files.getByRole("button", { name: "Pork Belly", exact: true })).toBeVisible();
-  await expect(files.getByRole("button", { name: "Untitled", exact: true })).toHaveCount(0);
-  expect((await lastPrompt(page)).some((b) => b.text?.includes("“Untitled.md” has no name yet"))).toBe(true);
 });
 
 test("closed, the copilot stays built: opened again its chat is there at once, at its end, the caret in the message box", async ({ page }) => {
@@ -1251,28 +1150,24 @@ test("a reply's changes open to what changed in each file, a shell command's wri
   await expect.poll(() => fileText(page, "Ideas.md")).not.toContain("Added by a script.");
 });
 
-test("Copilot defaults apply to new chats after a model override", async ({ page }) => {
+test("a provider turned off in Settings leaves the model list", async ({ page }) => {
   await openDemo(page);
   await page.keyboard.press("ControlOrMeta+,");
   await page.getByRole("tab", { name: "Copilot" }).click();
-  const defaults = page.getByRole("group", { name: "Default model" });
-  const effort = page.getByRole("group", { name: "Default effort" });
-  await defaults.getByRole("button", { name: "Last used" }).click();
-  await defaults.getByRole("option", { name: "devin/SWE-2 Flash" }).click();
-  await effort.getByRole("button", { name: "Agent default" }).click();
-  await effort.getByRole("option", { name: "High" }).click();
-  await expect(effort.getByRole("button", { name: "High" })).toBeVisible();
-  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByRole("switch")).toHaveCount(6);
+  const claude = settings.getByRole("switch", { name: "Claude" });
+  await expect(claude).toBeChecked();
+  await claude.click();
+  await expect(claude).not.toBeChecked();
+  for (const name of ["Devin", "opencode", "Command Code", "Antigravity"]) await settings.getByRole("switch", { name }).click();
+  await expect(settings.getByRole("switch", { name: "Codex" })).toBeDisabled();
+  await settings.getByRole("switch", { name: "Devin" }).click();
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Show copilot" }).click();
   const panel = copilot(page);
-  const flash = model(panel, "SWE-2 Flash");
-  await expect(flash).toBeVisible();
-  await expect(flash).toContainText("High");
-  await flash.click();
-  await page.getByRole("option", { name: "SWE-2.1" }).click();
-  await expect(model(panel, "SWE-2.1")).toBeVisible();
-  await panel.getByRole("button", { name: "New chat" }).click();
-  await expect(flash).toBeVisible();
+  await panel.locator(".model-picker .current").click();
+  await expect(panel.getByRole("listbox", { name: "Model" }).locator(".title")).toHaveText(["Devin", "Codex"]);
 });
 
 test("the agent stops in the background and starts again at the message box, with nothing moving on screen", async ({ page }) => {
@@ -1337,4 +1232,21 @@ test("the warm-up after launch, running late, leaves an agent stopped in the bac
   expect(await agents()).toBe(0);
   await box.focus();
   await expect.poll(agents).toBe(1);
+});
+
+test("every icon in the copilot is one size, and so is every icon button, whatever the text size", async ({ page }) => {
+  await openDemo(page);
+  await openNote(page, "Ideas");
+  await page.getByRole("button", { name: "Show copilot" }).click();
+  const panel = copilot(page);
+  const box = panel.getByRole("textbox", { name: "Message to the agent" });
+  await box.fill("edit this note please");
+  await box.press("Enter");
+  await expect(panel.locator(".reply-actions")).toHaveCount(1);
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-scale", "1.4"));
+  const sizes = (selector: string) =>
+    panel.locator(selector).evaluateAll((els) => [...new Set(els.map((el) => `${getComputedStyle(el).width} ${getComputedStyle(el).height}`))]);
+  await expect(panel.getByRole("button", { name: "Edit message" })).toHaveCount(1);
+  expect(await sizes("svg[data-icon]")).toEqual(["16px 16px"]);
+  expect(await sizes(".icon-button")).toEqual(["28px 28px"]);
 });

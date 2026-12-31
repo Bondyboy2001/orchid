@@ -13,6 +13,7 @@
 import { dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
+import { SHARP_PART } from "./sharpPart.ts";
 
 const outliner = fileURLToPath(new URL("./freehand.ts", import.meta.url));
 
@@ -197,6 +198,13 @@ export function pdfjsPatches(): Plugin {
             '    const reset = (end, textLayer) => {\n      textLayer.append(end);\n      end.style.width = "";\n      end.style.height = "";\n      textLayer.classList.remove("selecting");\n    };',
             '    const reset = (end, textLayer) => {\n      if (textLayer.lastChild !== end) textLayer.append(end);\n      end.style.width = "";\n      end.style.height = "";\n      if (textLayer.classList.contains("selecting")) textLayer.classList.remove("selecting");\n    };',
           ],
+          // The end marker goes beside the line selected in, not inside it: a
+          // line of words placed one by one (page.ts) has spans of its own,
+          // and a marker among them broke the selection off.
+          [
+            'const parentTextLayer = anchor.parentElement?.closest(".textLayer");',
+            'anchor = anchor.parentElement?.closest(".textLayer span:not(.markedContent)") ?? anchor;\n      const parentTextLayer = anchor.parentElement?.closest(".textLayer");',
+          ],
           // The spans measured once, before the sort, not at each comparison
           // (thousands of layout reads a page): the same rects, the same order.
           [
@@ -207,6 +215,27 @@ export function pdfjsPatches(): Plugin {
             "this.#textChildren.sort(TextAccessibilityManager.#compareElementPositions);",
             "TextAccessibilityManager.#rects = new Map(this.#textChildren.map((e) => [e, e.getBoundingClientRect()]));\n    this.#textChildren.sort(TextAccessibilityManager.#compareElementPositions);\n    TextAccessibilityManager.#rects = null;",
           ],
+          // A page a little over the canvas size limit is drawn whole at the
+          // limit, at 60% or more of the screen's pixels. pdf.js drew any page
+          // over it at half the limit's sharpness, with the part in view drawn
+          // sharp on top, again every few frames of a scroll: it flashed. That
+          // is only for a page zoomed in further.
+          ["  #computeScale() {", "  #needsDetail = false;\n  #hasDetail = false;\n  #computeScale() {"],
+          ["    this.#hasRestrictedScaling = this.#needsRestrictedScaling;", "    this.#hasRestrictedScaling = this.#needsRestrictedScaling;\n    this.#hasDetail = this.#needsDetail;"],
+          // Zoomed back out from there, it is drawn again, not left blurry.
+          [
+            "const onlyCssZoom = this.#hasRestrictedScaling && this.#needsRestrictedScaling;",
+            "const onlyCssZoom = this.#hasRestrictedScaling && this.#needsRestrictedScaling && (this.#needsDetail || !this.#hasDetail);",
+          ],
+          [
+            "      if (this.#needsRestrictedScaling && this.enableDetailCanvas) {",
+            "      this.#needsDetail = this.#needsRestrictedScaling && outputScale.sx < OutputScale.pixelRatio * 0.6;\n      if (this.#needsDetail && this.enableDetailCanvas) {",
+          ],
+          [
+            "      if (this.#needsRestrictedScaling && this.maxCanvasPixels > 0 && visibleArea) {",
+            "      if (this.#needsDetail && this.maxCanvasPixels > 0 && visibleArea) {",
+          ],
+          ...SHARP_PART,
           // A page's canvas has as many pixels as the page covers on screen.
           // pdf.js works the canvas out from the page's width unrounded, by
           // the pixel ratio (a float), and floors both: at a fractional

@@ -6,16 +6,16 @@ import { GFM } from "@lezer/markdown";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { MockBackend } from "../ipc/mock";
 import { Notebooks } from "../state/notebooks.svelte";
-import { cells, emptyCell, reactiveRunner, runCellAt } from "./cells";
+import { cells, reactiveRunner, runCellAt } from "./cells";
 import { cellHooks, cellsShown } from "./cellsShown";
 import { codeBlocks } from "./codeBlocks";
-import { codeFormatter, CONFIG_TTL_MS, FORMAT_TIMEOUT, failureAt, formatBlocks, formatNoteText, formatOnLeave, formatSource, formatterFor, runAndFormat, textEdits } from "./codeFormat";
-import { tidyView } from "./format";
+import { CONFIG_TTL_MS, FORMAT_TIMEOUT, failureAt, formatBlocks, formatSource, formatterFor, textEdits } from "./codeFormat";
 import { notebookMode } from "./notebookMode";
+import { runReactive } from "./reactiveRun";
 import { obsidian } from "./syntax";
 import { parsed } from "./testing";
 
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false, diagramError: () => null }));
 
 beforeAll(() => {
   Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
@@ -69,6 +69,30 @@ describe("failureAt", () => {
   });
 });
 
+describe("an exercise's blanks", () => {
+  const failing = (at: string) => async () => {
+    throw new Error(`Failed to parse cell:${at}: expected expression`);
+  };
+  const format = async (code: string, at: string, language = "rust") => formatBlocks((await editor(`\`\`\`${language}\n${code}\n\`\`\`\n`)).view, failing(at));
+
+  test("aren't reported as code that couldn't be formatted", async () => {
+    expect(await format("match l {\n  Cons(head, __ tail) => {},\n}", "2:17")).toBeNull();
+    expect(await format("fn print_array<__>(__) {}", "1:22")).toBeNull();
+    expect(await format("impl ...\n\nfn main() {}", "1:6")).toBeNull();
+    // A sketch, and a function asked for.
+    expect(await format("let a = &mut u; // --+\nuse(a);         //   |\n...             //   |", "2:4")).toBeNull();
+    expect(await format("/* Implement `call_me` to make it work */\nfn call_me {\n}", "2:11")).toBeNull();
+  });
+
+  test("don't hide a mistake on another line, or in another language", async () => {
+    expect(await format("let a = __;\nlet b = ;", "2:9")).toBe("line 3: expected expression");
+    expect(await format("let my__name = ; // __", "1:16")).toBe("line 2: expected expression");
+    expect(await format("// Implement it\nfn a() {}\n\n\nlet b = ;", "5:9")).toBe("line 6: expected expression");
+    expect(await format("let a = 0..;\nlet b = ;", "2:9")).toBe("line 3: expected expression");
+    expect(await format("x = __ y", "1:8", "python")).toBe("line 2: expected expression");
+  });
+});
+
 const fence = (code: string) => `\`\`\`python\n${code}\n\`\`\`\n\n`;
 const head = "---\nlanguage: python\n---\n\n";
 
@@ -98,10 +122,8 @@ async function editor(doc: string, path = "s.notebook") {
       cellHooks.of(hooks),
       cellsShown.of(true),
       cells,
-      reactiveRunner.of(runAndFormat),
+      reactiveRunner.of((view, targets) => void runReactive(view, targets)),
       notebookMode,
-      codeFormatter.of(format),
-      formatOnLeave,
     ],
   }));
   const view = new EditorView({ state, parent: document.body });
@@ -110,23 +132,6 @@ async function editor(doc: string, path = "s.notebook") {
 }
 
 describe("formatting code blocks", () => {
-  test("vault snapshots match Format file for mixed fences, aliases and unsupported blocks", async () => {
-    const langs = "python py manim pyi julia r rust c h cpp hpp hh hxx go javascript mjs cjs jsx typescript mts cts tsx xml sql svelte vue astro json jsonc css scss less html htm svg yaml yml".split(" ");
-    const blocks = langs.map((lang, i) => `~~~${lang}\nvalue=${i}\n~~~`);
-    const doc = ["# Demo", "Text", ...blocks, "> ~~~py\n> x=1\n> ~~~", "~~~\ny=2\n~~~", "~~~python\nx=3"].join("\n");
-    const { view, backend, format } = await editor(doc, "Demo.md");
-    const render = async (_path: string, language: string, code: string) => language + "\n" + code.replace("=", " = ");
-    vi.spyOn(backend, "formatCode").mockImplementation(render);
-    tidyView(view, "Demo");
-    await formatBlocks(view, format);
-    const other = new MockBackend({});
-    const calls = vi.spyOn(other, "formatCode").mockImplementation(render);
-    const result = await formatNoteText(doc, "Demo", other, "Demo.md");
-    expect(calls).toHaveBeenCalledTimes(langs.length);
-    expect(result.failed).toBe(false);
-    expect(result.text).toBe(view.state.doc.toString());
-  });
-
   test("whole-note lint includes the final fences without a complete editor parse", async () => {
     const prose = "A paragraph.\n\n".repeat(5000);
     const view = new EditorView({ doc: prose + fence("x=1") + fence("y=2"), parent: document.body });
@@ -224,168 +229,33 @@ describe("formatting code blocks", () => {
   });
 });
 
-describe("a notebook's cells", () => {
-  test("a cell is formatted as the caret leaves it, not while it's in it", async () => {
-    const doc = `${head}${fence("x=1")}${fence("y=2")}`;
-    const { view, backend } = await editor(doc);
+describe("only when asked", () => {
+  for (const path of ["s.notebook", "a.md"]) test(`editing, leaving and running code formats nothing (${path})`, async () => {
+    const { view, backend, books } = await editor(`${head}# Title\ntext\n${fence("x=1")}${fence("print(x)")}`, path);
     const [first, second] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: first.from + 12 } });
     view.dispatch({ changes: { from: first.from + 13, insert: "0" }, selection: { anchor: first.from + 14 }, userEvent: "input.type" });
-    await Promise.resolve();
+    view.dispatch({ selection: { anchor: second.from + 13 } });
+    view.dispatch({ changes: { from: head.length, insert: "• a\n" }, selection: { anchor: head.length + 3 }, userEvent: "input.type" });
+    const typed = view.state.doc.toString();
+    runCellAt(view, codeBlocks(view.state)[0].from + 12, false);
+    await vi.waitFor(() => expect(backend.cellsRun.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(Object.values(books.get(path).cells).every((c) => c.status === "ok")).toBe(true));
+    expect(view.state.doc.toString()).toBe(typed);
     expect(backend.formatted).toEqual([]);
-    view.dispatch({ selection: { anchor: second.from + 12 } });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(`${head}${fence("x = 10")}${fence("y=2")}`));
   });
 
-  test("an edited code block in a plain note is also formatted when the caret leaves it", async () => {
-    const doc = `Intro\n\n${fence("x=1")}After\n`;
-    const { view } = await editor(doc, "a.md");
-    const [block] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: block.from + 12 } });
-    view.dispatch({ changes: { from: block.from + 13, insert: "0" }, selection: { anchor: block.from + 14 }, userEvent: "input.type" });
-    view.dispatch({ selection: { anchor: 0 } });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(`Intro\n\n${fence("x = 10")}After\n`));
-  });
-
-  test("going through cells without editing them leaves them", async () => {
-    const doc = `${head}${fence("x=1")}${fence("y=2")}${fence("z=3")}`;
-    const { view, backend } = await editor(doc);
-    const blocks = codeBlocks(view.state);
-    for (const b of [...blocks, ...[...blocks].reverse()]) {
-      view.dispatch({ selection: { anchor: b.from + 12 } });
-      await Promise.resolve();
-    }
-    // Then one edited: all that was going to be formatted has been once it is.
-    view.dispatch({ changes: { from: blocks[0].from + 13, insert: "0" }, userEvent: "input.type" });
-    view.dispatch({ selection: { anchor: 0 } });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(`${head}${fence("x = 10")}${fence("y=2")}${fence("z=3")}`));
-    expect(backend.formatted.map((f) => f.code.trim())).toEqual(["x=10"]);
-  });
-
-  test("an edited last cell is formatted when ⇧↵'s new cell takes the caret under it", async () => {
-    const { view } = await editor(`${head}${fence("x=1")}`);
-    const [cell] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: cell.from + 12 } });
-    view.dispatch({ changes: { from: cell.from + 13, insert: "0" }, userEvent: "input.type" });
-    const added = emptyCell(view.state, codeBlocks(view.state)[0], true, "python")!;
-    view.dispatch({ changes: added.changes, selection: { anchor: added.anchor }, userEvent: "input.cell" });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(`${head}${fence("x = 10")}\`\`\`python\n\n\`\`\`\n\n`));
-  });
-
-  test("a cell run is formatted after, and keeps its run", async () => {
-    const doc = `${head}${fence("x=1")}${fence("print(x)")}`;
-    const { view, backend, book } = await editor(doc);
-    const [first] = codeBlocks(view.state);
-    runCellAt(view, first.from + 12, false);
-    await vi.waitFor(() => expect(view.state.doc.toString()).toContain("x = 1"));
-    await vi.waitFor(() => expect(Object.values(book.cells).every((c) => c.status !== "running" && c.status !== "queued")).toBe(true));
-    const ran = Object.values(book.cells).find((c) => c.code.startsWith("x"));
-    expect(ran?.code).toBe("x = 1");
-    expect(ran?.status).toBe("ok");
+  test("a cell formatted after it ran keeps its run", async () => {
+    const { view, backend, format, book } = await editor(`${head}${fence("x=1")}${fence("print(x)")}`);
+    runCellAt(view, codeBlocks(view.state)[0].from + 12, false);
+    const cells = () => Object.values(book.cells);
+    await vi.waitFor(() => expect(cells().length > 0 && cells().every((c) => c.status === "ok")).toBe(true));
+    await formatBlocks(view, format);
+    expect(cells().find((c) => c.code.startsWith("x"))?.code).toBe("x = 1");
     // Running what uses it doesn't run it again: it's as it was.
     const runs = backend.cellsRun.length;
     runCellAt(view, codeBlocks(view.state)[1].from + 12, false);
-    await vi.waitFor(() => expect(backend.cellsRun.length).toBe(runs + 1));
-    expect(backend.cellsRun.at(-1)).toBe("print(x)");
-  });
-
-  test("edited prose outside code cells is tidied as the caret leaves it, not while typing in it", async () => {
-    const doc = `---\nlanguage: python\n---\n# Title\n${fence("x=1")}# Untouched\nstill raw\n`;
-    const { view, backend } = await editor(doc);
-    const titleEnd = doc.indexOf("# Title") + "# Title".length;
-    view.dispatch({ selection: { anchor: titleEnd } });
-    view.dispatch({
-      changes: { from: titleEnd, insert: "\nIntro\n- • item" },
-      selection: { anchor: titleEnd + "\nIntro\n- • item".length },
-      userEvent: "input.type",
-    });
-    // Still inside that prose span: nothing moves while editing.
-    await Promise.resolve();
-    expect(view.state.doc.toString()).toContain("# Title\nIntro\n- • item\n```python");
-    // Move caret into the code cell: the left prose span tidies, leaving the cell and other prose untouched.
-    const [cell] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: cell.from + 12 }, userEvent: "select" });
-    await vi.waitFor(() =>
-      expect(view.state.doc.toString()).toBe(
-        `---\nlanguage: python\n---\n# Title\n\nIntro\n- item\n\n${fence("x=1")}# Untouched\nstill raw\n`,
-      ),
-    );
-    expect(backend.formatted).toEqual([]);
-  });
-
-  test("edited prose between cells and at the end of a notebook tidies on leave", async () => {
-    const doc = `${head}${fence("x = 1").trimEnd()}\n\n${fence("y = 2").trimEnd()}\n`;
-    const { view } = await editor(doc);
-    // Type prose between the two cells without surrounding blank lines.
-    const between = doc.indexOf("```\n\n```") + 4;
-    view.dispatch({ selection: { anchor: between } });
-    view.dispatch({
-      changes: { from: between, insert: "## Middle\n• bullet" },
-      selection: { anchor: between + "## Middle\n• bullet".length },
-      userEvent: "input.type",
-    });
-    // Move caret into the second cell.
-    const [, second] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: second.from + 12 }, userEvent: "select" });
-    await vi.waitFor(() =>
-      expect(view.state.doc.toString()).toBe(
-        `${head}\`\`\`python\nx = 1\n\`\`\`\n\n## Middle\n\n- bullet\n\n\`\`\`python\ny = 2\n\`\`\`\n`,
-      ),
-    );
-
-    // Edit prose after the last cell, then move back into the second cell.
-    const end = view.state.doc.length;
-    view.dispatch({ selection: { anchor: end }, userEvent: "select" });
-    view.dispatch({
-      changes: { from: end, insert: "### Summary\ntext\n1. one\n2. two\n\n" },
-      selection: { anchor: end + "### Summary\ntext\n1. one\n2. two\n\n".length },
-      userEvent: "input.type",
-    });
-    const [, secondNow] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: secondNow.from + 12 }, userEvent: "select" });
-    await vi.waitFor(() =>
-      expect(view.state.doc.toString()).toBe(
-        `${head}\`\`\`python\nx = 1\n\`\`\`\n\n## Middle\n\n- bullet\n\n\`\`\`python\ny = 2\n\`\`\`\n\n### Summary\n\ntext\n\n1. one\n2. two\n`,
-      ),
-    );
-  });
-
-  test("moving through unedited notebook prose leaves it as written", async () => {
-    const prose = "---\nlanguage: python\n---\n# Title\nno blank\n";
-    const { view } = await editor(prose + fence("x=1"));
-    view.dispatch({ selection: { anchor: prose.indexOf("# Title") + 2 }, userEvent: "select" });
-    const [cell] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: cell.from + 12 }, userEvent: "select" });
-    // The cell, edited, is formatted after the prose would have been.
-    view.dispatch({ changes: { from: cell.from + 13, insert: "0" }, userEvent: "input.type" });
-    view.dispatch({ selection: { anchor: prose.indexOf("# Title") }, userEvent: "select" });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(prose + fence("x = 10")));
-  });
-
-  test("typing redirected off hidden frontmatter tidies when leaving that prose span", async () => {
-    const doc = `---\nlanguage: python\n---\n# Sums\n\n${fence("x = 1")}`;
-    const { view } = await editor(doc);
-    view.dispatch({ selection: { anchor: 0 } });
-    view.dispatch({ changes: { from: 0, insert: "Intro" }, selection: { anchor: 5 }, userEvent: "input.type" });
-    const [cell] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: cell.from + 12 }, userEvent: "select" });
-    await vi.waitFor(() =>
-      expect(view.state.doc.toString()).toBe(`---\nlanguage: python\n---\nIntro\n\n# Sums\n\n${fence("x = 1")}`),
-    );
-  });
-
-  test("plain markdown notes do not auto-tidy prose when moving into a code block", async () => {
-    const doc = `# Title\nno blank\n${fence("x=1")}`;
-    const { view } = await editor(doc, "a.md");
-    const end = doc.indexOf("no blank") + "no blank".length;
-    view.dispatch({ selection: { anchor: end } });
-    view.dispatch({ changes: { from: end, insert: "!" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
-    const [block] = codeBlocks(view.state);
-    view.dispatch({ selection: { anchor: block.from + 12 }, userEvent: "select" });
-    // The block, edited, is formatted after the prose would have been.
-    view.dispatch({ changes: { from: block.from + 13, insert: "0" }, userEvent: "input.type" });
-    view.dispatch({ selection: { anchor: 0 }, userEvent: "select" });
-    await vi.waitFor(() => expect(view.state.doc.toString()).toBe(`# Title\nno blank!\n${fence("x = 10")}`));
+    await vi.waitFor(() => expect(backend.cellsRun.length).toBeGreaterThan(runs));
+    expect(backend.cellsRun.slice(runs)).toEqual(["print(x)"]);
   });
 });
 

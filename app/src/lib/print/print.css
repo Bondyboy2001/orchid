@@ -1,0 +1,91 @@
+/* A note as a printed page (notePage.ts): the app's own styles come first,
+   then these. The palette is the only light one: the app's themes are dark. */
+@page { size: A4; margin: 18mm 18mm 20mm; }
+html:root {
+  color-scheme: light;
+  --bg: #fff;
+  --bg-alt: #f4f4f5;
+  --bg-sidebar: #fafafa;
+  --bg-active: #e4e4e7;
+  --bg-raised: #fff;
+  --fg: #1f2024;
+  --fg-muted: #5c5f66;
+  --fg-faint: #85888f;
+  --border: #d4d4d8;
+  --accent: #2b5fb3;
+  --accent-soft: #e3ecfa;
+  --on-soft: var(--accent);
+  --danger: #c4282d;
+  --warn: #a45a00;
+  --success: #1b7f3b;
+  --hue-note: #2b5fb3;
+  --hue-notebook: #6d3fc4;
+  --hue-language: #b32d78;
+  --hue-pdf: #c4282d;
+  --hue-data: #1b7f3b;
+  --hue-code: #0b7285;
+  --hue-copilot: #a45a00;
+  --hue-other: #5c5f66;
+  --icon-yellow: #8a6a00;
+  --code-keyword: #a626a4;
+  --code-operator: #a3262b;
+  --code-string: #2f7d32;
+  --code-number: #6d3fc4;
+  --code-function: #2458b8;
+  --code-property: #0b7285;
+  --code-type: #0b7285;
+  --code-meta: #a45a00;
+  --code-comment: #74777e;
+  --code-block-bg: #f6f6f7;
+  --output-bg: #fbfbfc;
+  --code-inline-bg: rgba(0, 0, 0, 0.055);
+  --h1: #111215;
+  --h2: #111215;
+  --h3: #111215;
+  --h4: #111215;
+  --h5: #111215;
+  --h6: var(--fg-muted);
+  --md-bold: #111215;
+  --md-italic: var(--fg);
+  --md-list: var(--fg-muted);
+  --math: var(--fg);
+  --mark: rgba(255, 214, 0, 0.42);
+  --soft: rgba(0, 0, 0, 0.05);
+  --text-size: 11pt !important;
+  --text-scale: 0.92 !important;
+  --code-size: 9pt !important;
+  --code-scale: 0.86 !important;
+  --text-weight: 400 !important;
+  --pane: 100%;
+  --measure: 100%;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+html, body { height: auto !important; overflow: visible !important; background: #fff !important; color: var(--fg); margin: 0; }
+.cm-editor { display: block !important; height: auto !important; font-weight: var(--text-weight); background: none !important; }
+.cm-scroller { display: block !important; height: auto !important; overflow: visible !important; padding: 0 !important; }
+.cm-content { display: block !important; max-width: none !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; }
+.cm-line { orphans: 2; widows: 2; }
+.print-title { font: var(--heading-weight) calc(1.9 * var(--text-size)) / 1.25 var(--font-text); letter-spacing: -0.02em; color: var(--h1); margin: 0 0 0.6em; padding: 0 2px 0 6px; }
+a { color: inherit; }
+/* A block's hidden fences: its box's edges stay, their line doesn't. */
+.cm-fence { font-size: 0 !important; line-height: 0 !important; min-height: 0; }
+.cm-fence.cm-codeblock-first, .cm-fence.cm-codeblock-last { padding-top: 0 !important; padding-bottom: 0 !important; }
+.cm-fence.cm-codeblock-first { border-top: 9pt solid var(--code-block-bg); }
+.cm-fence.cm-codeblock-last { border-bottom: 9pt solid var(--code-block-bg); }
+.cm-table-wrap { overflow: visible !important; }
+.cm-table thead th { position: static !important; transform: none !important; }
+.cm-table thead { display: table-header-group; }
+.cm-math-block > .cm-math, .cm-math.cm-math-block { overflow: visible !important; }
+/* Temml's own `display: block`, for WebKit, keeps Chrome from centring it. */
+math.tml-display { display: block math !important; }
+.cell-output .body { max-height: none !important; }
+.cell-output .head { display: none; }
+.cm-embed-pdf { display: block !important; height: auto !important; overflow: visible !important; padding: 0 !important; background: none !important; }
+.print-picture { display: block; max-width: 100%; margin: 0 auto; }
+/* Where a page may end: never inside one of these, nor after a heading. */
+.cm-table tr, .cm-embed-img, .cm-diagram, .cm-math-block, .cm-embed-solo, .cell-output img, .print-picture, .cm-codeblock { break-inside: avoid; }
+.print-stay { break-after: avoid; }
+/* A rule: Chrome leaves out the 1px gradient the app draws it as. */
+.cm-hr-rule { background: none !important; position: relative; }
+.cm-hr-rule::after { content: ""; position: absolute; left: 6px; right: 2px; top: 50%; border-top: 1px solid var(--border); }

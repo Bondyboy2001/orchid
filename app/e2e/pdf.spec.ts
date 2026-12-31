@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { activeTab, closeQuickSwitcher, fileText, openDemo, openNote, savedPlace, tree } from "./helpers";
+import { activeTab, closeQuickSwitcher, fileText, oddWidthsPdf, openDemo, openNote, savedPlace, tree } from "./helpers";
 
 /** Put the three-page test PDF in the mock vault and open it. */
 async function openPdf(page: Page) {
@@ -58,6 +58,96 @@ test("two pages ahead are ready before scrolling down from the first page", asyn
   await expect(third.locator("canvas").first()).toBeAttached();
   await expect(third.locator(".textLayer span").first()).toBeAttached();
   await expect(toolbar.getByRole("textbox", { name: "Page" })).toHaveValue("1");
+});
+
+test.describe("on a dense screen", () => {
+  // Dense enough that this PDF's small pages fill the canvas limit, as a book's do at 3.
+  test.use({ viewport: { width: 1536, height: 864 }, deviceScaleFactor: 6 });
+
+  test("a page fitted to a wide pane is drawn once, whole, not again as it scrolls", async ({ page }) => {
+    await openDemo(page);
+    const toolbar = await openPdf(page);
+    const first = page.locator(".pdfViewer .page").first();
+    const canvases = first.locator(".canvasWrapper canvas");
+    const pixels = () => canvases.first().evaluate((c: HTMLCanvasElement) => (c.width * c.height) / 1e6);
+    await expect(canvases).toHaveCount(1);
+    const drawn = await pixels();
+    // Over the limit it was once redrawn past.
+    expect(drawn).toBeGreaterThan(8.4);
+    const container = page.locator(".pdf-view .container");
+    const redrawn = await container.evaluate(async (el) => {
+      let changes = 0;
+      const watch = new MutationObserver((list) => {
+        for (const m of list) for (const n of [...m.addedNodes, ...m.removedNodes]) if (n instanceof HTMLCanvasElement) changes++;
+      });
+      watch.observe(el.querySelector(".page")!, { childList: true, subtree: true });
+      for (let i = 0; i < 40; i++) {
+        el.scrollTop += 20;
+        await new Promise(requestAnimationFrame);
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      watch.disconnect();
+      return changes;
+    });
+    expect(redrawn).toBe(0);
+
+    // Zoomed in far, the part in view is drawn on top; back out, the page is whole and sharp again.
+    const zoom = async (name: string) => {
+      await toolbar.getByRole("button", { name: "Zoom", exact: true }).click();
+      await page.getByRole("menuitemradio", { name }).click();
+    };
+    await container.evaluate((el) => (el.scrollTop = 0));
+    for (let i = 0; i < 16; i++) await toolbar.getByRole("button", { name: "Zoom in" }).click();
+    await expect(canvases).toHaveCount(2);
+    await zoom("Page width");
+    await expect(canvases).toHaveCount(1);
+    await expect.poll(pixels).toBeCloseTo(drawn, 1);
+  });
+});
+
+test.describe("on a Retina screen", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("zoomed in far, the page stays sharp as it scrolls, on to the next page too", async ({ page }) => {
+    await openDemo(page);
+    await openPdf(page);
+    const container = page.locator(".pdf-view .container");
+    // Pinched in to about six times the pane's width: well past the canvas limit.
+    await page.keyboard.down("Control");
+    await container.evaluate((el) =>
+      el.dispatchEvent(new WheelEvent("wheel", { clientX: 700, clientY: 400, deltaY: -180, ctrlKey: true, bubbles: true, cancelable: true })),
+    );
+    await page.keyboard.up("Control");
+    await expect(page.locator(".pdfViewer .page").first().locator(".canvasWrapper canvas")).toHaveCount(2);
+    await container.evaluate((el) => (el.scrollTop = 0));
+    await expect(page.locator(".pdfViewer .page").first().locator(".canvasWrapper canvas")).toHaveCount(2);
+    await page.waitForTimeout(500);
+    /** The frames with a part of a page in view that no sharp canvas covers. */
+    const blurry = await container.evaluate(async (el) => {
+      const view = el.getBoundingClientRect();
+      let frames = 0;
+      for (let i = 0; i < 200; i++) {
+        el.scrollTop += 20;
+        await new Promise(requestAnimationFrame);
+        for (const p of el.querySelectorAll(".pdfViewer .page")) {
+          const box = p.getBoundingClientRect();
+          const top = Math.max(box.top, view.top);
+          const bottom = Math.min(box.bottom, view.bottom);
+          if (bottom - top < 1) continue;
+          const sharp = [...p.querySelectorAll<HTMLCanvasElement>(".canvasWrapper canvas")].some((c) => {
+            const r = c.getBoundingClientRect();
+            return c.width / r.width > devicePixelRatio * 0.9 && r.top <= top + 2 && r.bottom >= bottom - 2;
+          });
+          if (!sharp) {
+            frames++;
+            break;
+          }
+        }
+      }
+      return frames;
+    });
+    expect(blurry).toBeLessThanOrEqual(2);
+  });
 });
 
 test("once the reader settles, pages read past are let go, and drawn again on the way back", async ({ page }) => {
@@ -341,6 +431,10 @@ test("a text highlight never goes over letters already highlighted", async ({ pa
       document.getSelection()!.removeAllRanges();
       document.getSelection()!.addRange(range);
     }, [from, to]);
+  // The page's text and pdf.js's highlighting come a moment after its box.
+  const sheet = page.locator(".pdfViewer .page").first();
+  await expect(sheet.locator(".textLayer span").first()).toBeAttached();
+  await expect(sheet.locator(".annotationEditorLayer.highlightEditing")).toBeAttached();
   await select(0, 8);
   await expect(made).toHaveCount(1);
   const first = (await made.first().boundingBox())!;
@@ -431,7 +525,11 @@ test("making a highlight or drawing on a zoomed-in page leaves the page where it
     expect(at.cut).toBe(true);
     await page.waitForTimeout(300);
     const before = await c.evaluate((el) => [el.scrollTop, el.scrollLeft]);
-    await drag(page, [at.x, at.y], [at.to, at.y - (tool === "Highlight text" ? 0 : 20)], 8);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.to, at.y - (tool === "Highlight text" ? 0 : 20), { steps: 8 });
+    await page.waitForTimeout(400); // held near the edge, the page doesn't creep
+    await page.mouse.up();
     await page.waitForTimeout(300);
     expect(await c.evaluate((el) => [el.scrollTop, el.scrollLeft]), tool).toEqual(before);
   }
@@ -678,18 +776,13 @@ test("clicking a highlight edits it, and the eraser deletes highlights, new or s
   await page.locator(".pdfViewer .highlightEditor").first().click();
   await expect(page.locator(".pdfViewer .highlightEditor")).toHaveCount(0);
   await expect.poll(replaced).toBe(3);
-  // ⌘Z does nothing: undo and redo are the toolbar's buttons. Undo brings
-  // it back, Redo erases it, Undo brings it back again; a drag across it
-  // erases it again.
+  // ⌘Z brings it back, ⇧⌘Z erases it and the toolbar's Undo brings it back
+  // again; a drag across it erases it again.
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(page.locator(".pdfViewer .highlightEditor")).toHaveCount(0);
-  await page.getByRole("toolbar", { name: "PDF" }).getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.locator(".pdfViewer .highlightEditor")).toHaveCount(1);
   await expect.poll(fills).toEqual(["#69DB7C"]);
   await expect.poll(replaced).toBe(4);
   await page.keyboard.press("ControlOrMeta+Shift+Z");
-  await expect(page.locator(".pdfViewer .highlightEditor")).toHaveCount(1);
-  await page.getByRole("toolbar", { name: "PDF" }).getByRole("button", { name: "Redo", exact: true }).click();
   await expect(page.locator(".pdfViewer .highlightEditor")).toHaveCount(0);
   await expect.poll(replaced).toBe(5);
   await page.getByRole("toolbar", { name: "PDF" }).getByRole("button", { name: "Undo", exact: true }).click();
@@ -726,6 +819,65 @@ test("clicking a highlight edits it, and the eraser deletes highlights, new or s
   await expect(page.locator(".pdfViewer section.highlightAnnotation")).toHaveCount(0);
 });
 
+test("selecting, highlighting and find go by the printed letters, whatever font the text layer has", async ({ page }) => {
+  await openDemo(page);
+  await page.evaluate((b) => window.__orchidMock!.createAttachment("odd.pdf", Uint8Array.from(b)), oddWidthsPdf());
+  await tree(page).getByRole("button", { name: "odd.pdf", exact: true }).click();
+  const line = page.locator(".pdfViewer .textLayer span").filter({ hasText: "iiii mmmm iiii" }).last();
+  await expect(line).toHaveText("iiii mmmm iiii");
+  const [from, to] = [3900 / 9000, 5100 / 9000];
+  /** Drag over the printed m's. */
+  const dragWord = async () => {
+    const box = (await line.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await drag(page, [box.x + box.width * from + 1, y], [box.x + box.width * to - 1, y], 5);
+  };
+  /** Where `target` starts and ends along the line. */
+  const along = async (target: ReturnType<Page["locator"]>) => {
+    const [box, whole] = [(await target.boundingBox())!, (await line.boundingBox())!];
+    return [(box.x - whole.x) / whole.width, (box.x + box.width - whole.x) / whole.width];
+  };
+  const onWord = async (target: ReturnType<Page["locator"]>) => {
+    await expect(target).toHaveCount(1);
+    const [start, end] = await along(target);
+    expect(Math.abs(start - from)).toBeLessThan(0.012);
+    expect(Math.abs(end - to)).toBeLessThan(0.012);
+  };
+  const made = page.locator(".pdfViewer .highlightEditor");
+
+  // Selected, then highlighted from its menu.
+  await dragWord();
+  expect(await page.evaluate(() => document.getSelection()!.toString())).toBe("mmmm");
+  const middle = (await line.boundingBox())!;
+  await page.mouse.click(middle.x + middle.width / 2, middle.y + middle.height / 2, { button: "right" });
+  await page.getByRole("menu", { name: "Selected text" }).getByRole("menuitem", { name: "Highlight" }).click();
+  await onWord(made);
+  // ⌘Z straight after the menu takes it away, ⇧⌘Z puts it back.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(made).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(made).toHaveCount(1);
+  // In a text box it's the box's own.
+  await page.keyboard.press("ControlOrMeta+f");
+  const box = page.getByRole("textbox", { name: "Find in PDF" });
+  await expect(box).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(300);
+  await expect(box).toBeFocused();
+  await expect(made).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(made).toHaveCount(0);
+
+  // Found: its mark, and the highlighter used over it.
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.getByRole("textbox", { name: "Find in PDF" }).fill("mmmm");
+  await onWord(page.locator(".textLayer .highlight > i"));
+  await page.getByRole("toolbar", { name: "PDF" }).getByRole("radio", { name: "Highlight text" }).click();
+  await dragWord();
+  await onWord(made);
+});
+
 test("find in a PDF counts matches; ⌘F opens it and Escape closes it", async ({ page }) => {
   await openDemo(page);
   await openPdf(page);
@@ -737,6 +889,19 @@ test("find in a PDF counts matches; ⌘F opens it and Escape closes it", async (
   await expect(page.locator(".findbar [role=status]")).toHaveText("1 of 2");
   await find.press("Enter");
   await expect(page.locator(".findbar [role=status]")).toHaveText("2 of 2");
+  // Marked where the word is printed: by the page's own letter widths
+  // (Helvetica's here), whatever font the text layer has.
+  await find.fill("two mentions");
+  const box = page.locator(".textLayer .highlight > i");
+  await expect(box).toHaveCount(1);
+  const [from, to] = await box.evaluate((el) => {
+    const mark = el.getBoundingClientRect();
+    const line = el.parentElement!.parentElement!.getBoundingClientRect();
+    return [(mark.left + 1 - line.left) / line.width, (mark.right - 1 - line.left) / line.width];
+  });
+  // "Page " is 2,613 wide, "two mentions" 5,891, " an apple" 4,114.
+  expect(from).toBeCloseTo(2613 / 12618, 2);
+  expect(to).toBeCloseTo(8504 / 12618, 2);
   await find.fill("zebra");
   await expect(page.locator(".findbar [role=status]")).toHaveText("No matches");
   // Like the note editor's find panel: along the bottom, with Match case.
@@ -1118,7 +1283,7 @@ test("the pen draws each stroke as a drawing of its own in its own inks; select,
   await expect(colours().getByRole("radio", { name: "Pink" })).toBeChecked();
 });
 
-test("a fitted PDF follows the sidebar's slide without being laid out again, and lands on its zoom", async ({ page }) => {
+test("a fitted PDF is laid out once as the sidebar shuts and opens, and lands on its zoom", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
   await openDemo(page);
   const toolbar = await openPdf(page);
@@ -1128,52 +1293,27 @@ test("a fitted PDF follows the sidebar's slide without being laid out again, and
   const width = async () => Math.round((await first.boundingBox())!.width);
   await page.waitForTimeout(300);
   const before = await width();
-  // Each frame while it's held: the page's width as laid out, and as shown
-  // (scaled to follow the pane); then the first frame after. Clicked from the
-  // page itself: a busy machine's slide can be over before a second call.
-  const slide = (button: string) =>
+  // The page's laid-out widths from the click on, each new one once.
+  const toggle = (button: string) =>
     page.evaluate(async (button) => {
-      const held = () => document.querySelector(".pdf-view .stage.held");
-      document.querySelector<HTMLElement>(`button[aria-label="${button}"]`)!.click();
-      for (let i = 0; i < 60 && !held(); i++) await new Promise(requestAnimationFrame);
       const page = document.querySelector<HTMLElement>(".pdfViewer .page")!;
-      const laid: number[] = [];
-      const shown: number[] = [];
-      while (held() && laid.length < 100) {
-        laid.push(page.offsetWidth);
-        shown.push(Math.round(page.getBoundingClientRect().width));
+      const widths = [page.offsetWidth];
+      document.querySelector<HTMLElement>(`button[aria-label="${button}"]`)!.click();
+      const end = performance.now() + 600;
+      while (performance.now() < end) {
         await new Promise(requestAnimationFrame);
+        if (page.offsetWidth !== widths.at(-1)) widths.push(page.offsetWidth);
       }
-      return { laid, shown, after: Math.round(page.getBoundingClientRect().width) };
+      return widths;
     }, button);
-  const steady = (shown: number[], dir: 1 | -1) => shown.every((w, i) => i === 0 || (w - shown[i - 1]) * dir >= -1);
 
-  // Slid again if a busy machine stalled over it, leaving no frames between its
-  // ends to judge. Being laid out again is never a stall's doing.
-  const layouts: number[] = [];
-  await expect(async () => {
-    const expand = page.getByRole("button", { name: "Expand sidebar" });
-    if (await expand.isVisible()) await expand.click();
-    await expect.poll(async () => Math.abs((await width()) - before)).toBeLessThanOrEqual(1);
-
-    const closing = await slide("Collapse sidebar");
-    layouts.push(new Set(closing.laid).size);
-    expect(closing.laid.length).toBeGreaterThan(2);
-    expect(steady(closing.shown, 1)).toBe(true);
-    expect(closing.shown.at(-1)!).toBeGreaterThan(before);
-    // No jump as it's let go.
-    expect(Math.abs(closing.after - closing.shown.at(-1)!)).toBeLessThanOrEqual(2);
-
-    await expect(expand).toBeVisible();
-    const opening = await slide("Expand sidebar");
-    layouts.push(new Set(opening.laid).size);
-    expect(opening.laid.length).toBeGreaterThan(2);
-    expect(steady(opening.shown, -1)).toBe(true);
-    expect(Math.abs(opening.after - opening.shown.at(-1)!)).toBeLessThanOrEqual(2);
-  }).toPass({ timeout: 20_000 });
-  expect(Math.max(...layouts)).toBe(1);
+  const shut = await toggle("Collapse sidebar");
+  expect(shut).toHaveLength(2);
+  expect(shut[1]).toBeGreaterThan(shut[0]);
+  const opened = await toggle("Expand sidebar");
+  expect(opened).toHaveLength(2);
   // pdf.js rounds a page's size down to the pixel.
-  await expect.poll(async () => Math.abs((await width()) - before)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await width()) - before)).toBeLessThanOrEqual(1);
 });
 
 test("dragging the line between two PDF panes stretches the pages as it goes and draws them once it stops", async ({ page }) => {
@@ -1302,6 +1442,29 @@ test("every text highlight is saved in the file, not just the last, also after t
   await expect.poll(() => saves(page)).toBe(before + 1);
   expect(await live()).toBe(7);
   await expect(page.getByText(/Couldn't save/)).toHaveCount(0);
+});
+
+test("highlights synced to a PDF while it's open show, and the next one made keeps them", async ({ page }) => {
+  await openDemo(page);
+  const toolbar = await openPdf(page);
+  await toolbar.getByRole("radiogroup", { name: "Colour" }).getByRole("radio", { name: "Yellow" }).click();
+  const before = await saves(page);
+  await highlightLine(page, 0);
+  await expect.poll(() => saves(page)).toBeGreaterThan(before);
+  // As the other machine's: the same PDF, with a highlight this view hasn't got.
+  const bytes = () => page.evaluate(() => [...window.__orchidMock!.bytesOf("three.pdf")]);
+  const theirs = Buffer.from(await bytes()).toString("latin1");
+  const original = readFileSync(new URL("./fixtures/three-pages.pdf", import.meta.url), "latin1");
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("three.pdf", t), original);
+  const listed = page.getByRole("region", { name: "Annotations" }).getByRole("button", { name: /^Text/ });
+  await page.getByRole("tab", { name: "Annotations" }).click();
+  await expect(listed).toHaveCount(0);
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("three.pdf", t), theirs);
+  await expect(listed).toHaveCount(1);
+  const synced = await saves(page);
+  await highlightLine(page, 1);
+  await expect.poll(() => saves(page)).toBeGreaterThan(synced);
+  await expect.poll(async () => liveHighlights(await bytes())).toBe(2);
 });
 
 test("closing a PDF tab right after highlighting saves it before reopening", async ({ page }) => {
@@ -1508,6 +1671,31 @@ test("code copied from a PDF keeps its indentation and blank lines", async ({ pa
   expect(await copied("Print the")).toBe("Print the designs:\ndone = []\n\nwhile designs:\n    design = designs.pop()\n    done.append(design)");
 });
 
+test("formulas selected in a PDF copy as LaTeX, and are quoted as LaTeX", async ({ page }) => {
+  await openDemo(page);
+  const bytes = [...readFileSync(new URL("./fixtures/equation.pdf", import.meta.url))];
+  await page.evaluate((b) => {
+    Object.assign(window, { quoted: "" });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void Object.assign(window, { quoted: t }) } });
+    return window.__orchidMock!.createAttachment("equation.pdf", Uint8Array.from(b));
+  }, bytes);
+  await tree(page).getByRole("button", { name: "equation.pdf", exact: true }).click();
+  const line = page.locator(".pdfViewer .page .textLayer span").first();
+  await line.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  const copied = () =>
+    page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      (document.getSelection()!.anchorNode?.parentElement ?? document.body).dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData("text/plain");
+    });
+  await expect.poll(copied).toContain(String.raw`$$a_{ij} = \frac{\exp(s_{ij})}{\sum_{k=1}^n\exp(s_{ik})}$$`);
+  expect(await copied()).toContain("Row $i$ says how much token $i$ looks at every other token in the text.");
+  await line.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as quote" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { quoted: string }).quoted)).toContain(String.raw`> $$a_{ij} = \frac{`);
+});
+
 /** A PDF of `n` pages, each with an indented line of code in Courier. */
 function codePages(n: number) {
   const objects = [
@@ -1647,6 +1835,127 @@ test("the Copilot is asked about all of the selected text, pages not drawn yet i
   await expect.poll(async () => (await message.inputValue()).match(/def page\d+:/g)?.length).toBe(60);
 });
 
+/** Make a PDF's text slow to come: its last page's (of 60), or what the
+ *  selection reads of every page (the second read; the first draws it). */
+const slowText = (page: Page, last: boolean, ms = 1000) =>
+  page.addInitScript(([last, ms]) => {
+    const post = Worker.prototype.postMessage as (...a: unknown[]) => void;
+    const reads = new Map<number, number>();
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const send = () => post.apply(this, args);
+      const { action, data } = (args[0] ?? {}) as { action?: string; data?: { pageIndex: number } };
+      if (action !== "GetTextContent" || !data) return send();
+      const nth = (reads.get(data.pageIndex) ?? 0) + 1;
+      reads.set(data.pageIndex, nth);
+      if (last ? data.pageIndex === 59 : nth === 2) setTimeout(send, ms);
+      else send();
+    } as typeof Worker.prototype.postMessage;
+  }, [last, ms] as const);
+
+/** Opens 60 pages whose text is slow to come, with what is copied kept in `window.copied`. */
+async function openSlowPdf(page: Page, last: boolean, ms?: number) {
+  await slowText(page, last, ms);
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { copied });
+    const write = async ([item]: ClipboardItem[]) => void copied.push(await (await item.getType("text/plain")).text());
+    Object.defineProperty(navigator, "clipboard", { value: { write, writeText: async (text: string) => void copied.push(text) } });
+  });
+  await openDemo(page);
+  await page.evaluate((b) => window.__orchidMock!.createAttachment("long.pdf", Uint8Array.from(b)), codePages(60));
+  await tree(page).getByRole("button", { name: "long.pdf", exact: true }).click();
+  const first = page.locator(".pdfViewer .textLayer span").first();
+  await expect(first).toBeAttached();
+  await page.locator(".pdf-view .container").focus();
+  return first;
+}
+/** The pages in each thing copied: by the key itself, or later. */
+const copiedPages = (page: Page) =>
+  page.evaluate(() => (window as unknown as { copied: string[] }).copied.map((text) => text.match(/def page\d+:/g)?.length ?? 0));
+/** ⌘C, with what the key itself puts on the clipboard kept too. */
+const pressCopy = (page: Page) =>
+  page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    const text = clipboardData.getData("text/plain");
+    if (text) (window as unknown as { copied: string[] }).copied.push(text);
+  });
+
+for (const last of [true, false])
+  test(`⌘C straight after ⌘A copies all of a PDF, however late ${last ? "its last page's text" : "each page's text"} comes`, async ({ page }) => {
+    await openSlowPdf(page, last);
+    await page.keyboard.press("ControlOrMeta+a");
+    await pressCopy(page);
+    await expect.poll(() => copiedPages(page)).toEqual([60]);
+  });
+
+for (const item of ["Copy", "Copy as quote"])
+  test(`${item} in the menu waits for all of the PDF's selected text`, async ({ page }) => {
+    const first = await openSlowPdf(page, true, 2000);
+    await page.keyboard.press("ControlOrMeta+a");
+    const box = (await first.boundingBox())!;
+    await page.mouse.click(box.x + 10, box.y + box.height / 2, { button: "right" });
+    if (item === "Copy") {
+      // The browser's own copy, which writes to the real clipboard, is watched through its event.
+      await page.evaluate(() =>
+        window.addEventListener("copy", (e) => {
+          const text = e.clipboardData?.getData("text/plain");
+          if (text) (window as unknown as { copied: string[] }).copied.push(text);
+        }),
+      );
+    }
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+    await expect.poll(() => copiedPages(page)).toEqual([60]);
+  });
+
+test("a copy says how many pages of a PDF it had to leave out", async ({ page }) => {
+  // Page 31 fails to load, as a damaged one does: a page the PDF doesn't have is asked for.
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage as (...a: unknown[]) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const { action, data } = (args[0] ?? {}) as { action?: string; data?: { pageIndex: number } };
+      if (action === "GetPage" && data?.pageIndex === 30) data.pageIndex = 9999;
+      post.apply(this, args);
+    } as typeof Worker.prototype.postMessage;
+  });
+  await openSlowPdf(page, true);
+  await page.keyboard.press("ControlOrMeta+a");
+  await pressCopy(page);
+  await expect(page.getByRole("status")).toContainText("Copied without 1 page that couldn't be read");
+  expect(await copiedPages(page)).toEqual([59]);
+});
+
+test("a copy still waiting for a PDF's text says so when the selection changes, and copies nothing", async ({ page }) => {
+  const first = await openSlowPdf(page, true, 2000);
+  await page.keyboard.press("ControlOrMeta+a");
+  await pressCopy(page);
+  await first.click();
+  await expect(page.getByRole("status")).toContainText("Nothing copied: the selection changed");
+  expect(await copiedPages(page)).toEqual([]);
+});
+
+for (const late of ["the last page's text", "the text of every page it selects from"])
+  test(`Select all is still all of the PDF for the Copilot when ${late} is slow to come`, async ({ page }) => {
+    await slowText(page, late.startsWith("the last"));
+    await openDemo(page);
+    await page.evaluate((b) => window.__orchidMock!.createAttachment("long.pdf", Uint8Array.from(b)), codePages(60));
+    await tree(page).getByRole("button", { name: "long.pdf", exact: true }).click();
+    const first = page.locator(".pdfViewer .textLayer span").first();
+    await expect(first).toBeAttached();
+    await page.locator(".pdf-view .container").focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    const box = (await first.boundingBox())!;
+    const ask = page.getByRole("menuitem", { name: "Ask Copilot" });
+    // Until a page's text is in, nothing is selected to ask about.
+    await expect(async () => {
+      await page.mouse.click(box.x + 10, box.y + box.height / 2, { button: "right" });
+      await expect(ask).toBeVisible({ timeout: 300 });
+    }).toPass();
+    await ask.click();
+    const message = page.getByRole("textbox", { name: "Message to the agent" });
+    await expect.poll(async () => (await message.inputValue()).match(/def page\d+:/g)?.length).toBe(60);
+  });
+
 test("a book's worth of selected text isn't put in the message to the Copilot, only where it starts and ends", async ({ page }) => {
   await openDemo(page);
   await page.evaluate((b) => window.__orchidMock!.createAttachment("book.pdf", Uint8Array.from(b)), codePages(1200));
@@ -1674,7 +1983,7 @@ test("a pinch ends where its stretch showed: a narrow page stays centred, the ga
     const r = p?.getBoundingClientRect();
     const view = document.querySelector(".pdfViewer")!.parentElement!.getBoundingClientRect();
     const pages = [...document.querySelectorAll(".pdfViewer .page")].map((page) => page.getBoundingClientRect());
-    const gaps = pages.slice(1).flatMap((next, i) => (pages[i].bottom > view.top && pages[i].bottom < view.bottom ? [next.top - pages[i].bottom] : []));
+    const gaps = pages.slice(1).flatMap((next, i) => (pages[i].bottom > view.top && next.top < view.bottom ? [next.top - pages[i].bottom] : []));
     return p && r ? { at: [Number(p.dataset.pageNumber), (x - r.left) / r.width, (y - r.top) / r.height], gaps } : null;
   };
   const spot = (x: number, y: number) => page.evaluate(where, [x, y] as const);
@@ -1713,4 +2022,44 @@ test("a pinch ends where its stretch showed: a narrow page stays centred, the ga
     for (const [i, gap] of stretched.gaps.entries()) expect(Math.abs(gap - (drawn.gaps[i] ?? gap))).toBeLessThan(1);
   }
   expect((await spot(x, y))!.gaps.length).toBeGreaterThan(0);
+});
+
+test("a PDF opens while its file is being clicked, once, and again if the click took long", async ({ page }) => {
+  await openDemo(page);
+  await openPdf(page);
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(page.locator(".pdfViewer")).toHaveCount(0);
+  // Read by parts, as the app does.
+  await page.evaluate(async () => {
+    const mock = window.__orchidMock!;
+    const url = mock.assetUrl("three.pdf");
+    const all = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const opened: number[] = [];
+    Object.assign(window, { __opened: opened });
+    Object.assign(mock, {
+      pdfOpenRange: async (_path: string, n: number) => (opened.push(n), { length: all.length, initialData: all.slice(0, n) }),
+      pdfReadRange: async (_path: string, from: number, to: number) => all.slice(from, to),
+    });
+  });
+  const opens = () => page.evaluate(() => (window as unknown as { __opened: number[] }).__opened.length);
+  const drawn = page.locator(".pdfViewer .page canvas").first();
+  const file = tree(page).getByRole("button", { name: "three.pdf", exact: true });
+
+  await file.hover();
+  await page.mouse.down();
+  await expect.poll(opens).toBe(1);
+  await expect(page.locator(".pdfViewer")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(drawn).toBeVisible();
+  expect(await opens()).toBe(1);
+
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(page.locator(".pdfViewer")).toHaveCount(0);
+  await file.hover();
+  await page.mouse.down();
+  await expect.poll(opens).toBe(2);
+  await page.waitForTimeout(2300); // let go of by now
+  await page.mouse.up();
+  await expect(drawn).toBeVisible();
+  expect(await opens()).toBe(3);
 });

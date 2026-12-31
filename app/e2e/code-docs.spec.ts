@@ -66,18 +66,18 @@ const middle = (page: Page, word: string) =>
 /** The names asked about (`String` is asked once the caret is in a Rust block, to warm the server). */
 const asked = (page: Page) => page.evaluate(() => (window as unknown as { asked: string[] }).asked.filter((name) => name !== "String"));
 
-test("holding ⌥ over a name in a code block shows its documentation", async ({ page }) => {
+test("holding ⌘ over a name in a code block shows its documentation", async ({ page }) => {
   await rustNote(page);
   const card = page.locator(".cm-code-docs");
   const { x, y } = await middle(page, "push_str");
 
-  // Without ⌥ nothing is shown, or asked of the server.
+  // Without ⌘ nothing is shown, or asked of the server.
   await page.mouse.move(x, y);
   await page.waitForTimeout(300);
   await expect(card).toBeHidden();
   expect(await asked(page)).toEqual([]);
 
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await expect(card).toContainText("Appends a given string slice");
   await expect(card.locator("pre").first()).toHaveText("pub fn push_str(&mut self, string: &str)");
   await expect(card.locator("pre").first().locator("span").first()).toBeVisible();
@@ -92,7 +92,7 @@ test("holding ⌥ over a name in a code block shows its documentation", async ({
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 
   // Letting go closes it.
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
   await expect(card).toBeHidden();
 });
 
@@ -101,11 +101,11 @@ test("the card stays while the pointer is on it, to read, copy or follow a link"
   const card = page.locator(".cm-code-docs");
   const { x, y } = await middle(page, "push_str");
   await page.mouse.move(x, y);
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await expect(card).toBeVisible();
   const text = (await card.locator("p").first().boundingBox())!;
   await page.mouse.move(text.x + 20, text.y + 8, { steps: 4 });
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
   await page.waitForTimeout(400);
   await expect(card).toBeVisible();
 
@@ -124,42 +124,42 @@ test("the card stays while the pointer is on it, to read, copy or follow a link"
   await expect(card).toBeHidden();
 });
 
-test("⌥ typing, ⌥ over prose, Escape and a click show no documentation", async ({ page }) => {
+test("⌘ typing, ⌘ over prose, Escape and a click show no documentation", async ({ page }) => {
   await rustNote(page);
   const card = page.locator(".cm-code-docs");
   const prose = await middle(page, "Words");
   await page.mouse.move(prose.x, prose.y);
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await page.waitForTimeout(300);
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
   expect(await asked(page)).toEqual([]);
 
   const { x, y } = await middle(page, "push_str");
   await page.mouse.move(x, y);
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await page.keyboard.press("ArrowLeft");
   await page.waitForTimeout(300);
   // It may have been asked about before the arrow came; the answer isn't shown.
   await expect(card).toBeHidden();
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
 
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await expect(card).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(card).toBeHidden();
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
 
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await expect(card).toBeVisible();
   await page.mouse.click(prose.x, prose.y);
   await expect(card).toBeHidden();
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
 });
 
 test("a built-in type and a keyword show the toolchain's own docs, but not a word in a comment", async ({ page }) => {
   await rustNote(page);
   const card = page.locator(".cm-code-docs");
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   // Each word by its own colour's piece of the line.
   const piece = (text: RegExp) => page.locator(".cm-line span", { hasText: text }).first();
   for (const [word, docs] of [[/^str$/, "String slices."], [/^let$/, "Bind a value"]] as const) {
@@ -171,7 +171,7 @@ test("a built-in type and a keyword show the toolchain's own docs, but not a wor
   await piece(/^\/\/ let go$/).hover();
   await page.waitForTimeout(400);
   await expect(card).toBeHidden();
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
 });
 
 test("a name crossed on and off gets its own card, and one with no docs is asked about once", async ({ page }) => {
@@ -185,7 +185,7 @@ test("a name crossed on and off gets its own card, and one with no docs is asked
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
   const [a, b] = [await at(type), await at(keyword)];
-  await page.keyboard.down("Alt");
+  await page.keyboard.down("ControlOrMeta");
   await page.mouse.move(a.x, a.y);
   await expect(card).toContainText("String slices.");
   // On to the keyword, off the text, and back, before either timer is up.
@@ -199,5 +199,5 @@ test("a name crossed on and off gets its own card, and one with no docs is asked
   await expect(card).toBeHidden();
   await page.waitForTimeout(1000);
   expect((await asked(page)).filter((name) => name === "bit")).toEqual(["bit"]);
-  await page.keyboard.up("Alt");
+  await page.keyboard.up("ControlOrMeta");
 });

@@ -13,6 +13,8 @@ use orchid_run::notebook::Notebook;
 use orchid_run::run::Runs;
 
 pub const EVENT: &str = "vault-events";
+/// A window saved a PDF, which any other showing it then shows anew.
+pub const PDF_WRITTEN_EVENT: &str = "pdf-written";
 const WINDOW: Duration = Duration::from_millis(30);
 const MAX_BATCH: usize = 2000;
 

@@ -97,8 +97,8 @@ test("a list tabbed under a paragraph stays there when the note is formatted, in
   await content.locator(".cm-line", { hasText: "box" }).last().click();
   await page.keyboard.press("End");
   await page.keyboard.press("Tab");
-  await content.blur();
-  await expect.poll(() => fileText(page, "Traits.md")).toBe("These properties:\n    - one\n    - two\n\n> [!note] Box\n> - in\n>     - box");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => fileText(page, "Traits.md")).toBe("These properties:\n   - one\n   - two\n\n> [!note] Box\n> - in\n>     - box");
   expect(await left("two")).toBeGreaterThan(before + 8);
   await expect(page.locator(".cm-list-dot")).toHaveCount(4);
   await expect(page.locator(".cm-callout-last")).toHaveCount(1);

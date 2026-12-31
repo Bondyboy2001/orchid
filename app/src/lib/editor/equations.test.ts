@@ -1,6 +1,7 @@
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, test } from "vitest";
+import { splitGiven } from "../math/definitions";
 import { equationNumbering, formulaOf, numberedTex } from "./equations";
 import { syntaxTree } from "@codemirror/language";
 import { obsidian } from "./syntax";
@@ -45,6 +46,25 @@ describe("equation numbering as the note is edited", () => {
   ] as [string, [number, number, string][]][])("%s", (_, edits) => {
     const [mapped, fresh] = edited(DOC, edits);
     expect(mapped).toEqual(fresh);
+  });
+
+  const DEFINING = "Intro.\n\n$$\\newcommand{\\Spec}{S}$$\n\nSee $\\Spec A$ and $b$.\n";
+  test.each([
+    ["a definition changed", [[DEFINING.indexOf("{S}") + 1, DEFINING.indexOf("{S}") + 2, "T"]]],
+    ["a definition deleted", [[DEFINING.indexOf("$$"), DEFINING.indexOf("$$\n\nSee") + 2, ""]]],
+    ["a definition added", [[0, 0, "$\\def\\b{c}$ "]]],
+    ["prose typed beside them", [[2, 2, "words"], [0, 0, "More "]]],
+    ["a command typed in a formula", [[DEFINING.indexOf("$b") + 1, DEFINING.indexOf("$b") + 1, "\\Spec "]]],
+  ] as [string, [number, number, string][]][])("the note's own commands: %s", (_, edits) => {
+    const [mapped, fresh] = edited(DEFINING, edits);
+    expect(mapped).toEqual(fresh);
+  });
+
+  test("a note's own commands go to the formulas that use them", () => {
+    const [defining, using, other] = shown(parsed(EditorState.create({ doc: DEFINING, extensions })));
+    expect(splitGiven(using)).toEqual({ macros: { "\\Spec": "S" }, tex: "\\Spec A" });
+    expect(other).toBe("b");
+    expect(defining).toContain("\\newcommand");
   });
 
   test("block math inside a blockquote strips quote prefixes", () => {

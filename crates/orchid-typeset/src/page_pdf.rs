@@ -36,9 +36,25 @@ impl PagePrinter {
     /// The page at `file` printed to a PDF, with Chrome looked up on `path`
     /// on Linux. An error says why, for the notice.
     pub fn print(&self, file: &Path, path: &OsStr) -> Result<Vec<u8>, String> {
+        self.printed(path, |_| Ok(file.to_path_buf()))
+    }
+
+    /// `html`, a whole page, printed as `print` does a file.
+    pub fn print_html(&self, html: &str, path: &OsStr) -> Result<Vec<u8>, String> {
+        self.printed(path, |dir| {
+            let file = dir.join("page.html");
+            std::fs::write(&file, html).map_err(|e| e.to_string())?;
+            Ok(file)
+        })
+    }
+
+    /// The page `file` gives, told the print's own folder, printed to a PDF.
+    fn printed(
+        &self,
+        path: &OsStr,
+        file: impl FnOnce(&Path) -> Result<PathBuf, String>,
+    ) -> Result<Vec<u8>, String> {
         let chrome = browser(path).ok_or("Export as PDF needs Google Chrome or Chromium")?;
-        let url = url::Url::from_file_path(file)
-            .map_err(|()| format!("{} has no file URL", file.display()))?;
         sweep(&self.scratch);
         static PRINTS: AtomicU64 = AtomicU64::new(0);
         let dir = self.scratch.join(format!(
@@ -48,7 +64,12 @@ impl PagePrinter {
         ));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let pdf = dir.join("page.pdf");
-        let printed = print_with(&chrome, &dir, &pdf, url.as_str())
+        let printed = file(&dir)
+            .and_then(|file| {
+                url::Url::from_file_path(&file)
+                    .map_err(|()| format!("{} has no file URL", file.display()))
+            })
+            .and_then(|url| print_with(&chrome, &dir, &pdf, url.as_str()))
             .and_then(|()| std::fs::read(&pdf).map_err(|_| "Chrome made no PDF".to_string()));
         remove(&dir);
         printed
@@ -159,6 +180,24 @@ mod tests {
             text.matches("/Type /Page\n").count() + text.matches("/Type/Page/").count(),
             1
         );
+        assert_eq!(
+            std::fs::read_dir(root.path().join("print"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn prints_a_page_given_as_text_and_leaves_nothing_behind() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if browser(&path).is_none() {
+            return; // no Chrome here: nothing to test
+        }
+        let root = tempfile::tempdir().unwrap();
+        let printer = PagePrinter::new(root.path().join("print"));
+        let pdf = printer.print_html("<h1>Note</h1>", &path).unwrap();
+        assert!(pdf.starts_with(b"%PDF"), "{:?}", &pdf[..8.min(pdf.len())]);
         assert_eq!(
             std::fs::read_dir(root.path().join("print"))
                 .unwrap()

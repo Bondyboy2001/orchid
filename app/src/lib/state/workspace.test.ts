@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { TERMINAL_PATH, isTerminal } from "../paths";
 import { showBeside } from "../test-utils";
-import { tabBeside, Workspace } from "./workspace.svelte";
+import { Workspace } from "./workspace.svelte";
 
 const paths = (w: Workspace) => w.panes.map((p) => p.tabs.map((t) => t.path));
 const canGoBack = (w: Workspace) => (w.activeTab?.back.length ?? 0) > 0;
@@ -622,13 +622,6 @@ describe("the terminal tab", () => {
     w.toggleTerminal();
     expect(w.activePath).toBe(TERMINAL_PATH);
   });
-  test("it survives a snapshot when the caller says it exists", () => {
-    const w = new Workspace();
-    w.open("a.md");
-    w.toggleTerminal();
-    const back = Workspace.restore(w.snapshot(), (p) => isTerminal(p) || p === "a.md");
-    expect(paths(back)).toEqual([["a.md", TERMINAL_PATH]]);
-  });
   test("renames and removals of files leave it alone", () => {
     const w = new Workspace();
     w.toggleTerminal();
@@ -653,14 +646,6 @@ describe("the terminal tab", () => {
       w.splitMove(w.activeTab!.id, w.activePane, "right");
       return w;
     };
-
-    test("tabBeside finds the other pane's tab, its showing one first", () => {
-      const w = setup();
-      const pane = w.panes.find((p) => p.tabs.some((t) => t.path === "book.pdf"))!;
-      expect(tabBeside(w.panes, w.activePane, "book.pdf")?.pane).toBe(pane);
-      expect(tabBeside(w.panes, w.activePane, "nb.notebook")).toBeNull();
-      expect(tabBeside(w.panes, w.activePane, "other.md")).toBeNull();
-    });
 
     test("reuse shows the page there and leaves the active pane alone", () => {
       const w = setup();

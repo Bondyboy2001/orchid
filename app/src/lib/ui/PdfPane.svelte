@@ -10,9 +10,10 @@
   import { displayName, fileName } from "../paths";
   import { errorMessage } from "../primitives/errorMessage";
   import type { PdfHandle, PdfHost } from "../pdf/host";
+  import { PDF_LOADING, pdfRange } from "./pdfLoader";
   import PdfView from "../pdf/PdfView.svelte";
   import { raisePdfNav, showPdfNav } from "../state/pdfNav.svelte";
-  import { pdfGeneration, pdfSaveErrors, raisePdf, trackPdf, trackPdfFlush, waitPdfWrite, writePdf } from "../state/pdfPanes";
+  import { pdfGeneration, pdfSaveErrors, raisePdf, reloadPdf, trackPdf, trackPdfFlush, waitPdfWrite, writePdf } from "../state/pdfPanes";
 
   /** `focused`: its pane is the active one. `highlight`: just opened in its
    *  tab, so it goes to its last green highlight (`Tab.highlight`);
@@ -38,30 +39,24 @@
     onFlush: (done) => trackPdfFlush(path, done),
     generation: () => pdfGeneration(path),
     get openRange() {
-      const open = app.backend.pdfOpenRange;
-      const read = app.backend.pdfReadRange;
-      if (!open || !read) return undefined;
-      return async (chunkSize: number) => {
-        const opened = await open.call(app.backend, path, chunkSize);
-        return {
-          ...opened,
-          read: (begin: number, end: number) => read.call(app.backend, path, begin, end),
-        };
-      };
+      return pdfRange(app.backend, path);
+    },
+    get aheadKey() {
+      return path;
     },
     get name() {
       return displayName(path);
     },
-    // Range-fetch only the pages being viewed (a 60 MB textbook opens at p. 200
-    // without streaming all 60 MB up front; saveDocument() fetches the rest on demand).
-    loading: { rangeChunkSize: 262_144, disableAutoFetch: true, disableStream: true },
+    loading: PDF_LOADING,
     // After any write from another pane showing it, which then reloads.
     save: (bytes) =>
       writePdf(path, (handle ??= view!.handle), async () => {
         const written = await bytes();
         if (!written) return null;
-        await app.backend.replaceFile(path, written.bytes, written.kept);
+        const merged = await app.backend.replaceFile(path, written.bytes, written.kept);
         app.docs.userEdited(path);
+        // This view hasn't got what was merged in; after this write, in turn.
+        if (merged) queueMicrotask(() => void reloadPdf(app.backend, path));
         return written.bytes;
       }),
     place: { get: () => app.pdfPlaces.get(path), set: (place) => app.pdfPlaces.setSoon(path, place), resume },

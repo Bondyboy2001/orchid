@@ -9,6 +9,7 @@
   import { otherKey, primaryKey } from "../platform";
   import { fileHue } from "../icons/fileIcons";
   import { linkMentionInText } from "./mentions";
+  import Icon from "./Icon.svelte";
   import PathIcon from "./PathIcon.svelte";
   import Snippet from "./Snippet.svelte";
 
@@ -192,7 +193,7 @@
   <!-- Under the lists, so with them: else it moves down as they come. -->
   {#if shownFor !== null}<section class="mentions" aria-label="Unlinked mentions">
     <button class="mentions-toggle" onclick={() => (showMentions = !showMentions)} aria-expanded={showMentions}>
-      <span class="chev" class:open={showMentions}>▸</span>
+      <span class="chev" class:open={showMentions}><Icon name="chevron-right" /></span>
       <span>Unlinked mentions</span>
       {#if mentionsPath === path && mentions.length > 0}<span class="count">{mentions.length}</span>{/if}
     </button>
@@ -247,7 +248,7 @@
     margin: 0;
     padding: 4px var(--row-pad);
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
   }
   .lists ul {
@@ -307,12 +308,14 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 6px var(--row-pad);
+    min-height: calc(var(--row) * var(--ui-scale));
+    padding: 0 var(--row-pad);
     border: 0;
     background: none;
     color: var(--fg-muted);
     font: inherit;
-    font-size: 0.9em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+    font-weight: 600;
     cursor: pointer;
     text-align: left;
   }
@@ -320,17 +323,16 @@
     color: var(--fg);
   }
   .chev {
-    display: inline-block;
+    display: flex;
     transition: transform 120ms ease;
-    font-size: 0.85em;
   }
   .chev.open {
     transform: rotate(90deg);
   }
   .count {
     margin-left: auto;
-    font-size: 0.85em;
-    opacity: 0.75;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
   .mention-list {
     list-style: none;
@@ -372,7 +374,7 @@
     white-space: nowrap;
   }
   .mention-snippet {
-    font-size: 0.86em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -388,7 +390,7 @@
     background: var(--soft-hover);
     color: var(--fg-muted);
     font: inherit;
-    font-size: 0.8em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     cursor: pointer;
     opacity: 0;
     transition: opacity 100ms ease;
@@ -407,7 +409,7 @@
   .mentions-empty {
     margin: 0;
     padding: 4px var(--row-pad) 8px;
-    font-size: 0.86em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     color: var(--fg-faint);
   }
 </style>

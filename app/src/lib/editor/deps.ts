@@ -1,3 +1,4 @@
+import type { LanguageAsk } from "./cellsShown";
 import type { Backend } from "../ipc";
 import type { CodeAsk, CodeSnippet } from "../state/copilotHelpers";
 import type { Notebooks } from "../state/notebooks.svelte";
@@ -33,12 +34,14 @@ export interface EditorDeps {
   openText?(path: string): string | null;
   /** Settings → Code completion: names offered as code is typed (on without it). */
   codeCompletion?(): boolean;
-  /** Settings → Hover preview: preview links and embedded images while holding Option/Alt (on without it). */
+  /** Settings → Hover preview: preview links and embedded images while holding ⌘ (on without it). */
   hoverPreview?(): boolean;
   /** Notebook cells: run buttons and outputs on code blocks (notes only). */
   cells?: Pick<Notebooks, NoteAction | "get" | "runs" | "mediaUrl" | "hide" | "analyze"> & Partial<Pick<Notebooks, "ensureLoaded">>;
   /** A code block's Send to Copilot button (`ask`: its output's Fix with Copilot or Explain error). */
   askCopilot?(snippet: CodeSnippet, ask?: CodeAsk): void;
+  /** A code block's language button. */
+  chooseLanguage?(ask: LanguageAsk): void;
 }
 
 export interface NotebookBundleDeps {
@@ -46,5 +49,6 @@ export interface NotebookBundleDeps {
   path: EditorDeps["path"];
   cells: NonNullable<EditorDeps["cells"]>;
   askCopilot?: EditorDeps["askCopilot"];
+  chooseLanguage?: EditorDeps["chooseLanguage"];
   onFollow: EditorDeps["onFollow"];
 }

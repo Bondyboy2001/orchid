@@ -17,6 +17,7 @@
   import { eventLabel, labelKeys } from "../state/hotkeys.svelte";
   import { isSwitch, LINE_LENGTH, type SettingsValues } from "../state/settings.svelte";
   import Slider from "../primitives/Slider.svelte";
+  import Switch from "../primitives/Switch.svelte";
   import type { ViewMode } from "../state/workspace.svelte";
   import FontSizeSlider from "./FontSizeSlider.svelte";
   import FontSelect from "./FontSelect.svelte";
@@ -25,7 +26,7 @@
   import SettingsSystem from "./SettingsSystem.svelte";
   import SettingsVaults from "./SettingsVaults.svelte";
   import { fontsFor, type FontId, type FontKind } from "../fonts/fonts";
-  import { isDark, THEMES, type ThemeId } from "../themes";
+  import { THEMES, type ThemeId } from "../themes";
   import Modal from "./Modal.svelte";
 
   let { app }: { app: Orchid } = $props();
@@ -268,13 +269,7 @@
       </div>
     {:else if isSwitch(row.id)}
       {@const id = row.id}
-      <button
-        class="switch"
-        role="switch"
-        aria-checked={values[id]}
-        aria-labelledby="setting-{row.id}"
-        onclick={() => save(id, { [id]: !values[id] })}
-      ></button>
+      <Switch on={values[id]} labelledby="setting-{row.id}" onclick={() => save(id, { [id]: !values[id] })} />
     {:else if row.id === "lineLength"}
       <div class="length">
         <span class="track">
@@ -291,17 +286,6 @@
       </div>
     {:else if row.id === "theme"}
       <FontSelect items={THEMES} value={app.theme} onpick={(id) => app.setTheme(id as ThemeId)} label={row.label} />
-    {:else if row.id === "matchSystem"}
-      <button
-        class="switch"
-        role="switch"
-        aria-checked={app.matchSystem}
-        aria-labelledby="setting-{row.id}"
-        onclick={() => app.setMatchSystem(!app.matchSystem)}
-      ></button>
-    {:else if row.id === "lightTheme" || row.id === "darkTheme"}
-      {@const side = row.id === "lightTheme" ? "light" : "dark"}
-      <FontSelect items={THEMES.filter((t) => isDark(t.id) === (side === "dark"))} value={app.systemThemes[side]} onpick={(id) => app.setSystemTheme(side, id as ThemeId)} label={row.label} />
     {:else if FONT_ROWS[row.id]}
       {@render fontSelect(FONT_ROWS[row.id]!, row.label)}
     {:else if row.id === "zoom"}
@@ -328,13 +312,7 @@
 {/snippet}
 
 {#snippet appearance()}
-  {@render setting(appearanceRow("matchSystem"))}
-  {#if app.matchSystem}
-    {@render setting(appearanceRow("lightTheme"))}
-    {@render setting(appearanceRow("darkTheme"))}
-  {:else}
-    {@render setting(appearanceRow("theme"))}
-  {/if}
+  {@render setting(appearanceRow("theme"))}
   <SettingsSample />
   <div class="font-table">
     {#each FONT_TABLE as line (line.kind)}
@@ -448,7 +426,7 @@
     /* app.css resolves --icon-size on :root; reset it here so icons stay fixed. */
     --icon-size: 16px;
     container-type: inline-size;
-    font-size: 15px;
+    font-size: var(--type-lg);
     top: var(--dialog-top);
     width: min(var(--dialog-width), 94vw);
     /* One height for every page, so switching pages doesn't resize it. */
@@ -530,7 +508,7 @@
   /* Selected as in the app's lists: a tint and bold. */
   .tabs [aria-selected="true"] {
     background: var(--accent-soft);
-    color: var(--h1);
+    color: var(--on-soft);
     font-weight: 600;
   }
   .tabs button :global(.icon) {
@@ -593,48 +571,17 @@
     }
   }
   .name {
-    font-size: 13.5px;
     white-space: nowrap;
   }
   .error {
     margin: -4px 0 8px;
     color: var(--danger);
-    font-size: 13.5px;
+    font-size: var(--type-md);
   }
   .none {
     margin: 40px 0;
     color: var(--fg-muted);
     text-align: center;
-  }
-  .switch {
-    position: relative;
-    width: 40px;
-    height: 24px;
-    flex-shrink: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 12px;
-    background: var(--soft-hover);
-    cursor: pointer;
-    transition: background 0.12s;
-  }
-  .switch::after {
-    content: "";
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform 0.12s;
-  }
-  .switch[aria-checked="true"] {
-    background: var(--accent);
-  }
-  .switch[aria-checked="true"]::after {
-    transform: translateX(16px);
   }
   /* As a font size's slider: the same track, the width beside it. */
   .length {
@@ -709,10 +656,9 @@
   }
   .shortcut.recording {
     background: var(--accent-soft);
-    color: var(--h1);
+    color: var(--on-soft);
   }
   .shortcut:focus-visible,
-  .switch:focus-visible,
   .clear:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;

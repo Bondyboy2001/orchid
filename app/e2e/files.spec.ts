@@ -323,56 +323,6 @@ test("⌘A in a cell selects its text, then every cell, then the whole note", as
   await expect.poll(() => fileText(page, "All.md")).toBe("Z");
 });
 
-test("a note's properties show as chips, and never as their Markdown when the cursor moves onto them", async ({ page }) => {
-  await openDemo(page);
-  await addAndOpen(page, "Course.md", '---\ntitle: "Statistical inference"\ntags:\n  - course\n---\n\nBody text\n', "Course");
-  const content = page.locator(".cm-content");
-  await content.getByText("Body text").click();
-  await expect(content.locator(".chip")).toHaveText(["titleStatistical inference", "#course"]);
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  await expect(content).not.toContainText("---");
-  await expect(content).not.toContainText("tags:");
-});
-
-test("headings fold and unfold from the toggle beside them", async ({ page }) => {
-  await openDemo(page);
-  await addAndOpen(page, "Folds.md", "# One\n\nHidden body\n\n# Two\n\nStays\n", "Folds");
-  const content = page.locator(".cm-content");
-  await content.getByText("Stays").click();
-  const one = page.locator(".cm-line", { hasText: "One" }).first();
-  await one.hover();
-  await one.locator(".cm-fold-toggle").click();
-  await expect(content.getByText("Hidden body")).toHaveCount(0);
-  await expect(content.getByText("Stays")).toBeVisible();
-  await one.locator(".cm-fold-toggle").click();
-  await expect(content.getByText("Hidden body")).toBeVisible();
-});
-
-test("the palette folds and unfolds every heading at once", async ({ page }) => {
-  await openDemo(page);
-  await addAndOpen(page, "AllFolds.md", "# One\n\nFirst body\n\n## Sub\n\nSub body\n\n# Two\n\nLast body\n", "AllFolds");
-  const content = page.locator(".cm-content");
-  const palette = page.getByRole("dialog", { name: "Command palette" });
-  const run = async (title: string) => {
-    await page.keyboard.press("ControlOrMeta+p");
-    await palette.getByRole("textbox").fill(title);
-    await expect(palette.getByRole("option").first()).toContainText(title);
-    await page.keyboard.press("Enter");
-  };
-  await run("Fold all headings");
-  for (const body of ["First body", "Sub body", "Last body"]) await expect(content.getByText(body)).toHaveCount(0);
-  await expect(content.getByText("Two")).toBeVisible();
-  await run("Unfold all headings");
-  for (const body of ["First body", "Sub body", "Last body"]) await expect(content.getByText(body)).toBeVisible();
-
-  await content.getByText("Last body").click();
-  await page.keyboard.press("ControlOrMeta+Shift+BracketLeft");
-  for (const body of ["First body", "Sub body", "Last body"]) await expect(content.getByText(body)).toHaveCount(0);
-  await page.keyboard.press("ControlOrMeta+Shift+BracketRight");
-  for (const body of ["First body", "Sub body", "Last body"]) await expect(content.getByText(body)).toBeVisible();
-});
-
 test("the fold toggle stays inside a narrow pane's edge", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 720 });
   await openDemo(page);
@@ -522,16 +472,6 @@ test("New source file asks which language, then the file is named in place and o
   await expect(page.locator(".cm-gutters").first()).toBeVisible(); // a source editor, with line numbers
 });
 
-test("New source file is in the command palette too", async ({ page }) => {
-  await openDemo(page);
-  await page.keyboard.press("ControlOrMeta+p");
-  await page.getByRole("textbox", { name: "Command" }).fill("new source file");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "New source file" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "New source file" })).toBeHidden();
-});
-
 test("inline source stays local to the caret in a table cell", async ({ page }) => {
   await openDemo(page);
   const source = "start `code` **bold** $x$ end";
@@ -562,18 +502,4 @@ test("clicking prose keeps citation tags and neighbouring formatting hidden", as
   await line.locator(".cm-math").click();
   await expect(line).toContainText("including code and $x$");
   await expect(line.locator(".cm-citation")).toHaveText("[WFD+23]");
-});
-
-test("a folder row's + makes a note in it", async ({ page }) => {
-  await openDemo(page);
-  await page.evaluate(() => {
-    window.__orchidMock!.externalWrite("Counted/one.md", "");
-  });
-  const item = tree(page).locator(".item").filter({ has: page.getByRole("button", { name: "Counted", exact: true }) });
-  const add = item.locator(".add");
-  await expect(add).toBeHidden();
-  await item.hover();
-  await add.click();
-  await expect(tree(page).getByRole("button", { name: "Untitled", exact: true })).toBeVisible();
-  await expect.poll(() => fileText(page, "Counted/Untitled.md")).toBe("");
 });

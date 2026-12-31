@@ -35,9 +35,17 @@ describe("orchid_help", () => {
   test("the instructions name every tool, and stay short", () => {
     const primer = orchidPrimer(true);
     const tools = [...copilotTools.matchAll(/^ {8}name: "(\w+)"/gm)].map((m) => m[1]);
-    expect(tools.length).toBeGreaterThan(15);
+    expect(tools.length).toBeGreaterThan(10);
     for (const tool of tools) expect(primer).toContain(`\`${tool}\``);
     expect(primer.length).toBeLessThan(5_600);
     expect(orchidPrimer(false)).not.toContain("orchid_help");
+  });
+
+  test("an agent that keeps tools' schemas in files is given them", () => {
+    const primer = orchidPrimer(true, "", true);
+    expect(primer).toContain('"name":"search_vault"');
+    expect(primer.length).toBeLessThan(11_500);
+    expect(orchidPrimer(true)).not.toContain('"name":"search_vault"');
+    expect(orchidPrimer(false, "", true)).not.toContain('"name":"search_vault"');
   });
 });

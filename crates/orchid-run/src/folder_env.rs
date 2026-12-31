@@ -10,7 +10,6 @@ use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use parking_lot::Mutex;
-use serde::Serialize;
 
 use crate::cargo_manifest::{CargoManifest, crate_manifest};
 use crate::imports::{Need, c_libraries, imports, is_python_stdlib, pip_name, pip_spec, top_level};
@@ -123,7 +122,7 @@ pub(crate) async fn ensure_code_env(
         return Ok(());
     }
     if let Some(title) = title_folder(folder, root) {
-        return ensure_title_env(&title, language, code, folder, path_env).await;
+        return ensure_title_env(&title, language, code, folder, path_env, &|| false).await;
     }
     if detect_code_deps(language, code, folder).is_empty() {
         return Ok(());
@@ -133,7 +132,7 @@ pub(crate) async fn ensure_code_env(
     if language == "rust" && target.join("Cargo.toml").is_file() {
         return Ok(());
     }
-    ensure_title_env(&target, language, code, folder, path_env).await
+    ensure_title_env(&target, language, code, folder, path_env, &|| false).await
 }
 
 pub(crate) async fn ensure_title_env(
@@ -142,8 +141,11 @@ pub(crate) async fn ensure_title_env(
     code: &str,
     folder: &Path,
     path_env: &OsStr,
+    stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), String> {
-    let _setup = SETUP.lock().await;
+    let Some(_setup) = setup_turn(stop).await else {
+        return Err("Stopped.".into());
+    };
     check_env_path(title, language)?;
     let ready = has_folder_env(title, language);
     if language == "python" {
@@ -151,14 +153,8 @@ pub(crate) async fn ensure_title_env(
             return Ok(());
         }
         let version = wanted_python(title).unwrap_or_else(|| PYTHON_VERSION.into());
-        return setup_python_locked(
-            title,
-            &version,
-            &folder_requirements(title),
-            path_env,
-            false,
-        )
-        .await;
+        let requirements = folder_requirements(title);
+        return setup_python_locked(title, &version, &requirements, path_env, stop).await;
     }
     let detected = detect_code_deps(language, code, folder);
     if !matches!(language, "c" | "cpp" | "julia" | "rust" | "r") {
@@ -203,8 +199,68 @@ fn wanted_python(folder: &Path) -> Option<String> {
 /// runs (or a setup beside a run) don't install into it at once.
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Find the nearest Python environment inside this vault.
+/// `SETUP` once it's free; None if `stop()` comes first.
+async fn setup_turn(
+    stop: &(dyn Fn() -> bool + Send + Sync),
+) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    let mut turn = std::pin::pin!(SETUP.lock());
+    loop {
+        tokio::select! {
+            guard = &mut turn => return Some(guard),
+            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                if stop() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// The nearest Python environment inside this vault.
 pub(crate) fn folder_python(file: &Path, root: &Path) -> Result<Option<PathBuf>, String> {
+    find_python(file, root).map_err(|folder| {
+        format!(
+            "The Python environment for ‘{}’ isn't on this machine yet.",
+            folder.display()
+        )
+    })
+}
+
+/// Make the environment `file`'s folder has on record (a version and its
+/// packages) but not on this machine, as when the vault came from another.
+pub(crate) async fn ensure_recorded_python(
+    file: &Path,
+    root: &Path,
+    path_env: &OsStr,
+    stop: &(dyn Fn() -> bool + Send + Sync),
+    notify: &(dyn Fn(String) + Send + Sync),
+) -> Result<(), String> {
+    if find_python(file, root).is_ok() {
+        return Ok(());
+    }
+    let Some(_setup) = setup_turn(stop).await else {
+        return Err("Stopped.".into());
+    };
+    // Again: another run may have made it meanwhile.
+    let Err(folder) = find_python(file, root) else {
+        return Ok(());
+    };
+    check_env_path(&folder, "python")?;
+    let version = wanted_python(&folder)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| valid_version(v))
+        .unwrap_or_else(|| PYTHON_VERSION.into());
+    notify(format!(
+        "Setting up the Python environment for ‘{}’…",
+        folder.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let requirements = folder_requirements(&folder);
+    setup_python_locked(&folder, &version, &requirements, path_env, stop).await
+}
+
+/// `folder_python`, or as the error the folder whose recorded environment
+/// isn't on this machine.
+fn find_python(file: &Path, root: &Path) -> Result<Option<PathBuf>, PathBuf> {
     let title = file.parent().and_then(|dir| title_folder(dir, root));
     let start = title.as_deref().or(file.parent()).unwrap_or(root);
     let root = title.as_deref().unwrap_or(root);
@@ -225,10 +281,7 @@ pub(crate) fn folder_python(file: &Path, root: &Path) -> Result<Option<PathBuf>,
         let has_version =
             managed.join(PYTHON_VERSION_FILE).is_file() || folder.join(".python-version").is_file();
         if has_version && recorded {
-            return Err(format!(
-                "Set up the Python environment for ‘{}’ on this machine first.",
-                folder.display()
-            ));
+            return Err(folder.to_path_buf());
         }
     }
     Ok(None)
@@ -247,15 +300,6 @@ fn valid_version(version: &str) -> bool {
                         && parts.next().is_none()
                 })
         })
-}
-
-/// The major.minor of `folder`'s managed or `.venv` Python, if it has one.
-fn folder_python_version(folder: &Path) -> Option<String> {
-    let version = python_version(&env_dir(folder, "python"))
-        .or_else(|| python_version(&folder.join(".venv")))?;
-    let minor: Vec<&str> = version.split('.').take(2).collect();
-    let minor = minor.join(".");
-    valid_version(&minor).then_some(minor)
 }
 
 /// Every file with one of `exts` under `dir`, hidden folders (`.venv`,
@@ -283,30 +327,11 @@ fn files_under(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_notebook(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("notebook"))
-}
-
-fn sources<'a>(files: &'a [PathBuf], language: &'a str) -> impl Iterator<Item = String> + 'a {
-    files.iter().flat_map(move |file| {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return Vec::new();
-        };
-        if is_notebook(file) {
-            crate::notebook::convert::code_cells(&text, language).collect()
-        } else {
-            vec![text]
-        }
-    })
-}
-
 /// Module names the files themselves provide: a sibling `game.py`, a
 /// package folder holding `__init__.py`. Importing one needs no package.
 fn local_modules(files: &[PathBuf]) -> HashSet<String> {
     let mut local: HashSet<String> = files
         .iter()
-        .filter(|file| !is_notebook(file))
         .filter_map(|f| f.file_stem()?.to_str())
         .map(str::to_owned)
         .collect();
@@ -369,88 +394,21 @@ fn python_file_imports(file: &Path) -> Vec<Need> {
     parsed
 }
 
-/// What `files` import that isn't the standard library or one of
-/// `local`'s own modules, by module name (pins kept).
-fn external_needs(language: &str, files: &[PathBuf], local: &HashSet<String>) -> Vec<Need> {
+/// What the Python `files` import that isn't the standard library or one
+/// of `local`'s own modules, by module name (pins kept).
+fn external_needs(files: &[PathBuf], local: &HashSet<String>) -> Vec<Need> {
     let mut needs: Vec<Need> = Vec::new();
-    let mut push = |need: Need| {
+    for need in files.iter().flat_map(|file| python_file_imports(file)) {
         let top = top_level(&need.name);
-        if (language == "python" && is_python_stdlib(top)) || local.contains(top) {
-            return;
+        if is_python_stdlib(top) || local.contains(top) {
+            continue;
         }
         match needs.iter_mut().find(|n| n.name == need.name) {
             Some(have) => have.pin = have.pin.take().or(need.pin),
             None => needs.push(need),
         }
-    };
-    for file in files {
-        if language == "python" && !is_notebook(file) {
-            for need in python_file_imports(file) {
-                push(need);
-            }
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        if is_notebook(file) {
-            for code in crate::notebook::convert::code_cells(&text, language) {
-                for need in imports(language, &code) {
-                    push(need);
-                }
-            }
-        } else {
-            for need in imports(language, &text) {
-                push(need);
-            }
-        }
     }
     needs
-}
-
-/// External libraries detected from `#include <...>` lines in C/C++ `files`.
-fn detected_c_libraries(language: &str, files: &[PathBuf]) -> Vec<String> {
-    let mut libs: Vec<String> = Vec::new();
-    for code in sources(files, language) {
-        for lib in c_libraries(&code) {
-            if !libs.contains(&lib) {
-                libs.push(lib);
-            }
-        }
-    }
-    libs
-}
-
-/// The packages the `language` files under `folder` import that aren't
-/// the standard library or the folder's own modules, one per entry
-/// (pip specs for Python): what setting up `folder`'s environment should
-/// install without being asked (`pygame` for the Alien Invasion project,
-/// `DataFrames` for a Julia folder, `rand` for a Rust folder).
-fn detected_packages(folder: &Path, language: &str) -> Vec<String> {
-    let Some(env) = languages::environment(language) else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    let extensions = [env.sources, env.headers, &["notebook"]].concat();
-    files_under(folder, &extensions, &mut files);
-    files.sort();
-    if matches!(language, "c" | "cpp") {
-        return detected_c_libraries(language, &files);
-    }
-    let local = local_modules(&files);
-    let needs = external_needs(language, &files, &local);
-    let mut specs: Vec<String> = needs
-        .iter()
-        .map(|n| {
-            if language == "python" {
-                pip_spec(n)
-            } else {
-                n.name.clone()
-            }
-        })
-        .collect();
-    specs.dedup();
-    specs
 }
 
 /// Where a folder environment keeps its package list: inside its hidden
@@ -614,52 +572,7 @@ fn installed_packages(folder: &Path, language: &str) -> Vec<String> {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect(),
-        _ => folder_requirements(folder)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    }
-}
-
-/// A folder environment's settings, for the setup dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct FolderEnv {
-    /// Its version, edition or standard; empty for a language without one.
-    pub version: String,
-    /// Its packages, one per line, the `detected` ones worked in.
-    pub packages: String,
-    /// The packages its files import.
-    pub detected: Vec<String>,
-    /// Whether there is an environment already.
-    pub configured: bool,
-}
-
-pub fn env_settings(folder: &Path, language: &str) -> FolderEnv {
-    let version = match language {
-        "julia" | "r" => String::new(),
-        "rust" => CargoManifest::read(&rust_project(folder).join("Cargo.toml")).edition,
-        "c" | "cpp" => std::fs::read_to_string(env_dir(folder, language).join("std.txt"))
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| c_standard(language).into()),
-        _ => match wanted_python(folder).unwrap_or_default().trim() {
-            "" => folder_python_version(folder).unwrap_or_else(|| PYTHON_VERSION.into()),
-            version => version.into(),
-        },
-    };
-    let detected = detected_packages(folder, language);
-    let existing = installed_packages(folder, language);
-    let packages = merge_requirements(&existing.join("\n"), &detected);
-    let configured = has_folder_env(folder, language);
-    FolderEnv {
-        version,
-        packages: packages.trim().to_owned(),
-        detected,
-        configured,
+        _ => Vec::new(),
     }
 }
 
@@ -874,6 +787,7 @@ pub async fn ensure_run_python(
     {
         return Ok(());
     }
+    ensure_recorded_python(file, root, path_env, stop, notify).await?;
     // A manim scene renders through its own programs, not this.
     if std::fs::read_to_string(file).is_ok_and(|code| crate::run::is_manim(&code)) {
         return Ok(());
@@ -887,7 +801,7 @@ pub async fn ensure_run_python(
     let title = title_folder(folder, root);
     let mut files = Vec::new();
     if let Some(dir) = &title {
-        ensure_title_env(dir, "python", "", folder, path_env).await?;
+        ensure_title_env(dir, "python", "", folder, path_env, stop).await?;
     } else {
         files_under(folder, &["py"], &mut files);
     }
@@ -915,11 +829,13 @@ pub async fn ensure_run_python(
             }
         }
     }
-    let needs = external_needs("python", &files, &local);
+    let needs = external_needs(&files, &local);
     if needs.is_empty() {
         return Ok(());
     }
-    let _setup = SETUP.lock().await;
+    let Some(_setup) = setup_turn(stop).await else {
+        return Ok(());
+    };
     let legacy_env = env_root.join(".venv");
     let env = if venv_python(&legacy_env).is_file() {
         legacy_env
@@ -1014,12 +930,50 @@ pub async fn ensure_run_python(
     Ok(())
 }
 
+/// Empty the Python environment at `env`, but for what it has on record.
+fn clear_python(env: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(env)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == PYTHON_VERSION_FILE || name == REQUIREMENTS {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    // Goes only if it's empty.
+    let _ = std::fs::remove_dir(env);
+    Ok(())
+}
+
+/// Make `folder`'s Python environment and install `requirements` into it. One
+/// that can't be finished is taken away again, its record kept, so the next
+/// run makes it afresh.
 async fn setup_python_locked(
     folder: &Path,
     version: &str,
     requirements: &str,
     path_env: &OsStr,
-    migrate: bool,
+    stop: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<(), String> {
+    let env = env_dir(folder, "python");
+    let had = venv_python(&env).is_file();
+    let done = fill_python(folder, version, requirements, path_env, stop).await;
+    if done.is_err() && !had && env.is_dir() {
+        clear_python(&env).map_err(|e| e.to_string())?;
+    }
+    done
+}
+
+async fn fill_python(
+    folder: &Path,
+    version: &str,
+    requirements: &str,
+    path_env: &OsStr,
+    stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), String> {
     let version = version.trim();
     if !valid_version(version) {
@@ -1030,11 +984,10 @@ async fn setup_python_locked(
     let python = venv_python(&env);
     let version_file = env.join(PYTHON_VERSION_FILE);
     let requirements_file = env.join(REQUIREMENTS);
-    let legacy_req = folder.join("requirements.txt");
     let path_arg = folder.to_string_lossy();
     let env_arg = env.to_string_lossy();
     let python_arg = python.to_string_lossy();
-    for path in [&env, &version_file, &requirements_file, &legacy_req] {
+    for path in [&env, &version_file, &requirements_file] {
         refuse_link(path)?;
     }
 
@@ -1049,6 +1002,11 @@ async fn setup_python_locked(
         if let Some(parent) = env.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        // Not `--clear`: uv refuses a folder with only a record in it, and
+        // the record has to outlast a setup that fails.
+        if env.is_dir() {
+            clear_python(&env).map_err(|e| e.to_string())?;
+        }
         command(
             &uv,
             &[
@@ -1056,13 +1014,13 @@ async fn setup_python_locked(
                 &path_arg,
                 "venv",
                 "--quiet",
-                "--clear",
+                "--allow-existing",
                 "--python",
                 version,
                 &env_arg,
             ],
             path_env,
-            &|| false,
+            stop,
         )
         .await?;
     }
@@ -1097,11 +1055,8 @@ async fn setup_python_locked(
     if !trimmed.is_empty() {
         install.extend(["--requirement", &requirements_arg]);
     }
-    command(&uv, &install, path_env, &|| false).await?;
+    command(&uv, &install, path_env, stop).await?;
     orchid_api::fs::write_whole(&requirements_file, recorded).map_err(|e| e.to_string())?;
-    if migrate {
-        let _ = std::fs::remove_file(&legacy_req);
-    }
     orchid_api::fs::write_whole(&version_file, format!("{version}\n")).map_err(|e| e.to_string())
 }
 
@@ -1373,21 +1328,9 @@ async fn setup_folder_c(
     orchid_api::fs::write_whole(&dir.join("flags.txt"), flag_text).map_err(|e| e.to_string())
 }
 
-/// Set up `folder`'s environment for `language` (`python`, `julia`, `r`,
-/// `rust`, `c`, or `cpp`) under `.orchid/envs/<language>`.
-pub async fn setup_folder_env(
-    folder: &Path,
-    language: &str,
-    version: &str,
-    packages: &str,
-    path_env: &OsStr,
-) -> Result<(), String> {
-    let _setup = SETUP.lock().await;
-    check_env_path(folder, language)?;
-    setup_locked(folder, language, version, packages, path_env).await
-}
-
-/// `setup_folder_env`, with `SETUP` held and the path checked.
+/// Set up `folder`'s environment for `language` (`julia`, `r`, `rust`, `c`
+/// or `cpp`) under `.orchid/envs/<language>`, with `SETUP` held and the
+/// path checked.
 async fn setup_locked(
     folder: &Path,
     language: &str,
@@ -1399,8 +1342,7 @@ async fn setup_locked(
         "julia" => setup_folder_julia(folder, packages, path_env).await,
         "r" => setup_folder_r(folder, packages, path_env).await,
         "rust" => setup_folder_rust(folder, version, packages, path_env).await,
-        "c" | "cpp" => setup_folder_c(folder, language, version, packages, path_env).await,
-        _ => setup_python_locked(folder, version, packages, path_env, true).await,
+        _ => setup_folder_c(folder, language, version, packages, path_env).await,
     }
 }
 
@@ -1538,7 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn detected_packages_skip_the_standard_library_and_own_modules() {
+    fn python_packages_skip_the_standard_library_and_own_modules() {
         let tmp = tempfile::tempdir().unwrap();
         let game = tmp.path().join("Alien invasion");
         std::fs::create_dir_all(&game).unwrap();
@@ -1557,8 +1499,12 @@ mod tests {
         let venv_lib = game.join(".venv/lib/python3.13/site-packages");
         std::fs::create_dir_all(&venv_lib).unwrap();
         std::fs::write(venv_lib.join("hidden.py"), "import requests\n").unwrap();
+        let mut files = Vec::new();
+        files_under(&game, &["py"], &mut files);
+        files.sort();
+        let needs = external_needs(&files, &local_modules(&files));
         assert_eq!(
-            detected_packages(&game, "python"),
+            needs.iter().map(pip_spec).collect::<Vec<_>>(),
             ["pygame", "pillow", "numpy==1.26.*"]
         );
     }
@@ -1588,104 +1534,40 @@ mod tests {
     }
 
     #[test]
-    fn setup_combines_chapter_cells_and_sources_by_language() {
+    fn a_runs_packages_skip_the_standard_library_and_own_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let title = vault_dir(&tmp, "Books/Stats");
-        let chapter = title.join("Week 1");
-        std::fs::create_dir_all(&chapter).unwrap();
-        script(&chapter, "helpers.py", "import numpy\n");
-        script(
-            &chapter,
-            "pandas.notebook",
-            "import prose\n```py\nimport helpers, pandas, numpy\n```\n~~~cpp\n#include <fmt/core.h>\n~~~\n```rust\nuse rand::Rng;\n```\n",
-        );
-        assert_eq!(detected_packages(&title, "python"), ["numpy", "pandas"]);
-        assert_eq!(detected_packages(&title, "cpp"), ["fmt"]);
-        assert_eq!(detected_packages(&title, "rust"), ["rand"]);
-        assert!(detected_packages(&title, "c").is_empty());
-    }
-
-    #[test]
-    fn detected_julia_and_r_packages_skip_base_and_own_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let folder = vault_dir(&tmp, "stats");
-        script(
-            &folder,
-            "analysis.jl",
-            "using DataFrames, CSV\nusing Base.Threads\nusing Helper\n",
-        );
-        script(&folder, "Helper.jl", "module Helper\nend\n");
-        script(&folder, "plots.jl", "import Plots\n");
-        script(
-            &folder,
-            "analysis.R",
-            "library(ggplot2)\nlibrary(stats)\nx <- dplyr::filter(y)\n",
-        );
-        assert_eq!(
-            detected_packages(&folder, "julia"),
-            ["DataFrames", "CSV", "Plots"]
-        );
-        assert_eq!(detected_packages(&folder, "r"), ["ggplot2", "dplyr"]);
-    }
-
-    #[test]
-    fn recorded_python_packages_live_in_the_venv() {
-        let tmp = tempfile::tempdir().unwrap();
-        let game = vault_dir(&tmp, "game");
-        script(&game, "alien.py", "import pygame\n");
-        let venv = env_dir(&game, "python");
-        std::fs::create_dir_all(&venv).unwrap();
-        std::fs::write(venv.join(REQUIREMENTS), "pygame\n").unwrap();
-        let FolderEnv {
-            version,
-            packages,
-            detected,
-            configured,
-        } = env_settings(&game, "python");
-        assert_eq!(version, "3.13");
-        assert_eq!(packages, "pygame");
-        assert_eq!(detected, ["pygame"]);
-        assert!(!configured);
-    }
-
-    #[test]
-    fn detected_rust_c_and_cpp_packages_and_removal() {
-        let tmp = tempfile::tempdir().unwrap();
-        let folder = vault_dir(&tmp, "native");
-        script(
-            &folder,
-            "main.rs",
-            "use std::io;\nuse rand::Rng;\nuse helper::foo;\n",
-        );
-        script(&folder, "helper.rs", "pub fn foo() {}\n");
-        script(
-            &folder,
-            "prog.c",
-            "#include <stdio.h>\n#include <sqlite3.h>\n#include <pthread.h>\n",
-        );
-        script(
-            &folder,
-            "app.cpp",
-            "#include <iostream>\n#include <Eigen/Dense>\n#include <fmt/core.h>\n",
-        );
-        assert_eq!(detected_packages(&folder, "rust"), ["rand"]);
-        assert_eq!(detected_packages(&folder, "c"), ["sqlite3", "-lpthread"]);
-        assert_eq!(detected_packages(&folder, "cpp"), ["eigen3", "fmt"]);
-
-        let rust = env_settings(&folder, "rust");
-        assert_eq!(rust.version, "2024");
-        assert_eq!(rust.packages, "rand");
-        assert!(!rust.configured);
-
-        let c_dir = env_dir(&folder, "c");
-        std::fs::create_dir_all(&c_dir).unwrap();
-        std::fs::write(c_dir.join("std.txt"), "c23\n").unwrap();
-        std::fs::write(c_dir.join("packages.txt"), "-lm\n").unwrap();
-        std::fs::write(c_dir.join("flags.txt"), "-lm\n").unwrap();
-        let c = env_settings(&folder, "c");
-        assert_eq!(c.version, "c23");
-        assert!(c.packages.contains("-lm") && c.packages.contains("sqlite3"));
-        assert!(c.configured);
+        let folder = tmp.path();
+        script(folder, "helper.rs", "");
+        script(folder, "Helper.jl", "");
+        for (language, code, want) in [
+            (
+                "rust",
+                "use std::io;\nuse rand::Rng;\nuse helper::foo;\n",
+                &["rand"][..],
+            ),
+            (
+                "julia",
+                "using DataFrames, CSV\nusing Base.Threads\nusing Helper\n",
+                &["DataFrames", "CSV"],
+            ),
+            (
+                "r",
+                "library(ggplot2)\nlibrary(stats)\nx <- dplyr::filter(y)\n",
+                &["ggplot2", "dplyr"],
+            ),
+            (
+                "c",
+                "#include <stdio.h>\n#include <sqlite3.h>\n#include <pthread.h>\n",
+                &["sqlite3", "-lpthread"],
+            ),
+            (
+                "cpp",
+                "#include <iostream>\n#include <Eigen/Dense>\n#include <fmt/core.h>\n",
+                &["eigen3", "fmt"],
+            ),
+        ] {
+            assert_eq!(detect_code_deps(language, code, folder), want, "{language}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1705,6 +1587,66 @@ mod tests {
         .unwrap();
         assert!(!vault.join(".venv").exists());
         assert!(!vault.join("requirements.txt").exists());
+    }
+
+    /// A folder that came from another machine with only its record. The uv
+    /// here is a script: its `venv` refuses what the real one does, and its
+    /// `pip` fails or hangs while `mode` says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recorded_environment_is_made_again_after_a_failure_or_a_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = vault_dir(&tmp, "bin");
+        let mode = bin.join("mode");
+        let uv = script(
+            &bin,
+            "uv",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 *' venv '*) for dir; do :; done\n\
+                 case \"$*\" in *--clear*) [ -e \"$dir\" ] && [ ! -e \"$dir/pyvenv.cfg\" ] && exit 2;; esac\n\
+                 mkdir -p \"$dir/bin\"; touch \"$dir/bin/python\" \"$dir/pyvenv.cfg\";;\n\
+                 *) case \"$(cat '{}')\" in fail) echo offline; exit 1;; hang) exec sleep 60;; esac;;\n\
+                 esac\n",
+                mode.display()
+            ),
+        );
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env =
+            std::env::join_paths([&bin, Path::new("/bin"), Path::new("/usr/bin")]).unwrap();
+        let vault = vault_dir(&tmp, "vault");
+        for folder in ["Books/X", "plain"] {
+            let folder = vault.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = script(&folder, "a.py", "print(1)\n");
+            let env = env_dir(&folder, "python");
+            std::fs::create_dir_all(&env).unwrap();
+            std::fs::write(env.join(PYTHON_VERSION_FILE), "3.13\n").unwrap();
+            std::fs::write(env.join(REQUIREMENTS), "torch\n").unwrap();
+            let run = async |now: &str, stop: &(dyn Fn() -> bool + Send + Sync)| {
+                std::fs::write(&mode, now).unwrap();
+                ensure_recorded_python(&file, &vault, &path_env, stop, &|_| {}).await
+            };
+            let left = || {
+                let mut names: Vec<_> = std::fs::read_dir(&env)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                names.sort();
+                names
+            };
+            let record = [REQUIREMENTS, PYTHON_VERSION_FILE];
+            assert_eq!(run("fail", &|| false).await.unwrap_err(), "offline");
+            assert_eq!(left(), record);
+            let began = std::time::Instant::now();
+            assert_eq!(run("hang", &|| true).await.unwrap_err(), "Stopped.");
+            assert!(began.elapsed().as_secs() < 30);
+            assert_eq!(left(), record);
+            run("work", &|| false).await.unwrap();
+            assert!(venv_python(&env).is_file());
+            let kept = std::fs::read_to_string(env.join(REQUIREMENTS)).unwrap();
+            assert_eq!(kept, "torch\n");
+        }
     }
 
     /// Needs the network (and uv or a Python with pip): a script importing
@@ -1747,9 +1689,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let folder = vault_dir(&tmp, "books");
         let path = std::env::var_os("PATH").unwrap();
-        setup_folder_env(&folder, "julia", "", "", &path)
-            .await
-            .unwrap();
+        setup_locked(&folder, "julia", "", "", &path).await.unwrap();
         assert!(has_folder_env(&folder, "julia"));
         assert!(env_dir(&folder, "julia").join("Project.toml").is_file());
         assert!(!folder.join("Project.toml").exists());
@@ -1766,7 +1706,7 @@ mod tests {
         let path_env = std::env::var_os("PATH").unwrap_or_default();
 
         let julia_folder = vault_dir(&tmp, "julia-proj");
-        setup_folder_env(&julia_folder, "julia", "", "Crayons\n", &path_env)
+        setup_locked(&julia_folder, "julia", "", "Crayons\n", &path_env)
             .await
             .unwrap();
         let project = env_dir(&julia_folder, "julia").join("Project.toml");
@@ -1775,7 +1715,7 @@ mod tests {
         assert!(!julia_folder.join("Project.toml").exists());
 
         let r_folder = vault_dir(&tmp, "r-proj");
-        setup_folder_env(&r_folder, "r", "", "crayon\n", &path_env)
+        setup_locked(&r_folder, "r", "", "crayon\n", &path_env)
             .await
             .unwrap();
         assert!(env_dir(&r_folder, "r").join("crayon").is_dir());
@@ -1825,8 +1765,6 @@ mod tests {
                 .await
                 .is_empty()
         );
-        let key = (python.clone(), cwd.to_path_buf(), mod_name.to_owned());
-        assert!(FOUND_PYTHON_MODS.lock().contains_key(&key));
 
         // Second lookup hits cache with the local module still present.
         assert!(
@@ -1839,6 +1777,5 @@ mod tests {
         std::fs::remove_file(&mod_file).unwrap();
         let missing = missing_needs(&python, &needs, cwd, &path_env).await;
         assert_eq!(missing, needs);
-        assert!(!FOUND_PYTHON_MODS.lock().contains_key(&key));
     }
 }

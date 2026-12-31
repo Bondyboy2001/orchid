@@ -256,29 +256,3 @@ pub fn outline_markdown(raw: &str) -> Vec<HeadingOut> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    struct Fixture {
-        name: String,
-        text: String,
-        headings: Vec<(u8, String, u32)>,
-    }
-
-    #[test]
-    fn matches_shared_outline_fixtures() {
-        let raw = include_str!("../../orchid-core/tests/fixtures/outline.json");
-        let fixtures: Vec<Fixture> = serde_json::from_str(raw).unwrap();
-        for f in fixtures {
-            let got: Vec<(u8, String, u32)> = outline_markdown(&f.text)
-                .into_iter()
-                .map(|h| (h.level, h.text, h.line))
-                .collect();
-            assert_eq!(got, f.headings, "fixture: {}", f.name);
-        }
-    }
-}

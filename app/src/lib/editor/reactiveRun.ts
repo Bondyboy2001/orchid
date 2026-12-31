@@ -9,7 +9,7 @@ import { type GraphCell, plan } from "../state/reactive";
 import { cellIdsByStart, keepPlaces, languageOfBlocks, reseed } from "./cells";
 import { cellHooks, type CellHooks } from "./cellsShown";
 import { type CodeBlock, codeBlocks } from "./codeBlocks";
-import { cellMagic, writefileModule } from "../notebook/cellMagic";
+import { cellMagic, namesCrate, packageCrate, writefileModule } from "../notebook/cellMagic";
 
 /** How many times the cells are analysed, at most, when their code changes
  *  while they're analysed. */
@@ -55,6 +55,7 @@ const graphOf = (blocks: readonly CodeBlock[], hooks: CellHooks, language: strin
   blocks.filter((b) => hooks.runs(b.language) && canonicalLanguage(b.language) === language);
 
 const WRITEFILE_PREFIX = "\0writefile:";
+const PACKAGE_PREFIX = "\0package:";
 
 /** Analyze slider defaults for cache reuse. Files don't execute, and an
  *  intentional failure can use earlier names without defining new ones. */
@@ -71,6 +72,12 @@ async function analyzeBlocks(analyze: NonNullable<CellHooks["analyze"]>, languag
     if (header?.writesFile) return "";
     return withSliderValues(header ? code.slice(header.body) : code, language, {});
   });
+  // A Rust cell uses the `%%package`s it names; so does one of a package's
+  // cells, and what the cells above it wrote of that package.
+  const crates = headers.map((h) => (language === "rust" ? packageCrate(h?.packageName) : null));
+  const allCrates = [...new Set(crates.filter((c) => c !== null))];
+  const cratesUsed = (i: number) =>
+    allCrates.filter((c) => c === crates[i] || namesCrate(codes[i], c)).map((c) => PACKAGE_PREFIX + c);
   const found = await analyze(language, sources);
   const known = new Map<string, Symbols | null>();
   codes.forEach((code, i) => {
@@ -78,7 +85,9 @@ async function analyzeBlocks(analyze: NonNullable<CellHooks["analyze"]>, languag
     const header = headers[i];
     if (header && symbols) {
       const mod = modFor[i];
-      known.set(code, { defines: mod ? [WRITEFILE_PREFIX + mod] : [], uses: symbols.uses, builtins: symbols.builtins, imports: false });
+      const crate = crates[i];
+      const defines = mod ? [WRITEFILE_PREFIX + mod] : crate ? [PACKAGE_PREFIX + crate] : [];
+      known.set(code, { defines, uses: [...symbols.uses, ...cratesUsed(i)], builtins: symbols.builtins, imports: false });
       return;
     }
     if (symbols?.importedModules?.length && writtenMods.size && language === "python") {
@@ -88,7 +97,8 @@ async function analyzeBlocks(analyze: NonNullable<CellHooks["analyze"]>, languag
         return;
       }
     }
-    known.set(code, symbols);
+    const used = symbols ? cratesUsed(i) : [];
+    known.set(code, symbols && used.length ? { ...symbols, uses: [...symbols.uses, ...used] } : symbols);
   });
   return known;
 }

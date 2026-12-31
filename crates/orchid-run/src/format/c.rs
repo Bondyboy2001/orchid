@@ -51,8 +51,9 @@ pub(super) fn in_function(code: &str, indent: &str) -> String {
 }
 
 /// The cell of `in_function` as clang-format printed it, and the indent it
-/// gave the function's body, which comes off each line (a `#define`'s later
-/// lines aside: theirs is their own).
+/// gave the function's body, which comes off each line (aside from the later
+/// lines of a `#define`, and of a comment that starts at the margin as one
+/// between directives does: theirs is their own).
 pub(super) fn out_of_function(out: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = out.lines().collect();
     let only = |mark: &str| {
@@ -62,20 +63,31 @@ pub(super) fn out_of_function(out: &str) -> Option<(String, String)> {
     let (start, end) = (only(CELL_START)?, only(CELL_END)?);
     let indent = &lines[start][..lines[start].len() - lines[start].trim_start().len()];
     let mut continued = false;
+    let mut comment = false;
     let body: Vec<&str> = lines
         .get(start + 1..end)?
         .iter()
         .map(|&l| {
             let inside = continued;
             continued = (inside || l.trim_start().starts_with('#')) && l.ends_with('\\');
-            if inside {
+            if comment {
+                comment = !l.contains("*/");
+                l
+            } else if inside {
                 l
             } else {
+                comment = !l.starts_with(indent) && opens_comment(l);
                 l.strip_prefix(indent).unwrap_or(l)
             }
         })
         .collect();
     Some((body.join("\n") + "\n", indent.to_string()))
+}
+
+/// Whether a comment starts on `line` and goes on below it.
+fn opens_comment(line: &str) -> bool {
+    line.rfind("/*")
+        .is_some_and(|at| !line[at + 2..].contains("*/") && !line[..at].contains("//"))
 }
 
 /// The indent last found for a function's body, by clang-format's arguments
@@ -96,7 +108,12 @@ pub(super) async fn clang_cell(
 ) -> Result<String, String> {
     let spare = &inner.clang_spare;
     let indents = &inner.clang_indents;
-    let last = indents.lock().get(args).cloned();
+    // The house style's is two spaces: one an odd cell came back with, at the
+    // same time, isn't the others'.
+    let house = args.iter().any(|a| a == CELL_STYLE);
+    let last = (!house)
+        .then(|| indents.lock().get(args).cloned())
+        .flatten();
     let mut indent = last.unwrap_or_else(|| "  ".to_string());
     for _ in 0..2 {
         let wrapped = in_function(code, &indent);

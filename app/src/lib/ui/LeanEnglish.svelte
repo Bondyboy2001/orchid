@@ -20,7 +20,9 @@
     <div class="busy" class:delayed={reading.old} role="status" aria-label="Translating"><span class="orbit"></span></div>
   {/if}
   <section class="english" class:stale={reading.running && reading.old} aria-label="In English" aria-busy={reading.running}>
-    {#if reading.error}
+    {#if reading.error && /“?lean”? isn't installed/.test(reading.error)}
+      <p class="notice">Reading a file in English needs Lean, which isn't installed.</p>
+    {:else if reading.error}
       <p class="notice">Couldn't read this file.</p>
       <pre>{reading.error}</pre>
     {:else if !reading.text}

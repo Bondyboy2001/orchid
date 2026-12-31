@@ -2,12 +2,13 @@ import { CompletionContext, type CompletionResult, insertCompletionText } from "
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MockBackend } from "../ipc/mock";
 import { headingCompletion, hoverLinks, type LinkHover, linkAt, tagCompletion, wikilinkCompletion } from "./links";
 import { subpathLine } from "../state/navigation";
 import { obsidian } from "./syntax";
-import { parsed } from "./testing";
+import { HOLD_MS } from "./previewKey";
+import { holdPreviewKey, letGoPreviewKey, parsed } from "./testing";
 
 const stateOf = (doc: string, cursor = doc.length) =>
   parsed(
@@ -322,6 +323,9 @@ describe("tag completion", () => {
 });
 
 describe("hoverLinks", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
   function mount(doc = "see [[Note]]", enabled = () => true) {
     const events: (LinkHover | null)[] = [];
     const parent = document.createElement("div");
@@ -349,18 +353,18 @@ describe("hoverLinks", () => {
     return { view, img, events, move, destroy };
   }
 
-  test("only previews an embedded image while Option/Alt is held over it", () => {
+  test("only previews an embedded image while ⌘ is held over it", () => {
     const { img, events, move, destroy } = mount();
     try {
       move(img);
-      move(img, { metaKey: true, ctrlKey: true });
+      move(img, { altKey: true });
       expect(events).toEqual([]);
 
-      move(img, { altKey: true });
+      holdPreviewKey();
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ link: { kind: "wiki", target: "figure.png" }, image: true, immediate: true });
 
-      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+      letGoPreviewKey();
       expect(events).toHaveLength(2);
       expect(events[1]).toBeNull();
     } finally {
@@ -368,17 +372,17 @@ describe("hoverLinks", () => {
     }
   });
 
-  test("opens when Option/Alt is pressed while already hovering an image, even without editor focus", () => {
+  test("opens when ⌘ is pressed while already hovering an image, even without editor focus", () => {
     const { img, events, move, destroy } = mount();
     try {
       move(img);
       expect(events).toEqual([]);
 
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true }));
+      holdPreviewKey();
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ link: { kind: "wiki", target: "figure.png" }, image: true, immediate: true });
 
-      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+      letGoPreviewKey();
       expect(events[1]).toBeNull();
     } finally {
       destroy();
@@ -389,44 +393,47 @@ describe("hoverLinks", () => {
     let on = true;
     const { view, img, events, move, destroy } = mount("plain", () => on);
     try {
-      move(img, { altKey: true });
+      move(img);
+      holdPreviewKey();
       expect(events).toHaveLength(1);
 
-      move(view.contentDOM, { altKey: true });
+      move(view.contentDOM, { metaKey: true });
       expect(events[1]).toBeNull();
 
-      move(img, { altKey: true });
+      view.contentDOM.append(img); // the editor has tidied it away
+      move(img, { metaKey: true });
       expect(events).toHaveLength(3);
       view.contentDOM.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
       expect(events[3]).toBeNull();
 
       on = false;
-      move(img, { altKey: true });
+      move(img, { metaKey: true });
       expect(events).toHaveLength(4);
     } finally {
       destroy();
     }
   });
 
-  test("only previews links while Option/Alt is held over them", () => {
+  test("only previews links while ⌘ is held over them", () => {
     const { view, events, move, destroy } = mount("see [[Note]]");
     view.posAtCoords = () => 6;
     view.coordsAtPos = () => ({ left: 10, right: 40, top: 20, bottom: 36 });
     try {
       move(view.contentDOM);
-      move(view.contentDOM, { metaKey: true, ctrlKey: true });
+      move(view.contentDOM, { altKey: true });
       expect(events).toEqual([]);
 
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", altKey: true }));
+      holdPreviewKey();
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ link: { kind: "wiki", target: "Note" }, immediate: true });
       expect(events[0]?.image).toBeUndefined();
 
-      window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt" }));
+      letGoPreviewKey();
       expect(events).toHaveLength(2);
       expect(events[1]).toBeNull();
 
-      move(view.contentDOM, { altKey: true });
+      move(view.contentDOM, { metaKey: true });
+      vi.advanceTimersByTime(HOLD_MS);
       expect(events).toHaveLength(3);
       expect(events[2]).toMatchObject({ link: { kind: "wiki", target: "Note" }, immediate: true });
     } finally {

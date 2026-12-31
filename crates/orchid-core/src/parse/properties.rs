@@ -9,6 +9,17 @@ pub(crate) fn extract(yaml: &str) -> (Vec<String>, Vec<String>) {
     {
         return (Vec::new(), Vec::new());
     }
+    // `link: [text](path)` isn't YAML, and would take the tags down with it.
+    let kept: String;
+    let yaml = if yaml.contains("](") {
+        kept = yaml
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("]("))
+            .collect();
+        &kept
+    } else {
+        yaml
+    };
     let Ok(map) = serde_yaml_ng::from_str::<serde_yaml_ng::Mapping>(yaml) else {
         return (Vec::new(), Vec::new());
     };
@@ -82,5 +93,7 @@ mod tests {
         let (aliases, tags) = extract("alias: Solo\ntag: [x, 2024]");
         assert_eq!(aliases, vec!["Solo"]);
         assert_eq!(tags, vec!["x", "2024"]);
+        let (_, tags) = extract("link: [a.pdf](.pdf/a.pdf)\ntags: [x]");
+        assert_eq!(tags, vec!["x"]);
     }
 }

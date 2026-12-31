@@ -124,11 +124,16 @@ export function citationMarks(doc: Text, from: number, to: number) {
     const entry = entries.get(key);
     if (!entry || (entry.from === from && entry.first === undefined)) continue;
     const start = from + 1 + part.index;
-    const title = entry.from === from ? "Back to citation" : entry.text;
-    const mark = Decoration.mark({ class: "cm-citation", attributes: { "data-citation": key, title } });
+    const mark = Decoration.mark({ class: "cm-citation", attributes: { "data-citation": key } });
     marks.push(single ? mark.range(from, to) : mark.range(start + part[0].search(/\S/), start + part[0].trimEnd().length));
   }
   return marks;
+}
+
+/** What the citation `key` at `pos` cites; null on the entry itself. */
+export function citedText(doc: Text, key: string, pos: number): string | null {
+  const entry = bibliography(doc).get(key);
+  return entry && doc.lineAt(pos).from !== doc.lineAt(entry.from).from ? entry.text : null;
 }
 
 const origins = new WeakMap<EditorView, { doc: Text; key: string; pos: number }>();

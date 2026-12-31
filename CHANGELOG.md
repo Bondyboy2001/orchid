@@ -5,26 +5,59 @@ All notable changes to Orchid are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Nine themes, all dark, each with its own fonts: Nocturne, Pine, Graphite and Dusk for long reading, and Cursor, Notion, GitHub, LaTeX and Typewriter.
+- New York, Charter and Courier Prime among the fonts.
+- Formulas copied from a PDF are LaTeX, ready to paste into a note.
+- Undo and Redo buttons in the header of notes and source files, as notebooks have.
+- Export as PDF for notes: light A4 pages that look like reading view, with maths, diagrams, tables, code and its output, and pictures. A PDF of the same name that the note's export didn't make is never replaced.
+- Web viewer on the New tab page.
+- `%%package name` makes a Rust cell a whole Cargo package, in one file or several. Its programs run under the cell, and other cells use its library.
+- Claude in the copilot, with your Claude Code sign-in. Settings → Copilot turns each provider on or off.
 - Quick access above the file tree: today's note, open tasks and pinned files.
 - Go to file also finds headings, with a preview of the note.
 - Search and replace across all notes, with undo. Results show the section they are in and draw their maths.
-- Tags and properties shown above a note and edited in place, with the note's folder path.
-- A property that is a web link opens on a ⌘-click, or a click in reading view.
+- A note's `---` block shows at its top as an outlined box, its names in a column and its files by icon and name. A click on a link opens it; a click beside it edits the text in place. A `link:` row can name the PDF the note is of.
 - "Linked from" shows the sentence around each link.
 - Website links kept as files.
+- Right-clicking a file or folder in the file tree outlines it while its menu is open.
+- Folders in the file tree always show how many files they hold, unless they are empty.
+- Hidden files and folders can be deleted from the file tree, and restored from the Trash. Orchid's own `.orchid` and version control's folders can't.
 - Find in a website works as in a note: the same bar, with a count, Match case, Whole word and Regex, and every match highlighted.
 - Matching brackets are highlighted in code blocks, as in source files.
 - Hold ⌥ over a name in code to read its documentation, in notebook cells, notes and source files.
 - Languages: a `Spanish.language` file keeps the words you're learning. Click a word in a Spanish note, in reading view, to see what it means and add it; review the words due each day; hear any word or note read aloud. Translation is offline: macOS's own (macOS 26 or later), or on Linux Firefox's translator and Piper's voices, fetched the first time a language is used. Write in the language too: Correct marks the mistakes in your text, each with its reason, using the copilot's model.
-- Themes can follow the system's light or dark look.
-- The textbook skill checks tables, scanned pages and the words beside maths.
 - A Lean file can be read in English beside its text, proofs included, by fixed rules (no AI). It is kept for next time, outside the vault.
+- A Lean file completes its own names, tactics and keywords with no Lean installed.
 
 ### Changed
-- Formatting a note puts the `$$`s of a math block, and the `\tag` and `\label` after its formula, on lines of their own, and the rows of a wide matrix one to a line. Stray spaces at the ends of lines go; two spaces, a line break, stay. Every bullet becomes a `-`, and a space before a comma goes.
+- Format file removes divider lines (`---`, `***`, `___`) from notes.
+- Selecting text in a PDF uses textglide 0.2.0: columns, tables, forms, fractions and accents are read in the right order more often, and copied words keep their real hyphens at the end of a line.
+- The font size is the same in every theme: changing theme no longer changes it.
+- References to figures, tables, equations and sections, citations and footnotes preview only with ⌥ held over them, as links do.
+- Pointing at a folder in the file tree shows how many files it holds, in place of the + (New note is in its right-click menu).
+- Bold is pink and italic yellow in both themes, no longer the headings' colour and the text's.
+- Code is never slanted: comments, `struct`, `fn`, `self` and parameters stand upright in code blocks, notebooks, source files and the copilot.
+- Rust completion opens before you type where only a few names fit, showing just those: in `#[derive()]` and other attributes, a struct's fields, a `match`'s arms, types, traits, `use` braces and a call's arguments. In Python too: after `except`, `raise`, `@`, `import`, `from`, a class's `(`, in annotations and `isinstance`, and a call's keywords once its needed arguments are given. And in Julia: after `::`, `<:`, `@`, `throw(`, `using` and `import`, inside a type's `{}`, and a call's keywords after its `;`. And in R: packages in `library(`, a call's arguments, what one may be (`method = "`, `na.rm = `, `data = `), a pipe's verbs and a plot's layers. `Eq`, `Copy` and `Ord` are now offered in code blocks, and bring the derives they need.
+- Clips keep more of the page: an article inside a form or a box named for its comments, answers that fold away under their question, and old pages laid out with tables, whose columns now come one under the other. Maths typed between dollar signs or TeX's brackets is maths in the note even where the page never drew it.
+- Format puts a list under `text:` 3 spaces in, not 4. It leaves MkDocs' indented boxes (`!!! note`, `=== "Tab"`) as they are, and keeps a numbered step under a bullet on its own line.
+- Only ⌘S (or Format file) formats a file, and only the open one. Leaving a note or a cell, running code, opening a note and clipping a page change nothing by themselves. A heading that repeats the note's name goes with ⌘S too, not as the note opens.
+- Clips keep words as far apart as on the page. Text against a link, bold or a formula no longer gets a space: `k-tuple`, not `k -tuple`.
+- Format leaves a picture where it is in the middle of a sentence, such as a formula drawn as one.
+- Format joins the lines of a paragraph cut off partway, and indents a list under the text that introduces it (`Two are:`), with no blank line between. A list indented under text has a guide line beside it.
+- Typing `*`, `_`, `~`, `=` or a backtick over selected text in a note wraps the text in it instead of replacing it: `**` makes it bold.
+- Buttons no longer pop up their name when pointed at. Every × and delete button turns red instead.
+- PDFs, source files and tables open sooner: what they need loads as you point at the file or select it in Go to file, and a PDF starts opening as you press.
+- No waiting on the app: the sidebar opens and shuts at once, and Go to file, theme previews, find, search and typeset previews start on the keystroke.
+- Two themes: Obsidian, now the default, and Neovim. File colours, File colours dark and Match system are gone, and with them the light look.
+- The Terminal's background is the theme's.
+- Environments are always automatic: "Configure environment…" is gone. A folder with a Python version and packages on record, but no environment on this machine, gets it made at the first run.
+- Formatting a note puts the `$$`s of a math block, and the `\tag` and `\label` after its formula, on lines of their own, and the rows of a wide matrix one to a line. Stray spaces at the ends of lines go; two spaces, a line break, stay. Every bullet becomes a `-`. Space before a comma, full stop, colon, semicolon, `!` or `?` goes, as do extra spaces between words and after a heading's `#`, and blank lines past one between paragraphs. Spaces just inside brackets go too, and a word always gets one before them: `code( public )` becomes `code (public)`, in notes and in notebook prose. Code, maths, links and web addresses stay as written. Formatting once is enough: a second time changes nothing. An escaped image (`\![[pic.png]]`) stays in its line, and Format vault and Format file always agree. A link definition or maths in or under a list no longer gains blank lines each time, a `;` after an address stays off it, and lists in a quote told apart by their marks stay apart. Code, bold or a link that goes on to the next line is never cut in two.
+- An address typed straight after a colon (`Link:https://…`) is a link.
 - Switches between views, tools and alignments are bare icons and words: no fill around them, the chosen one in the accent colour. Buttons, menu items, tabs and list rows gain no fill under the pointer either: their words or icon change colour.
 - Tables in notes centre their columns, unless a column is given another alignment.
 - A note changed on two machines before they synced is made one again: both machines' changes go in it, and Syncthing's `sync-conflict` copy goes to the Trash. Where both changed the same lines the note's stay, and the other text is in Note history.
+- A PDF highlighted on two machines before they synced keeps both machines' highlights, in one file.
+- An error in a formula, diagram or SVG says what is wrong and on which line.
 - When a word is looked up in a language being learned, the next sentence is translated ahead, so a word in it shows its card sooner.
 - A clipped page no longer starts with its title, which is the note's name. Its authors and link are properties.
 - On Linux, Orchid opens in about half the time (584 → 319 ms), and draws as often as the screen does, 240 times a second on a 240 Hz one, where it stopped at 60.
@@ -58,7 +91,7 @@ All notable changes to Orchid are documented in this file.
 - The Copilot is sent each page of a long PDF once in a chat, and only what changed in a note it edited or you typed in.
 - In a long note or notebook, the Copilot is sent the lines around your cursor, so it answers without reading the file first.
 - Less on screen: file counts on folders, exit codes on cell output, view items in right-click menus and symbols in the / menu are gone. "+ Add" beside tags, Replace in search and the Copilot's context use show when they are needed. The less used buttons over the file tree are in a menu.
-- Buttons, files and links no longer have hover pop-ups. What is left says something the screen does not: errors, counts, web addresses, and names and cells that are cut off.
+- Files, links and most buttons no longer have hover pop-ups; the icon buttons over the file tree show their name in a pill. What is left says something the screen does not: errors, counts, web addresses, and names and cells that are cut off.
 - New look: files are cards, coloured by kind of file, with four themes.
 - Redesigned the Copilot.
 - More even spacing across the app.
@@ -71,6 +104,26 @@ All notable changes to Orchid are documented in this file.
 - Opening a Lean file that imports Mathlib, and getting its first suggestions, no longer waits as long when the system no longer has Mathlib in memory, from the second time on.
 
 ### Fixed
+- A notebook left partway down the first line of a cell opens exactly there after a restart. It could open about 38 pixels off.
+- Selecting code in a callout no longer highlights the callout on either side of the code block.
+- Copying a whole PDF straight after selecting it copies every page. It took only the pages read so far, without saying so; now it waits for the rest, and says if some can't be read.
+- An image on a line of its own in a callout or quote is centred, as it is outside one.
+- PDFs no longer flash between blurry and sharp as you scroll. A page wide on a dense screen was drawn again every few frames; now it is drawn once. Zoomed in far, the part ahead is drawn sharp before you get to it.
+- Format file always leaves one blank line at the top of a notebook, to write text on above the first cell. It took it away.
+- Text pasted from Aster keeps its pictures: Orchid looked for them in the wrong folder, so the note was left with links that only work while Aster runs.
+- Format file no longer fails on a note holding an unusual line break.
+- Format keeps a dated log or a postal address on lines of its own and the space in a ratio (`3 : 4`) and formats some long notes up to three times faster.
+- Clips keep a bracket against its word, as in `P(E)`, and code that a page styles in pieces is one piece.
+- Clips keep dates in the middle of a sentence, whole lines of coloured R output, and the picture boxes near the end of Wikipedia pages.
+- Formatting a long note with wide, padded tables is up to 25 times faster.
+- Formatting a notebook of hundreds of Rust or Python cells takes half the time, and a few Python cells a tenth. Hundreds of C, C++ or Go cells take a tenth or less, and those of other languages up to half: one cell that doesn't parse no longer slows the rest. On a Mac, finding a program no longer looks in a missing Linux folder, 10 ms each time.
+- Code is left as it was, and Format file says so, if a formatter loses part of it or makes some up.
+- Formatting a Go cell no longer breaks a `//go:build` line (it lost its `//` and gained a `package p`) or drops the empty `//` lines of a comment at its start. Formatting again no longer changes Go's one-line functions, C comments between `#define`s, or SQL with a string left open. Julia cells that are commands (`?sin`, `]add X`, `;ls`) are left alone, and a YAML error names its own line.
+- Format file no longer reports a Rust exercise's blanks (`__`, `...`), sketches or functions still to be written as code it couldn't format: those cells are left as they are until filled in.
+- A PDF open in two windows keeps the highlights made in both, and each window shows the other's as they are saved.
+- A highlight erased just as another machine's version of the PDF arrives stays erased, and that machine's new ones are kept, in older PDFs too.
+- A `%%package` cell that no longer builds, or no longer builds with another that changed, stops only the cells that use it, a package can be called `used`, and formatting one leaves its data files as they are.
+- A Python environment recorded on another machine is set up from its record alone, is made afresh if that fails, and Stop ends it.
 - With a vault open on two machines, one no longer writes over the reading places, settings, icons and locked notes the other kept. They are read again when you come back to the window.
 - A word looked up has the dictionary form it has in its own sentence ("se casa" is "casar"), not in the first one it was met in.
 - Editing a list property keeps values with a comma in them whole ("Smith, John" became two), and a list with such a value, or one with a `#`, can be edited.
@@ -80,6 +133,10 @@ All notable changes to Orchid are documented in this file.
 - A preview filling the whole tab can be dragged back to show the text. The sidebar's edge was in the way.
 - A notebook cell, code block or selected text attached to a Copilot message is shown on the message once sent. Only its file was.
 - A clipped paper keeps every entry of its index (ones like "interactions" were left out), and its "see …" links go to the entry in the note. No empty References heading is left when the sources are footnotes.
+- A clipped paper keeps the sources it cites by a letter, as in "2017a, b". They were left out, and their links went nowhere.
+- A clipped paper shows each source once: as a footnote, or under References if nothing in the text links to it. Papers with many numbered figures had them twice.
+- A clipped page no longer lists people who reviewed it, or commented on it, as its authors.
+- A clipped paper keeps powers such as S² that stand beside numbered sources. They had become footnote marks.
 - Files dragged in from Finder are added again: onto a note, a folder or the window. They were ignored.
 - A website opened from its link file stays as you left it while you look at another tab. It was loaded again at each switch, back at its first page.
 - On Linux, a website's download is reported once, by the tab it came from, and Back and Forward are dimmed when there is nowhere to go.
@@ -95,17 +152,28 @@ All notable changes to Orchid are documented in this file.
 - Scanned PDFs with JPEG 2000, JBIG2 or fax pictures show their pages. They were blank.
 - Text selected over a page break in a PDF can be highlighted, and a right-click anywhere in it keeps the selection.
 - The Copilot gets all of the text selected in a PDF, not only the pages drawn.
-- ⌘F straight after typing no longer keeps the note from being tidied.
 - Select all in a PDF selects the PDF's text only, not the toolbar and the rest of the window, and copies every page.
 - A PDF restored at launch no longer opens blank, and closed PDFs free their memory sooner.
 - LaTeX previews pick up changes to files the preamble reads.
 - Formatting a note leaves its lists as far in as Tab put them. Under a paragraph, they went back to the margin.
 - Tab in a quote or callout indents its text instead of ending it, and Enter ends or renumbers a list indented under a paragraph.
 - Formatting no longer makes text between a list and a `---` a heading, or puts blank lines around maths in a list.
+- Formatting a note no longer splits a list item that runs on to a line that isn't indented.
+- Formatting a note no longer glues inline code to the bold text or link beside it when a space was just inside its backticks, or loses that space before a dash or slash.
+- Formatting a note leaves at most one blank line inside lists and quotes too, and an image with punctuation after it in its sentence.
+- Formatting a note keeps a space that is part of inline code (`` `npm run ` ``), and a row of badges on one line.
+- Formatting a note no longer makes a list of a number straight under text (`24. It is`), unless Markdown reads one there.
+- Formatting a note changes a space or a bullet only if the note still reads the same afterwards, and leaves letters written against inline code (`` `Vec`s ``) as they are.
 - The Copilot keeps its newest reply in view as the reply's maths and diagrams draw.
 - Running a command or closing a menu no longer sometimes moves the caret to the top of the note.
 - In a narrow pane, the New tab page and a notebook's bar are no longer cut off.
 - Light theme: counts, tags and matched words are easier to read.
+
+### Removed
+- The web clipper's rules for shop pages. They are clipped like any other page, with less of the product and more of what is around it.
+- The `/textbook` skill, Review textbook cleanup and the copilot's textbook tools.
+- Format vault: Format file does the open one.
+
 
 ## [0.1.1] - 2026-12-21
 

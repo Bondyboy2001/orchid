@@ -11,6 +11,20 @@ const SKIP_SELECTOR =
 
 let lastPayload = "";
 
+/** The line at the top of each editor, and how far down the editor it starts:
+ *  the snapshot's heights differ (no cells' outputs), so it goes by the line. */
+let topLines = new WeakMap<Element, number>();
+
+function markTopLine(scroller: Element) {
+  const edge = scroller.getBoundingClientRect().top;
+  for (const line of scroller.querySelectorAll(".cm-line")) {
+    const { top, bottom } = line.getBoundingClientRect();
+    if (bottom <= edge) continue;
+    topLines.set(line, Math.round(top - edge));
+    return;
+  }
+}
+
 /** Clone `node` while skipping stripped/heavy subtrees before copying them. */
 function cloneLight(node: Node): Node | null {
   if (node.nodeType === Node.ELEMENT_NODE) {
@@ -26,7 +40,10 @@ function cloneLight(node: Node): Node | null {
       const top = Math.round(el.scrollTop);
       const left = Math.round(el.scrollLeft);
       if (top || left) copy.setAttribute("data-snap-scroll", `${top},${left}`);
+      if (top && el.matches(".cm-scroller")) markTopLine(el);
     }
+    const down = topLines.get(el);
+    if (down !== undefined) copy.setAttribute("data-snap-top", String(down));
     for (let child = el.firstChild; child; child = child.nextSibling) {
       const copied = cloneLight(child);
       if (copied) copy.appendChild(copied);
@@ -52,6 +69,7 @@ export function saveStartupSnapshot() {
       if (table.closest(SKIP_SELECTOR)) continue;
       if (table.querySelectorAll(":scope > tbody > tr > td").length * 9 > MAX_SNAPSHOT_BYTES) return;
     }
+    topLines = new WeakMap();
     const clone = cloneLight(shell) as HTMLElement | null;
     if (!clone) return;
     const payload = JSON.stringify({ html: clone.outerHTML });

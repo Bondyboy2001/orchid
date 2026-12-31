@@ -19,7 +19,6 @@
   import { FONT_KIND_LIST, FONT_KINDS, FONT_SIZES, fontStack, loadedFamily, type FontKind } from "./lib/fonts/fonts";
   import { loadBundledFont } from "./lib/fonts/bundledFonts";
   import { editorFor, giveFocusBack, measureEditors } from "./lib/editor/active";
-  import { holdPdfs } from "./lib/state/pdfPanes";
   import { themeFor } from "./lib/themes";
   import Toast from "./lib/ui/Toast.svelte";
   import Tooltips from "./lib/ui/Tooltips.svelte";
@@ -69,16 +68,9 @@
   ]);
   const leftTab = $derived(leftTabs.some((t) => t.id === app.left.tab) ? app.left.tab : outlined ? "outline" : "files");
   const rightTabs: SidebarTab<"copilot">[] = $derived([{ id: "copilot", label: "Copilot", icon: "sparkles" }]);
-  // Left sidebar, panes, right sidebar: closed sidebars take no column. The
-  // left one slides on the GPU compositor (`transform: translateX`) so panes
-  // and CodeMirror reflow once per toggle instead of on every animation frame.
-  const SLIDE_MS = 180;
-  let slideMode = $state<"opening" | "closing" | null>(null);
-  let slideWidth = $state(0);
-  let slideTimer = 0;
-  let wasOpen: boolean | undefined;
+  // Left sidebar, panes, right sidebar: closed sidebars take no column.
   const place = app.copilotPlace;
-  const leftCol = $derived(app.left.open && slideMode !== "opening" ? app.left.shownWidth : 0);
+  const leftCol = $derived(app.left.open ? app.left.shownWidth : 0);
   const columns = $derived(
     [`${leftCol}px`, "minmax(0, 1fr)", place.docked ? `${place.sidebar.shownWidth}px` : ""].filter(Boolean).join(" "),
   );
@@ -109,22 +101,6 @@
   let linkPreviewBuilt = $state(false);
   $effect.pre(() => {
     if (app.ui.linkPreview) linkPreviewBuilt = true;
-  });
-  $effect.pre(() => {
-    const open = app.left.open;
-    if (wasOpen !== undefined && open !== wasOpen) {
-      const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-      clearTimeout(slideTimer);
-      if (reduced) {
-        slideMode = null;
-      } else {
-        slideWidth = app.left.shownWidth;
-        slideMode = open ? "opening" : "closing";
-        untrack(() => holdPdfs(SLIDE_MS + 40, open ? 0 : app.left.shownWidth));
-        slideTimer = window.setTimeout(() => (slideMode = null), SLIDE_MS);
-      }
-    }
-    wasOpen = open;
   });
 
   // Closing the overlays gives the keyboard back to where it was when the
@@ -222,6 +198,7 @@
         if (!unmounted) {
           unlisten.push(
             app.listenForMenu(),
+            app.listenForPdfs(),
             app.listenForQuit(),
             app.listenForAgentTools(),
           );
@@ -316,7 +293,7 @@
     measureTimer = window.setTimeout(() => measureEditors(), 80);
   }
 
-  // The theme: File colours is app.css's `:root`, the others restyle it from
+  // The theme: Obsidian is app.css's `:root`, the others restyle it from
   // `html[data-theme]`. Line heights and paddings change with it.
   // Skip native NSWindow background IPC while previewing in the theme picker
   // so arrowing through themes never stalls on AppKit.
@@ -327,7 +304,6 @@
     const theme = app.theme;
     const previewing = app.ui.overlay?.kind === "theme";
     document.documentElement.dataset.theme = theme;
-    document.documentElement.toggleAttribute("data-dark", themeFor(theme).dark);
     if (firstTheme) {
       firstTheme = false;
       lastWindowBgTheme = theme;
@@ -342,16 +318,6 @@
       lastMeasuredTheme = theme;
       scheduleMeasureEditors();
     }
-  });
-
-  // With "Match system" on, the theme changes as macOS turns light or dark.
-  onMount(() => {
-    if (typeof matchMedia !== "function") return;
-    const dark = matchMedia("(prefers-color-scheme: dark)");
-    const changed = () => app.setSystemDark(dark.matches);
-    changed();
-    dark.addEventListener("change", changed);
-    return () => dark.removeEventListener("change", changed);
   });
 
   // Only the fonts in use load their bundled faces.
@@ -544,10 +510,6 @@
   <div
     class="shell"
     class:left-open={app.left.open}
-    class:slide-opening={slideMode === "opening"}
-    class:slide-closing={slideMode === "closing"}
-    style:--slide-w="{slideWidth}px"
-    style:--sidebar-slide="{SLIDE_MS}ms"
     style:grid-template-columns={columns}
     inert={app.vault.unavailable || (app.ui.overlay !== null && app.ui.overlay.kind !== "font-sizes") || app.ui.viewImage !== null || app.ui.confirm !== null}
   >
@@ -646,10 +608,10 @@
       {#await import("./lib/language/NewLanguagePicker.svelte")}{@render dim()}{:then { default: NewLanguagePicker }}<NewLanguagePicker {app} folder={overlay.folder} />{/await}
     {:else if overlay.kind === "new-web-link"}
       {#await import("./lib/website/WebsiteUrlDialog.svelte")}{@render dim()}{:then { default: WebsiteUrlDialog }}<WebsiteUrlDialog {app} saveIn={overlay.folder} />{/await}
-    {:else if overlay.kind === "folder-environment"}
-      {#await import("./lib/ui/FolderEnvironmentDialog.svelte")}{@render dim()}{:then { default: FolderEnvironmentDialog }}<FolderEnvironmentDialog {app} folder={overlay.folder} />{/await}
     {:else if overlay.kind === "notebook-language"}
       {#await import("./lib/ui/NotebookLanguagePicker.svelte")}{@render dim()}{:then { default: NotebookLanguagePicker }}<NotebookLanguagePicker {app} target={overlay} />{/await}
+    {:else if overlay.kind === "block-language"}
+      {#await import("./lib/ui/BlockLanguagePicker.svelte")}{@render dim()}{:then { default: BlockLanguagePicker }}<BlockLanguagePicker {app} ask={overlay.ask} />{/await}
     {:else if overlay.kind === "settings"}
       {#if settingsPanel.value}{@const Settings = settingsPanel.value}<Settings {app} />{:else}{@render dim()}{/if}
     {:else if overlay.kind === "icons"}
@@ -658,8 +620,6 @@
       {#await import("./lib/ui/NoteHistory.svelte")}{@render dim()}{:then { default: NoteHistory }}<NoteHistory {app} path={overlay.path} />{/await}
     {:else if overlay.kind === "trash"}
       {#if trashPanel.value}{@const Trash = trashPanel.value}<Trash {app} />{:else}{@render dim()}{/if}
-    {:else if overlay.kind === "textbook-review"}
-      {#await import("./lib/ui/TextbookReview.svelte")}{@render dim()}{:then { default: TextbookReview }}<TextbookReview {app} />{/await}
     {:else if overlay.kind === "broken-links"}
       {#if brokenLinksPanel.value}{@const BrokenLinks = brokenLinksPanel.value}<BrokenLinks {app} links={overlay.links} />{:else}{@render dim()}{/if}
     {/if}
@@ -784,39 +744,11 @@
     grid-template-rows: 1fr;
     overflow: hidden;
   }
-  .shell.slide-opening :global(.sidebar.left),
-  .shell.slide-closing :global(.sidebar.left) {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: var(--slide-w);
-    z-index: 25;
-    visibility: visible;
-    transition: none;
-    will-change: transform;
-  }
-  .shell.slide-opening :global(.sidebar.left) {
-    animation: sidebar-in var(--sidebar-slide) cubic-bezier(0.2, 0, 0, 1) forwards;
-  }
-  .shell.slide-closing :global(.sidebar.left) {
-    animation: sidebar-out var(--sidebar-slide) cubic-bezier(0.2, 0, 0, 1) forwards;
-  }
-  @keyframes sidebar-in {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(0); }
-  }
-  @keyframes sidebar-out {
-    from { transform: translateX(0); }
-    to { transform: translateX(-100%); }
-  }
   .shell :global(.sidebar .tree) {
     flex: 1;
     min-height: 0;
   }
   .panes {
-    /* Its own column by name: as the sidebar slides it is out of the grid,
-       and the panes would take its column, 0 px wide. */
     grid-column: 2;
     grid-row: 1;
     display: flex;
@@ -825,9 +757,7 @@
     padding: 0 var(--desk-gap) var(--desk-gap) 0;
     background: var(--bg-sidebar);
   }
-  /* Till it has slid open too: the panes move over once, at the end. */
-  .shell:not(.left-open) > .panes,
-  .shell.slide-opening > .panes {
+  .shell:not(.left-open) > .panes {
     padding-left: var(--desk-gap);
   }
   .unavailable {

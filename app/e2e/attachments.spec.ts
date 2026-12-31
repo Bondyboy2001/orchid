@@ -144,23 +144,30 @@ test("standalone note images share a centered frame in editing and reading views
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%"/></svg>`;
       await mock.createAttachment(`${name}.svg`, new TextEncoder().encode(svg));
     }
-    await mock.createNote("Gallery.md", "Photos\n\n![[Wide.svg|200]]\n\n![Tall](Tall.svg)\n\n> [!figure] Figure 1\n> ![[Wide.svg|200]]\n> Caption\n");
+    await mock.createNote("Gallery.md", "Photos\n\n![[Wide.svg|200]]\n\n![Tall](Tall.svg)\n\n> [!figure] Figure 1\n> ![[Wide.svg|200]]\n> Caption\n\n> [!note] Setup\n> Text\n> \n> ![Tall](Tall.svg)\n> \n> ![[Wide.svg|200]]\n> \n> Beside ![[Wide.svg|50]]\n\n> ![Tall](Tall.svg)\n> quoted\n");
   });
   await openNote(page, "Gallery");
   const images = page.locator(".cm-content .cm-embed-img");
   for (const reading of [false, true]) {
     if (reading) await page.getByRole("button", { name: "Reading view", exact: true }).click();
-    await expect(images).toHaveCount(3);
-    await expect(page.locator(".cm-callout-last")).not.toHaveCSS("text-align", "center");
+    await expect(images).toHaveCount(7);
+    await expect(page.locator(".cm-callout-last").first()).not.toHaveCSS("text-align", "center");
     await expect.poll(() => images.evaluateAll(nodes => nodes.every(node => (node as HTMLImageElement).naturalWidth > 0))).toBe(true);
     const frames = await images.evaluateAll(nodes => nodes.map(node => {
       const { x, width, height } = node.getBoundingClientRect();
-      const line = node.closest(".cm-line")!.getBoundingClientRect();
-      return { width, height, offset: x + width / 2 - line.x - line.width / 2 };
+      const line = node.closest(".cm-line")!;
+      const box = line.getBoundingClientRect();
+      // Of the line's text: a quote's is indented on the left alone.
+      const { paddingLeft, paddingRight } = getComputedStyle(line);
+      const middle = (box.left + parseFloat(paddingLeft) + box.right - parseFloat(paddingRight)) / 2;
+      return { width, height, offset: x + width / 2 - middle };
     }));
     expect(frames[0].width).toBeGreaterThan(0);
     expect(frames[0].width).toEqual(frames[1].width);
     expect(frames[0].height).toEqual(frames[1].height);
+    // All centred, in a callout or quote too, but the one in a sentence.
+    const [inSentence] = frames.splice(5, 1);
+    expect(inSentence.offset).toBeLessThan(-50);
     for (const frame of frames) expect(Math.abs(frame.offset)).toBeLessThan(1);
     if (!reading) {
       // Each image's <> button is a bare icon just right of the painted picture

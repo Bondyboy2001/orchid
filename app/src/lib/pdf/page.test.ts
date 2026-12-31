@@ -38,6 +38,33 @@ describe("native preview pages", () => {
     expect(parseFloat(span.style.top)).toBeCloseTo(100 * scale);
   });
 
+  test("each word goes where it's printed, and the line still copies whole", async () => {
+    vi.stubGlobal("createImageBitmap", async () => Object.assign(document.createElement("canvas"), { close() {} }));
+    // Every letter 50 wide at 100 px.
+    const measured = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {}, measureText: (t: string) => ({ width: t.length * 50 }) } as never);
+    vi.resetModules();
+    const fresh = await import("./page");
+    const run = { text: "ab cdef", x: 10, y: 20, width: 90, height: 10 };
+    const b = backend({
+      typesetPageSizes: async () => [size],
+      typesetPageImage: async () => new Uint8Array([1]),
+      typesetPageText: async () => [
+        { ...run, words: [10, 40, 48, 100] },
+        { ...run, words: [48, 100, 10, 40] }, // right to left: stretched as one
+      ],
+    });
+    const el = fresh.placePage(size, 600);
+    await (await fresh.nativePages(b, ["k1"]))!.paint(1, el);
+    measured.mockRestore();
+    const [placed, stretched] = el.querySelectorAll<HTMLElement>(".textLayer > span");
+    const parts = [...placed.querySelectorAll<HTMLElement>("span")];
+    expect(placed.textContent).toBe("ab cdef");
+    // 30, 8 and 52 wide: each letter's own 5, and the rest shared out.
+    expect(parts.map((p) => [p.textContent, parseFloat(p.style.letterSpacing)])).toEqual([["ab", 1], [" ", 0.3], ["cdef", 0.8]]);
+    expect(stretched.children).toHaveLength(0);
+    expect(stretched.style.transform).toContain("scaleX");
+  });
+
   test("deferText draws the canvas immediately and attaches text only when connected", async () => {
     vi.stubGlobal("createImageBitmap", async () => Object.assign(document.createElement("canvas"), { close() {} }));
     const text = vi.fn(async () => [{ text: "Deferred", x: 10, y: 20, width: 40, height: 12 }]);

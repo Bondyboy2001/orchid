@@ -14,6 +14,7 @@ import { outlineOf } from "../state/outline";
 import { firstSorted } from "../firstSorted";
 import { isTagName, TAG_CHAR } from "../tags";
 import { isFollowClick } from "../platform";
+import { type PreviewKey, previewKey } from "./previewKey";
 import { pureWindowScroll, sameOuterViewport } from "./codeWindow";
 import { hrefOf, type LinkTarget } from "./linkTarget";
 import { NOT_PROSE, within } from "./notProse";
@@ -408,7 +409,7 @@ function imageLink({ dataset }: HTMLElement): LinkTarget {
 }
 
 /** Report hovered embedded images and internal links (`wiki` / `markdown` /
- *  `http(s)`) for floating previews only while Option/Alt is held. */
+ *  `http(s)`) for floating previews only while ⌘ is held. */
 export function hoverLinks(onHover: (hover: LinkHover | null) => void, enabled: () => boolean = () => true) {
   let lastKey = "";
   let lastPoint: { x: number; y: number; target: HTMLElement | null } | null = null;
@@ -417,8 +418,13 @@ export function hoverLinks(onHover: (hover: LinkHover | null) => void, enabled: 
     lastKey = "";
     onHover(null);
   };
-  const inspect = (view: EditorView, x: number, y: number, target: HTMLElement | null, altHeld: boolean) => {
-    if (!enabled() || !altHeld) {
+  const inspect = (view: EditorView, x: number, y: number, target: HTMLElement | null, held: boolean) => {
+    if (!enabled() || !held) {
+      clear();
+      return;
+    }
+    // Previewed by referencePreview.ts, though written as links (`[F1.2](#)`).
+    if (target?.closest?.("[data-cross-reference], [data-citation], [data-footnote]")) {
       clear();
       return;
     }
@@ -454,35 +460,31 @@ export function hoverLinks(onHover: (hover: LinkHover | null) => void, enabled: 
         : new DOMRect(x, y, 1, 1);
     onHover({ link, rect, immediate: true });
   };
+  let key: PreviewKey | undefined;
   const keys = ViewPlugin.fromClass(class {
-    win: Window | null;
+    win: Window;
+    key: PreviewKey;
     onKeyDown: (e: KeyboardEvent) => void;
-    onKeyUp: (e: KeyboardEvent) => void;
     onBlur: () => void;
     constructor(view: EditorView) {
-      this.win = view.dom.ownerDocument.defaultView;
+      this.win = view.dom.ownerDocument.defaultView!;
+      this.key = key = previewKey(this.win, () => {
+        if (lastPoint) inspect(view, lastPoint.x, lastPoint.y, lastPoint.target, true);
+      }, clear);
       this.onKeyDown = (e) => {
-        if (e.key === "Alt") {
-          if (lastPoint) inspect(view, lastPoint.x, lastPoint.y, lastPoint.target, true);
-          return;
-        }
         if (e.key === "Escape") clear();
-      };
-      this.onKeyUp = (e) => {
-        if (e.key === "Alt") clear();
       };
       this.onBlur = () => {
         lastPoint = null;
         clear();
       };
-      this.win?.addEventListener("keydown", this.onKeyDown, { capture: true });
-      this.win?.addEventListener("keyup", this.onKeyUp, { capture: true });
-      this.win?.addEventListener("blur", this.onBlur);
+      this.win.addEventListener("keydown", this.onKeyDown, { capture: true });
+      this.win.addEventListener("blur", this.onBlur);
     }
     destroy() {
-      this.win?.removeEventListener("keydown", this.onKeyDown, { capture: true });
-      this.win?.removeEventListener("keyup", this.onKeyUp, { capture: true });
-      this.win?.removeEventListener("blur", this.onBlur);
+      this.win.removeEventListener("keydown", this.onKeyDown, { capture: true });
+      this.key.destroy();
+      this.win.removeEventListener("blur", this.onBlur);
     }
   });
   return [
@@ -490,7 +492,7 @@ export function hoverLinks(onHover: (hover: LinkHover | null) => void, enabled: 
       mousemove(e, view) {
         const target = e.target as HTMLElement | null;
         lastPoint = { x: e.clientX, y: e.clientY, target };
-        inspect(view, e.clientX, e.clientY, target, e.altKey);
+        inspect(view, e.clientX, e.clientY, target, !!key?.moved(e));
         return false;
       },
       mouseleave() {
@@ -512,7 +514,11 @@ export function followLinks(onFollow: (link: LinkTarget, newTab: boolean) => voi
   return [
     EditorView.domEventHandlers({
       mousedown(e, view) {
-        if (!isFollowClick(e)) return false;
+        // In frontmatter's box a plain click will do; its text is edited by
+        // a click beside the link.
+        const boxed = e.button === 0 && !e.shiftKey && !e.altKey &&
+          !!(e.target as Element | null)?.closest?.(".cm-frontmatter:not(.cm-frontmatter-raw) :is(.cm-link, .cm-wikilink, .cm-prop-icon)");
+        if (!boxed && !isFollowClick(e)) return false;
         const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
         if (pos === null) return false;
         const link = linkAt(view.state, pos);

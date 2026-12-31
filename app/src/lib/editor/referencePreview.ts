@@ -1,8 +1,10 @@
-import type { Facet, Text } from "@codemirror/state";
-import { hoverTooltip, type Rect } from "@codemirror/view";
+import { type EditorState, type Extension, type Facet, StateEffect, StateField, type Text } from "@codemirror/state";
+import { type EditorView, getTooltip, type Rect, showTooltip, type Tooltip, ViewPlugin } from "@codemirror/view";
 import { renderMath } from "../math/render";
+import { previewKey } from "./previewKey";
 import { calloutPreview } from "./calloutPreview";
 import { parseTable } from "./blocks";
+import { citedText } from "./citations";
 import { referenceAt } from "./crossReferences";
 import { numberedTex } from "./equations";
 import { footnotePreviewAt } from "./footnotes";
@@ -109,76 +111,214 @@ function renderMarkdownBody(raw: string, hooks: PreviewHooks | null, dom: HTMLEl
   }
 }
 
-export function referencePreview(hooks: Facet<PreviewHooks, PreviewHooks | null>) {
-  return hoverTooltip((view, pos, side) => {
-    const { state } = view;
-    const { doc } = state;
-    const hit = referenceAt(doc, pos, side);
-    if (!hit) {
-      const note = footnotePreviewAt(doc, pos, side);
-      if (!note) return null;
-      return {
-        pos: note.from, end: note.to, above: true,
-        create() {
-          const dom = document.createElement("div");
-          dom.className = "cm-reference-preview";
-          dom.setAttribute("role", "tooltip");
-          renderMarkdownBody(note.raw, state.facet(hooks), dom);
-          return { dom, resize: true, destroy: () => releaseEmbeds(dom) };
-        },
+/** How long the card stays once the pointer is off it and its reference: long
+ *  enough to cross between them. */
+const LEAVE_MS = 200;
+
+const show = StateEffect.define<Tooltip | null>();
+const shown = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(value, tr) {
+    if (tr.docChanged) return null;
+    for (const e of tr.effects) if (e.is(show)) value = e.value;
+    return value;
+  },
+  provide: (f) => showTooltip.from(f),
+});
+
+type Hooks = Facet<PreviewHooks, PreviewHooks | null>;
+
+/** A card at `from` to `to`, which `fill` draws. */
+function previewCard(from: number, to: number, fill: (dom: HTMLElement) => void): Tooltip {
+  return {
+    pos: from, end: to, above: true,
+    create(view) {
+      const box = document.createElement("div");
+      const dom = document.createElement("div");
+      dom.className = "cm-reference-preview";
+      dom.setAttribute("role", "tooltip");
+      box.append(dom);
+      fill(dom);
+      const hasMedia = () => dom.querySelector(".cm-reference-media") !== null;
+      // In the middle of the window, or of what a live website leaves of it.
+      const centerMedia = (space: Rect) => {
+        if (!hasMedia()) return;
+        const whole = space.right - space.left >= view.dom.ownerDocument.documentElement.clientWidth;
+        const left = box.style.position === "absolute" ? view.dom.getBoundingClientRect().left : 0;
+        box.style.left = whole ? "50%" : `${(space.left + space.right) / 2 - left}px`;
+        box.style.top = "50%";
       };
-    }
-    const { ref, target } = hit;
-    return {
-      pos: ref.from, end: ref.to, above: true,
-      create() {
-        const dom = document.createElement("div");
-        dom.className = "cm-reference-preview";
-        dom.setAttribute("role", "tooltip");
-        const label = document.createElement("div");
-        label.className = "cm-reference-label";
-        label.textContent = target.title;
-        dom.append(label);
-        if (target.mathEnd !== undefined) {
-          const depth = doc.sliceString(doc.lineAt(target.from).from, target.from).split(">").length - 1;
-          const tex = stripQuotePrefix(doc.sliceString(target.from + 2, target.mathEnd), depth).trim();
-          const formula = document.createElement("div");
-          formula.className = "cm-reference-formula";
-          renderMath(numberedTex(state, { from: target.from, tex, display: true }), formula, true);
-          dom.append(formula);
-        } else if (ref.key.startsWith("F") || ref.key.startsWith("T")) {
-          figure(doc, target.from, target.to, state.facet(hooks), dom);
-        } else if (ref.key.startsWith("B:") || ref.key.startsWith("S")) {
-          const startLine = doc.lineAt(target.from).number;
-          const excerpt: string[] = [];
-          for (let n = startLine + 1; n <= doc.lines && excerpt.length < 4; n++) {
-            const cleaned = doc.line(n).text.replace(/^[ \t>]+/, "").trim();
-            if (!cleaned) {
-              if (excerpt.length > 0) break;
-              continue;
-            }
-            if (/^#{1,6}\s/.test(cleaned)) break;
-            excerpt.push(cleaned);
-          }
-          if (excerpt.length > 0) {
-            const body = document.createElement("div");
-            body.className = "cm-reference-caption";
-            body.append(renderInline(excerpt.join(" "), state.facet(hooks)));
-            dom.append(body);
-          }
+      return { dom: box, resize: !hasMedia(), overlap: hasMedia(), positioned: centerMedia, destroy: () => releaseEmbeds(dom) };
+    },
+  };
+}
+
+/** What previews the reference at `pos`: a figure, table, equation, section or footnote. */
+function previewAt(state: EditorState, pos: number, facet: Hooks): Tooltip | null {
+  const { doc } = state;
+  const hooks = state.facet(facet);
+  const hit = referenceAt(doc, pos, 1);
+  if (!hit) {
+    const note = footnotePreviewAt(doc, pos, 1);
+    return note && previewCard(note.from, note.to, (dom) => renderMarkdownBody(note.raw, hooks, dom));
+  }
+  const { ref, target } = hit;
+  return previewCard(ref.from, ref.to, (dom) => {
+    const label = document.createElement("div");
+    label.className = "cm-reference-label";
+    label.textContent = target.title;
+    dom.append(label);
+    if (target.mathEnd !== undefined) {
+      const depth = doc.sliceString(doc.lineAt(target.from).from, target.from).split(">").length - 1;
+      const tex = stripQuotePrefix(doc.sliceString(target.from + 2, target.mathEnd), depth).trim();
+      const formula = document.createElement("div");
+      formula.className = "cm-reference-formula";
+      renderMath(numberedTex(state, { from: target.from, tex, display: true }), formula, true);
+      dom.append(formula);
+    } else if (ref.key.startsWith("F") || ref.key.startsWith("T")) {
+      figure(doc, target.from, target.to, hooks, dom);
+    } else if (ref.key.startsWith("B:") || ref.key.startsWith("S")) {
+      const startLine = doc.lineAt(target.from).number;
+      const excerpt: string[] = [];
+      for (let n = startLine + 1; n <= doc.lines && excerpt.length < 4; n++) {
+        const cleaned = doc.line(n).text.replace(/^[ \t>]+/, "").trim();
+        if (!cleaned) {
+          if (excerpt.length > 0) break;
+          continue;
         }
-        const hasMedia = () => dom.querySelector(".cm-reference-media") !== null;
-        // In the middle of the window, or of what a live website leaves of it.
-        const centerMedia = (space: Rect) => {
-          const parent = dom.parentElement;
-          if (!parent?.classList.contains("cm-tooltip") || !hasMedia()) return;
-          const whole = space.right - space.left >= view.dom.ownerDocument.documentElement.clientWidth;
-          const from = parent.style.position === "absolute" ? view.dom.getBoundingClientRect().left : 0;
-          parent.style.left = whole ? "50%" : `${(space.left + space.right) / 2 - from}px`;
-          parent.style.top = "50%";
-        };
-        return { dom, resize: !hasMedia(), overlap: hasMedia(), positioned: centerMedia, destroy: () => releaseEmbeds(dom) };
-      },
-    };
-  }, { hoverTime: 240, hideOnChange: true });
+        if (/^#{1,6}\s/.test(cleaned)) break;
+        excerpt.push(cleaned);
+      }
+      if (excerpt.length > 0) {
+        const body = document.createElement("div");
+        body.className = "cm-reference-caption";
+        body.append(renderInline(excerpt.join(" "), hooks));
+        dom.append(body);
+      }
+    }
+  });
+}
+
+/** What previews the citation drawn as `el`: its entry in the bibliography. */
+function citationCard(view: EditorView, el: HTMLElement): Tooltip | null {
+  const pos = view.posAtDOM(el);
+  const text = citedText(view.state.doc, el.dataset.citation!, pos);
+  return text === null ? null : previewCard(pos, pos + el.textContent!.length, (dom) => {
+    const body = document.createElement("div");
+    body.className = "cm-reference-caption";
+    body.textContent = text;
+    dom.append(body);
+  });
+}
+
+/** Previews a reference, citation or footnote while ⌘ is held over it, as
+ *  links (links.ts) and names in code (codeDocs.ts) are. */
+export function referencePreview(hooks: Hooks): Extension {
+  const pointing = ViewPlugin.fromClass(
+    class {
+      /** Where the pointer is over the text. */
+      point: { x: number; y: number; target: Element | null } | null = null;
+      leaving: ReturnType<typeof setTimeout> | undefined;
+      readonly win: Window;
+      readonly key: ReturnType<typeof previewKey>;
+
+      constructor(readonly view: EditorView) {
+        this.win = view.dom.ownerDocument.defaultView!;
+        this.win.addEventListener("keydown", this.keydown, true);
+        this.key = previewKey(this.win, () => this.onCard() || this.look(), () => this.onCard() || this.hide());
+        this.win.addEventListener("mousedown", this.mousedown, true);
+        this.win.addEventListener("blur", this.hide);
+        view.scrollDOM.addEventListener("scroll", this.scroll, { passive: true });
+        // Not `eventHandlers`: CodeMirror keeps those from what happens on a
+        // widget, as an `\eqref` or a raised footnote number is drawn.
+        view.contentDOM.addEventListener("mousemove", this.move);
+        view.contentDOM.addEventListener("mouseleave", this.out);
+      }
+
+      destroy() {
+        this.stay();
+        this.win.removeEventListener("keydown", this.keydown, true);
+        this.key.destroy();
+        this.win.removeEventListener("mousedown", this.mousedown, true);
+        this.win.removeEventListener("blur", this.hide);
+        this.view.scrollDOM.removeEventListener("scroll", this.scroll);
+        this.view.contentDOM.removeEventListener("mousemove", this.move);
+        this.view.contentDOM.removeEventListener("mouseleave", this.out);
+      }
+
+      get card() {
+        return this.view.state.field(shown);
+      }
+
+      get cardDom() {
+        const { card } = this;
+        return card && getTooltip(this.view, card)?.dom;
+      }
+
+      onCard() {
+        return !!this.cardDom?.matches(":hover");
+      }
+
+      keydown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") this.hide();
+      };
+
+      mousedown = (e: MouseEvent) => {
+        if (!this.cardDom?.contains(e.target as Node)) this.hide();
+      };
+
+      scroll = () => {
+        if (!this.onCard()) this.hide();
+      };
+
+      move = (e: MouseEvent) => {
+        this.point = { x: e.clientX, y: e.clientY, target: e.target instanceof Element ? e.target : null };
+        if (this.key.moved(e)) this.look();
+        else this.leave();
+      };
+
+      out = () => {
+        this.point = null;
+        this.leave();
+      };
+
+      find(): Tooltip | null {
+        const { view, point } = this;
+        if (!point) return null;
+        const el = point.target?.isConnected ? point.target.closest<HTMLElement>("[data-citation], [data-cross-reference], [data-footnote]") : null;
+        if (el?.dataset.citation) return citationCard(view, el);
+        // A footnote on the line being edited is plain text, `[^1]`.
+        const pos = el ? view.posAtDOM(el) : view.posAtCoords(point);
+        return pos === null ? null : previewAt(view.state, pos, hooks);
+      }
+
+      look() {
+        const next = this.find();
+        if (!next) return this.leave();
+        this.stay();
+        if (this.card?.pos !== next.pos) this.view.dispatch({ effects: show.of(next) });
+        const dom = this.cardDom;
+        if (dom) {
+          dom.onmouseenter = () => this.stay();
+          dom.onmouseleave = () => this.leave();
+        }
+      }
+
+      /** Off the reference: its card goes, unless the pointer gets to it first. */
+      leave() {
+        if (this.card) this.leaving ??= setTimeout(this.hide, LEAVE_MS);
+      }
+
+      stay() {
+        clearTimeout(this.leaving);
+        this.leaving = undefined;
+      }
+
+      hide = () => {
+        this.stay();
+        if (this.card) this.view.dispatch({ effects: show.of(null) });
+      };
+    },
+  );
+  return [shown, pointing];
 }

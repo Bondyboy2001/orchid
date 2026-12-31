@@ -17,6 +17,8 @@ export const orchidHighlight = HighlightStyle.define([
   { tag: t.link, class: "cm-md-link" },
   { tag: t.url, color: "var(--fg-muted)" },
   { tag: t.processingInstruction, class: "cm-md-mark" },
+  // Frontmatter.
+  { tag: t.meta, color: "var(--fg)" },
   { tag: t.monospace, fontFamily: "var(--font-mono)", fontVariantLigatures: "none" },
   { tag: t.quote, class: "cm-md-quote" },
   { tag: t.comment, color: "var(--fg-muted)" },
@@ -34,7 +36,7 @@ const fencedMarkdownHighlight = HighlightStyle.define([
     tag, color: `var(--h${i + 1})`, fontWeight: "var(--heading-weight)",
   })),
   { tag: t.strong, fontWeight: "700", color: "var(--md-bold)" },
-  { tag: t.emphasis, fontStyle: "italic", color: "var(--md-italic)" },
+  { tag: t.emphasis, color: "var(--md-italic)" },
   { tag: t.strikethrough, textDecoration: "line-through" },
   { tag: t.link, color: "var(--accent)" },
   { tag: t.url, color: "var(--fg-muted)" },
@@ -42,36 +44,35 @@ const fencedMarkdownHighlight = HighlightStyle.define([
   { tag: t.quote, color: "var(--fg-muted)" },
 ], { scope: fencedMarkdown });
 
-/** Code colours for source files and fenced code blocks, as a Jupyter
- *  notebook colours them: keywords (Python's `print` among them) green and
- *  bold, operators purple and bold, a name being defined blue, the names it's
- *  used by and called by in the text's colour. */
+/** Code colours for source files and fenced code blocks, as Cursor's own
+ *  themes give them: a function in one colour where it's defined and where
+ *  it's called, macros and decorators with it; types, constants and fields in
+ *  another; operators plain. Nothing in code is slanted. */
 export const codeHighlight = HighlightStyle.define([
-  // `modifier`: Rust's `mut`, `pub`, `unsafe`, `async`, `move` (and Java's
-  // `public`, `static`), which are keywords like the rest.
-  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword, t.modifier, t.bool, t.null, t.self], color: "var(--code-keyword)", fontWeight: "var(--code-keyword-weight)" },
+  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword, t.modifier], color: "var(--code-keyword)", fontWeight: "var(--code-keyword-weight)" },
+  { tag: t.self, color: "var(--code-self)" },
   // Built-in names emitted by StreamLanguage modes (Shell, R, Zig, Stan,
   // Octave/MATLAB, Scheme, PowerShell…), matching Python's `.cm-builtin`.
-  { tag: t.standard(t.variableName), color: "var(--code-keyword)" },
-  // Types (`i32`, `String`, `Vec<T>`), as Pygments colours them apart, and
-  // CSS class selectors (`.box`; `t.definition(t.className)` below overrides it).
-  { tag: [t.typeName, t.className], color: "var(--code-type, var(--code-property))" },
-  // Macros (`println!`, `vec!`, `assert_eq!`), lifetimes (`'a`), labels and
-  // macro variables: the language's own machinery, like attributes.
-  { tag: [t.macroName, t.special(t.variableName), t.labelName], color: "var(--code-meta)" },
+  { tag: t.standard(t.variableName), color: "var(--code-function)" },
+  // Types (`i32`, `String`, `Vec<T>`), constants (`true`, `None`), CSS class
+  // selectors (`.box`), Rust's lifetimes and labels, a shell's `$name`.
+  { tag: [t.typeName, t.className, t.definition(t.className), t.namespace, t.bool, t.null, t.atom, t.labelName, t.special(t.variableName)], color: "var(--code-type, var(--code-property))" },
   {
     tag: [t.operator, t.compareOperator, t.logicOperator, t.arithmeticOperator, t.bitwiseOperator, t.updateOperator, t.definitionOperator],
     color: "var(--code-operator)", fontWeight: "var(--code-operator-weight)",
   },
   { tag: [t.string, t.special(t.string), t.regexp, t.character], color: "var(--code-string)" },
-  { tag: [t.escape], color: "var(--code-meta)", fontWeight: "var(--code-keyword-weight)" },
+  { tag: [t.escape], color: "var(--code-escape)" },
   // `t.unit` (`px`, `%`) inherits from `t.keyword` in @lezer/highlight, so
   // override it here to stay uniform with its number; `t.color` handles `#hex`.
-  { tag: [t.number, t.unit, t.color, t.atom], color: "var(--code-number)" },
-  { tag: [t.definition(t.function(t.variableName)), t.function(t.definition(t.variableName)), t.definition(t.className)], color: "var(--code-function)" },
-  { tag: [t.propertyName, t.attributeName], color: "var(--code-property)" },
-  { tag: [t.tagName], color: "var(--code-keyword)" },
-  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "var(--code-comment, var(--fg-muted))", fontStyle: "italic" },
+  { tag: [t.number, t.unit, t.color], color: "var(--code-number)" },
+  // Functions and macros (`println!`), defined or called.
+  { tag: [t.function(t.variableName), t.function(t.definition(t.variableName)), t.function(t.propertyName), t.macroName], color: "var(--code-function)" },
+  { tag: t.propertyName, color: "var(--code-property)" },
+  { tag: t.attributeName, color: "var(--code-attribute)" },
+  { tag: t.tagName, color: "var(--code-tag)" },
+  { tag: t.angleBracket, color: "var(--code-escape)" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "var(--code-comment, var(--fg-muted))" },
   { tag: [t.meta, t.processingInstruction, t.annotation], color: "var(--code-meta)" },
   { tag: t.inserted, color: "var(--success)" },
   { tag: t.deleted, color: "var(--danger)" },
@@ -104,9 +105,14 @@ export function extraCodeHighlights(): readonly HighlightStyle[] {
   return out;
 }
 
-/** Python's built-in names and IPython magics (`%%time`, builtins.ts). */
+/** Python's built-in names, Rust's types and IPython magics (`%%time`, builtins.ts). */
 const builtinStyle = {
-  ".cm-builtin": { color: "var(--code-keyword)" },
+  ".cm-builtin, .cm-builtin *": { color: "var(--code-function)" },
+  // Over what the grammar says: `Some(x)` is no function.
+  ".cm-type, .cm-type *": { color: "var(--code-type, var(--code-property))" },
+  ".cm-keyword, .cm-keyword *": { color: "var(--code-keyword)" },
+  ".cm-number, .cm-number *": { color: "var(--code-number)" },
+  ".cm-self, .cm-self *": { color: "var(--code-self)" },
   ".cm-magic, .cm-magic *": { color: "var(--code-meta)", fontWeight: "var(--code-keyword-weight)" },
 };
 
@@ -245,7 +251,7 @@ export const sourceTheme = EditorView.theme({
   ".cm-foldGutter .cm-gutterElement:hover": { color: "var(--fg)" },
   // One line tall (the scroller's line height), so the chevron is level with the number.
   ".cm-foldMarker": { display: "flex", alignItems: "center", justifyContent: "center", width: "var(--icon-size)", height: "1.55em" },
-  ".cm-foldMarker svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "2.25", strokeLinecap: "round", strokeLinejoin: "round", transition: "transform 0.1s" },
+  ".cm-foldMarker svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round", transition: "transform 0.1s" },
   ".cm-foldMarker.open svg": { transform: "rotate(90deg)" },
   // Folded code stands out: a plum chevron and a plum "…" you can click to unfold.
   ".cm-foldMarker:not(.open)": { color: "var(--accent)" },
@@ -492,20 +498,23 @@ export const orchidTheme = EditorView.theme({
   // A notebook cell has no fence line for its controls to sit on (a note's
   // block does), so its box opens with a line's room for them: a bar over the
   // code that they never cover.
-  ".cm-cell-bar": { paddingTop: "calc(var(--code-block-pad) + 1lh)" },
+  ".cm-cell-bar": { paddingTop: "calc(var(--code-block-pad) + 1lh + var(--code-bar-gap))" },
+  // A note's block: the same room, under the fence line they sit on.
+  ".cm-fence.cm-codeblock-first:not(.cm-codeblock-last)": { paddingBottom: "var(--code-bar-gap)" },
   // Sized with the code, not the note's text: they sit on a line of code,
   // and its font makes the pad and 1lh the code line's.
-  ".cm-cell-button": { "--ui-scale": "var(--code-scale)", fontFamily: "var(--font-mono)", fontSize: "var(--code-size)", position: "absolute", top: "var(--code-block-pad)", right: "6px", height: "1lh", display: "flex", alignItems: "center", gap: "4px" },
+  ".cm-cell-button": { "--ui-scale": "var(--code-scale)", fontFamily: "var(--font-mono)", fontSize: "var(--code-size)", position: "absolute", top: "var(--code-block-pad)", right: "6px", maxWidth: "calc(100% - 12px)", height: "1lh", display: "flex", alignItems: "center", gap: "4px" },
   ".cm-cell-button button": {
     display: "flex", alignItems: "center", justifyContent: "center", width: "calc(22px * var(--ui-scale))", height: "calc(22px * var(--ui-scale))", padding: "0",
     border: "0", borderRadius: "4px", background: "none", color: "var(--fg-muted)", cursor: "pointer",
   },
   ".cm-cell-button button:hover": { color: "var(--fg)" },
-  ".cm-cell-button .cell-delete:hover": { color: "var(--danger)" },
-  // Reading view can't change the note: no Delete there.
-  "&.cm-reading .cm-cell-button .cell-delete": { display: "none" },
+  // Reading view can't change the note: no Delete or language there.
+  "&.cm-reading .cm-cell-button .cell-delete, &.cm-reading .cm-cell-button .cell-language": { display: "none" },
   ".cm-cell-button .cell-run.busy": { color: "var(--danger)" },
   ".cm-cell-button .cell-copy.copied": { color: "var(--success)" },
+  // A language's logo has its own colours.
+  ".cm-cell-button .logo": { display: "block", width: "var(--icon-size, 16px)", height: "var(--icon-size, 16px)", flexShrink: "0" },
   ".cm-cell-button .icon, .cm-cell-output .icon": {
     display: "block", width: "var(--icon-size, 16px)", height: "var(--icon-size, 16px)",
     flexShrink: "0", fill: "none", stroke: "currentColor", strokeWidth: "1.75",
@@ -557,7 +566,7 @@ export const orchidTheme = EditorView.theme({
   ".cm-callout-mark": { display: "inline-flex", alignItems: "center", gap: "7px", marginRight: "7px", verticalAlign: "top", height: "1lh" },
   ".cm-callout-icon": {
     width: "var(--icon-size)", height: "var(--icon-size)", flex: "none", fill: "none",
-    stroke: "currentColor", strokeWidth: "2.25", strokeLinecap: "round", strokeLinejoin: "round",
+    stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round",
   },
   // The chevron at the title's right end; its "…" would only repeat it.
   ".cm-callout-toggle": {
@@ -566,7 +575,7 @@ export const orchidTheme = EditorView.theme({
     color: "var(--fg-muted)",
   },
   ".cm-callout-toggle svg": {
-    width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "2.25",
+    width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "1.75",
     strokeLinecap: "round", strokeLinejoin: "round", transform: "rotate(90deg)", transition: "transform 0.15s",
   },
   ".cm-callout-toggle.folded svg": { transform: "none" },
@@ -611,8 +620,72 @@ export const orchidTheme = EditorView.theme({
   ".cm-callout-last:is(.cm-callout-nested-last, .cm-callout-nested-folded)::before": { bottom: "14px" },
   ".cm-callout-nested-title .cm-callout-toggle": { right: "28px", top: "12px" },
   ".cm-callout-nested-title .cm-foldPlaceholder": { display: "none" },
+  // Code in a callout is a box of its own, level with the callout's text. The
+  // line keeps the callout's tint from edge to edge; its side borders, which
+  // show that tint, stand the code in (and clip what doesn't wrap), and
+  // `::after` draws the box between them. In the page's colour: a code
+  // block's own is too near the tint to be seen on it.
+  ".cm-codeblock.cm-callout": {
+    "--code-block-bg": "var(--bg)", "--code-side": "20px", "--code-below": "0px",
+    position: "relative", isolation: "isolate", borderRadius: "0", boxShadow: "none",
+    borderLeft: "var(--code-side) solid transparent", borderRight: "var(--code-side) solid transparent",
+    paddingRight: "calc(var(--code-block-inset) - 1px)",
+  },
+  ".cm-codeblock.cm-callout::after": {
+    content: '""', position: "absolute", inset: "0 0 var(--code-below)", zIndex: "-1",
+    backgroundColor: "var(--code-block-bg)", pointerEvents: "none",
+  },
+  ".cm-codeblock-first.cm-callout::after": { borderTopLeftRadius: "var(--code-block-radius)", borderTopRightRadius: "var(--code-block-radius)" },
+  ".cm-codeblock-last.cm-callout::after": { borderBottomLeftRadius: "var(--code-block-radius)", borderBottomRightRadius: "var(--code-block-radius)" },
+  // The block's own room over and under its code, which the callout's padding clears.
+  ".cm-codeblock-first.cm-callout": { paddingTop: "var(--code-block-pad)" },
+  ".cm-fence.cm-codeblock-first.cm-callout:not(.cm-codeblock-last)": { paddingBottom: "var(--code-bar-gap)" },
+  ".cm-fence.cm-callout": { paddingLeft: "calc(var(--code-block-inset) + var(--code-gutter) - 1px)" },
+  ".cm-codeblock-last.cm-callout": { paddingBottom: "calc(var(--code-block-pad) + var(--code-below))" },
+  // The numbers' cover is the box's colour, not the tint over it again.
+  ".unwrapped-code & .cm-code-numbered.cm-callout::before": { backgroundColor: "var(--code-block-bg)" },
+  // Closing the callout, it leaves the callout's own room under it.
+  ".cm-codeblock.cm-callout-last": { "--code-below": "18px", borderBottomLeftRadius: "14px", borderBottomRightRadius: "14px" },
+  ".cm-codeblock.cm-callout-nested": { "--code-side": "36px" },
+  ".cm-codeblock.cm-callout-nested-last": { "--code-below": "14px" },
+  ".cm-codeblock.cm-callout-last.cm-callout-nested-last": { "--code-below": "26px" },
+  ".cm-codeblock.cm-callout:is(.cm-callout-last, .cm-callout-nested-last)": { paddingBottom: "calc(var(--code-block-pad) + var(--code-below))" },
+  // The inner callout's box, measured from inside those borders. A numbered
+  // line's `::before` is its number, so there the line's background draws it.
+  ".cm-codeblock.cm-callout-nested::before": { left: "-20px", right: "-20px" },
+  ".cm-code-numbered.cm-callout-nested": {
+    "--inner-edge": "color-mix(in srgb, var(--inner-callout-ink) 14%, transparent)",
+    "--inner-fill": "color-mix(in srgb, var(--inner-callout-ink) 9%, transparent)",
+    backgroundImage: "linear-gradient(to right, var(--inner-edge) 1px, transparent 1px calc(100% - 1px), var(--inner-edge) calc(100% - 1px)), linear-gradient(var(--inner-fill), var(--inner-fill))",
+    backgroundOrigin: "border-box", backgroundPosition: "center", backgroundSize: "calc(100% - 32px) 100%", backgroundRepeat: "no-repeat",
+  },
+  ".cm-code-numbered.cm-callout-nested::before": {
+    content: "attr(data-ln)", inset: "auto", left: "calc(var(--code-block-inset) - 1px)",
+    border: "0", backgroundColor: "transparent", zIndex: "auto",
+  },
+  ".unwrapped-code & .cm-code-numbered.cm-callout-nested::before": { inset: "0 auto 0 0", zIndex: "1" },
   ".cm-figure-media:has(.cm-embed-img)": { textAlign: "center" },
   ".cm-hr": { color: "var(--fg-muted)" },
+  // A note's frontmatter: one outline round its lines, its `---`s' lines
+  // the room above and below. Its names are a column, and long values wrap beside it.
+  ".cm-frontmatter": { position: "relative", padding: "0 18px" },
+  ".cm-frontmatter::before": {
+    content: '""', position: "absolute", inset: "0", pointerEvents: "none",
+    border: "0 solid var(--frontmatter-line)", borderLeftWidth: "1.5px", borderRightWidth: "1.5px",
+    "--frontmatter-line": "color-mix(in srgb, var(--fg-faint) 45%, transparent)",
+  },
+  ".cm-frontmatter-start::before": { top: "0.1em", borderTopWidth: "1.5px", borderTopLeftRadius: "10px", borderTopRightRadius: "10px" },
+  ".cm-frontmatter-end": { paddingBottom: "0.75em" },
+  ".cm-frontmatter-end::before": { bottom: "0.85em", borderBottomWidth: "1.5px", borderBottomLeftRadius: "10px", borderBottomRightRadius: "10px" },
+  // While it is edited it is plain text: no outline, on the same lines.
+  ".cm-frontmatter-raw::before": { display: "none" },
+  ".cm-prop": { paddingLeft: "calc(18px + 4.25em)", textIndent: "-4.25em" },
+  ".cm-prop > *": { textIndent: "0" },
+  ".cm-prop-name": { display: "inline-block", minWidth: "4em", textIndent: "0" },
+  ".cm-prop-name, .cm-prop-name *": { color: "var(--fg-faint)" },
+  ".cm-prop-colon, .cm-prop-colon *": { color: "transparent" },
+  ".cm-prop-icon": { width: "var(--icon-size)", height: "var(--icon-size)", marginRight: "8px", verticalAlign: "-0.15em", cursor: "pointer" },
+  ".cm-link.cm-prop-file, .cm-link.cm-prop-file *": { color: "var(--fg)", fontWeight: "inherit", textDecoration: "none" },
   // A note's HTML, rendered (html.ts): it wraps as a page does, not as the
   // editor's pre-wrapped text. A <details> opens on its summary.
   ".cm-html": { position: "relative", whiteSpace: "normal", padding: "0.2em 0" },
@@ -744,6 +817,8 @@ export const orchidTheme = EditorView.theme({
   ".cm-equation-return:hover": { color: "var(--accent)" },
   ".cm-math-block": { position: "relative", textAlign: "center", padding: "0.5em 0" },
   ".cm-math-block > .cm-math, .cm-math.cm-math-block": { overflowX: "auto", overflowY: "hidden", scrollbarWidth: "thin" },
+  // A letter reaches a little below its formula's box (`c^2`), which the overflow would cut off.
+  ".cm-math-block > .cm-math": { padding: "0.25em 0", margin: "-0.25em 0" },
   ".cm-math-block.cm-callout": { padding: "0.5em 20px" },
   ".cm-math-block.cm-callout-nested": { padding: "0.5em 36px" },
   ".cm-math-block.cm-callout.cm-callout-last": { paddingBottom: "18px" },
@@ -769,7 +844,7 @@ export const orchidTheme = EditorView.theme({
   // A frame of their shape while they render.
   ".cm-scene-rendering": { display: "flex", alignItems: "center", justifyContent: "center", aspectRatio: "16 / 9", borderRadius: "var(--code-block-radius)", backgroundColor: "var(--code-block-bg)" },
   ".cm-line .render-error": { float: "right", marginLeft: "1em" },
-  ".cm-cell-button .render-error": { float: "none", marginRight: "4px" },
+  ".cm-cell-button .render-error": { float: "none", minWidth: "0", marginRight: "4px" },
   // Link text and syntax marks as highlighted (orchidHighlight), except in
   // brackets that aren't a link (livePreview.ts), which read as plain text.
   ".cm-md-link": { color: "var(--accent)" },
@@ -802,7 +877,7 @@ export const orchidTheme = EditorView.theme({
   // `.task-struck`, which their own colours would otherwise outrank).
   ".task-struck :is(.cm-wikilink, .cm-link, .cm-inline-code)": { color: "inherit", textDecorationLine: "line-through", textDecorationColor: "inherit" },
   // Panels (find and replace has its own look: findPanel.ts).
-  ".cm-panels": { backgroundColor: "var(--bg-alt)", color: "var(--fg)", fontFamily: "var(--font-ui)", fontSize: "calc(13px * var(--ui-scale))" },
+  ".cm-panels": { backgroundColor: "var(--bg-alt)", color: "var(--fg)", fontFamily: "var(--font-ui)", fontSize: "calc(var(--type-md) * var(--ui-scale))" },
   ".cm-panels.cm-panels-top": { borderBottom: "none" },
   ".cm-panels.cm-panels-bottom": { borderTop: "none" },
   ".cm-searchMatch": { backgroundColor: "var(--find-match)", borderRadius: "2px" },
@@ -839,13 +914,13 @@ export const orchidTheme = EditorView.theme({
   ".cm-table strong": { color: "var(--md-bold)" },
   ".cm-table em": { color: "var(--md-italic)" },
   ".cm-table th, .cm-table td": { border: "1px solid var(--border)", padding: `${TABLE.padY}em ${TABLE.padX}em`, verticalAlign: "top", textAlign: "center" },
-  ".cm-table th": { backgroundColor: "var(--bg-alt)", fontWeight: "650" },
+  ".cm-table th": { backgroundColor: "var(--bg-alt)", fontWeight: "600" },
   ".cm-table[aria-rowcount] td, .cm-table[aria-rowcount] th": { whiteSpace: "nowrap" },
   ".cm-table[aria-rowcount] th::after": { content: '""', display: "block", width: "var(--cm-column-width)", height: "0" },
   ".cm-table thead th": { willChange: "transform" },
   // The column a table is shown sorted by (tables.ts): an arrow after its name.
   ".cm-sort-mark": { display: "inline-flex", verticalAlign: "-0.15em", marginLeft: "0.3em", color: "var(--fg-muted)" },
-  ".cm-sort-mark svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "2.25", strokeLinecap: "round", strokeLinejoin: "round" },
+  ".cm-sort-mark svg": { width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round" },
   // Sorted, a table is for reading: its cells don't open for typing.
   ".cm-table-sorted .cm-table th, .cm-table-sorted .cm-table td": { cursor: "default" },
   // An empty header row folds away, unless a cell of it is being typed in (tables.ts).
@@ -888,7 +963,7 @@ export const orchidTheme = EditorView.theme({
     opacity: "0", transition: "opacity 120ms",
   },
   ".cm-fold-toggle svg": {
-    width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "2.25",
+    width: "var(--icon-size)", height: "var(--icon-size)", fill: "none", stroke: "currentColor", strokeWidth: "1.75",
     strokeLinecap: "round", strokeLinejoin: "round", transform: "rotate(90deg)", transition: "transform 0.1s",
   },
   ".cm-fold-toggle.folded svg": { transform: "none" },

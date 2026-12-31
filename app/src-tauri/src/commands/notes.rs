@@ -2,10 +2,11 @@ use std::path::Path;
 
 use orchid_api::{CmdError, CmdResult};
 use orchid_core::{
-    Heading, Imported, MergeWriteOutcome, RenameReport, SearchHit, Trashed, TreeEntry, WriteOutcome,
+    FileReplaced, Heading, Imported, MergeWriteOutcome, RenameReport, SearchHit, Trashed,
+    TreeEntry, WriteOutcome,
 };
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::CoreResultExt as _;
 use crate::prof_log;
@@ -57,46 +58,6 @@ pub async fn read_note_lines<R: Runtime>(
             .read_lines(&path, line, limit)
             .into_cmd()?;
         Ok(Response::new(text.into_bytes()))
-    })
-    .await
-}
-
-/// Check repeat vault passes against disk without transferring entire notes to the editor.
-#[tauri::command]
-pub async fn note_hashes<R: Runtime>(
-    app: AppHandle<R>,
-    paths: Vec<String>,
-) -> CmdResult<Vec<Option<String>>> {
-    blocking(move || {
-        let vault = app.state::<Shell>().vault()?;
-        if paths.len() < 4 {
-            return Ok(paths.iter().map(|path| vault.hash(path).ok()).collect());
-        }
-        let workers = std::thread::available_parallelism()
-            .map_or(4, usize::from)
-            .min(8)
-            .min(paths.len());
-        let chunk_size = paths.len().div_ceil(workers);
-        let results = std::thread::scope(|s| {
-            let handles: Vec<_> = paths
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    let vault = &vault;
-                    s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|path| vault.hash(path).ok())
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            let mut out = Vec::with_capacity(paths.len());
-            for h in handles {
-                out.extend(h.join().unwrap_or_default());
-            }
-            out
-        });
-        Ok(results)
     })
     .await
 }
@@ -239,21 +200,43 @@ pub async fn create_attachment<R: Runtime>(
     .await
 }
 
+/// A PDF was saved by `window`: any other showing it shows it anew.
+#[derive(Clone, serde::Serialize)]
+struct PdfWritten {
+    path: String,
+    window: String,
+}
+
 #[tauri::command]
-pub async fn replace_file<R: Runtime>(app: AppHandle<R>, request: Request<'_>) -> CmdResult<bool> {
+pub async fn replace_file<R: Runtime>(
+    app: AppHandle<R>,
+    webview: tauri::Webview<R>,
+    request: Request<'_>,
+) -> CmdResult<&'static str> {
     let (path, bytes) = raw_file(&request, "replace_file")?;
     let number = |name| header(&request, name)?.parse::<u64>().ok();
     let range = number("from").zip(number("check"));
+    let keep_added = header(&request, "keep-added").is_some();
     let bytes = bytes.to_vec();
     blocking(move || {
         let vault = app.state::<Shell>().vault()?;
-        if let Some((from, check)) = range {
-            return vault
-                .replace_file_from(&path, from, check as usize, &bytes)
-                .into_cmd();
+        let window = webview.window().label().to_owned();
+        let done = match range {
+            Some((from, check)) => {
+                vault.replace_file_from(&path, from, check as usize, &bytes, &window)
+            }
+            None => vault.replace_file(&path, &bytes, keep_added, &window),
         }
-        vault.replace_file(&path, &bytes).into_cmd()?;
-        Ok(true)
+        .into_cmd()?;
+        if done != FileReplaced::No && orchid_core::is_pdf(&path) {
+            let written = PdfWritten { path, window };
+            let _ = app.emit(crate::events::PDF_WRITTEN_EVENT, written);
+        }
+        Ok(match done {
+            FileReplaced::No => "no",
+            FileReplaced::Written => "written",
+            FileReplaced::Merged => "merged",
+        })
     })
     .await
 }
@@ -390,12 +373,13 @@ pub async fn paste_aster_figures<R: Runtime>(
     keys: Vec<String>,
 ) -> CmdResult<std::collections::HashMap<String, String>> {
     let vault = app.state::<Shell>().vault()?;
-    let cache = app
+    // Aster keeps its pages with its data, not in the cache folder.
+    let data = app
         .path()
-        .cache_dir()
+        .data_dir()
         .map_err(|e| CmdError::Io(e.to_string()))?;
     blocking(move || {
-        let root = cache
+        let root = data
             .join("aster/pages")
             .canonicalize()
             .map_err(|e| CmdError::Io(e.to_string()))?;

@@ -156,10 +156,6 @@
   .effort {
     color: var(--fg-muted);
   }
-  .current :global(svg) {
-    width: 14px;
-    height: 14px;
-  }
   .popup {
     position: absolute;
     z-index: 30;
@@ -210,7 +206,7 @@
   }
   .title {
     padding: 8px var(--row-pad) 3px;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
     color: var(--fg-muted);
   }
@@ -251,7 +247,7 @@
     flex-shrink: 0;
     color: var(--fg-muted);
     font-weight: 400;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .check {
     display: flex;
@@ -266,8 +262,7 @@
     align-items: center;
     gap: var(--gap-lg);
     flex-shrink: 0;
-    padding: 8px var(--list-pad) 8px calc(var(--list-pad) + var(--row-pad));
-    border-top: 1px solid var(--border);
+    padding: 4px var(--list-pad) 8px calc(var(--list-pad) + var(--row-pad));
     font-weight: 500;
   }
   .efforts .segmented {

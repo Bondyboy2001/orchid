@@ -1,0 +1,31 @@
+[package]
+name = "orchid-pdf"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+libc.workspace = true
+parking_lot.workspace = true
+png = "0.18"
+serde.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fdeflate = "0.3.7"
+objc2 = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+hayro-interpret = "0.9"
+
+[features]
+ts = ["dep:ts-rs"]
+# The small PDFs other crates' tests read.
+test-support = []
+
+[dev-dependencies]
+tempfile.workspace = true

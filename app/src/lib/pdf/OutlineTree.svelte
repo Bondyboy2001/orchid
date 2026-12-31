@@ -273,7 +273,7 @@
   .page {
     flex-shrink: 0;
     margin-left: auto;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 400;
     font-variant-numeric: tabular-nums;
     color: var(--fg-faint);

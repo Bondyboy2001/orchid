@@ -40,7 +40,7 @@
   <button class="icon-button" aria-label="Stop running cells" onclick={() => app.notebooks.stopAll(path)}><Icon name="square" /></button>
 {/if}
 <button class="icon-button" aria-label="Run all cells" onclick={runAll}><Icon name="play" /></button>
-<button class="icon-button" aria-label="Clear outputs" onclick={() => app.clearOutputs(path)}><Icon name="eraser" /></button>
+<button class="icon-button deletes" aria-label="Clear outputs" onclick={() => app.clearOutputs(path)}><Icon name="eraser" /></button>
 <button class="icon-button" aria-label="Restart" onclick={() => app.notebooks.restart(path).catch((e) => app.notify(errorMessage(e)))}>
   <Icon name="rotate-ccw" />
 </button>
@@ -56,7 +56,7 @@
     border-radius: var(--radius-md);
     background: none;
     color: var(--fg-muted);
-    font: calc(13px * var(--ui-scale)) var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
     cursor: pointer;
   }
   /* Its logo says it in a narrow pane. */

@@ -22,10 +22,13 @@ html {
   /* Every icon, everywhere: worked out here, so a note's or a code block's own
      --ui-scale never changes it. */
   --icon-size: calc(16px * var(--ui-scale));
+  /* An icon button's box at the interface's scale, also where --ui-scale is
+     the text's (the copilot's chat and composer). */
+  --icon-box: calc(var(--icon-button) * var(--ui-scale));
   /* Text weight, and macOS font smoothing ("auto" draws fuller strokes than
      "antialiased"). */
   --text-weight: 500;
-  --font-smoothing: auto;
+  --font-smoothing: antialiased;
   --text-size: 16px;
   --code-size: 14px;
   --text-scale: 1;
@@ -73,6 +76,16 @@ html {
   --icon-button: 28px;
   --gap: 8px;
   --gap-lg: 12px;
+  /* Room a view leaves for the copilot button; App.svelte sets it while the button shows. */
+  --orb-room: 0px;
+  /* Text sizes of the interface, before its scale like the spacing: counts and
+     keycaps' words, quieter text and list headings, everything else, a dialog's
+     field and Settings, a dialog's title. */
+  --type-xs: 11px;
+  --type-sm: 12px;
+  --type-md: 13px;
+  --type-lg: 15px;
+  --type-xl: 16px;
 }
 
 /* What a note shows of its own is sized with the note's text: inside a note
@@ -81,183 +94,17 @@ html {
    keeps the interface's. */
 .cm-content {
   --ui-scale: var(--text-scale);
+  /* Fuller strokes, in a theme whose text font is a thin one. */
+  -webkit-font-smoothing: var(--text-smoothing, inherit);
 }
-/* The look: File colours. The window is one flat desk; each open file is a
-   card on it, its tab and header in the colour of the file's kind
-   (`data-hue`, set from `fileHue` in fileIcons.ts). Nothing is outlined:
-   buttons and fields are soft fills, what's chosen takes the colour in force
-   (--accent, which `data-hue` sets). A theme is only a palette for it: light
-   here, the dark ones below. */
+/* The look: the window is one flat desk; each open file is a card on it, its
+   tab and header in the colour of the file's kind (`data-hue`, set from
+   `fileHue` in fileIcons.ts). Nothing is outlined: buttons and fields are soft
+   fills, what's chosen takes the colour in force (--accent, which `data-hue`
+   sets). A theme is only a palette for it. Here Obsidian's: neutral charcoal,
+   its violet for the app's own parts. */
 :root {
-  color-scheme: light;
-  --hue-note: #0a6fb5;
-  --hue-notebook: #7b3fc4;
-  --hue-language: #a92d74;
-  --hue-pdf: #c8412b;
-  --hue-data: #1a7f4b;
-  --hue-code: #0d7680;
-  --hue-copilot: #b25c00;
-  --hue-other: #56636a;
-  --bg: #ffffff;
-  --bg-alt: #f1f3f3;
-  --bg-sidebar: #e9ecec;
-  --bg-active: #dcdfdf;
-  --bg-raised: #ffffff;
-  --fg: #171a1b;
-  --fg-muted: #40474a;
-  --fg-faint: #545d61;
-  --border: #c0c7c9;
-  --accent: #0a6fb5;
-  --on-accent: #fff;
-  --accent-soft: #dbeaf5;
-  --danger: #c4281c;
-  --warn: #9a5200;
-  --success: #1a7f4b;
-  --code-keyword: #7b3fc4;
-  --code-operator: #5b656a;
-  --code-string: #a8401f;
-  --code-number: #0b7a52;
-  --code-function: #0a6fb5;
-  --code-property: #0d7680;
-  --code-type: #8a5a00;
-  --code-meta: #b0306f;
-  --code-comment: #627176;
-  --code-block-bg: #f3f7fb;
-  --code-block-border: transparent;
-  --code-block-drop: 0 0 transparent;
-  /* A cell's output: a well joined under the code, a shade deeper. */
-  --output-bg: #e6ebee;
-  --output-shade: 0 0 transparent;
-  --code-inline-fg: #40474a;
-  --code-inline-bg: rgba(20, 35, 40, 0.07);
-  --code-inline-border: transparent;
-  --md-list: #0a6fb5;
-  --h1: #09629f;
-  --h2: #074b7b;
-  --h3: #40474a;
-  --icon-orange: #c9601c;
-  --icon-yellow: #b98a00;
-  --icon-teal: #0d7680;
-  --icon-blue: #0a6fb5;
-  --icon-purple: #7b3fc4;
-  --icon-pink: #b0306f;
-  --icon-grey: #56636a;
-  --icon-red: var(--danger);
-  --icon-green: #1a7f4b;
-  --file-base: #0a6fb5;
-  --selection: rgba(10, 111, 181, 0.28);
-  --scrim: rgba(20, 30, 35, 0.32);
-  --shadow-menu: 0 0 0 0.5px rgba(20, 30, 35, 0.16), 0 10px 30px rgba(20, 30, 35, 0.2);
-  --shadow-modal: 0 0 0 0.5px rgba(20, 30, 35, 0.14), 0 24px 64px rgba(20, 30, 35, 0.28);
-  --shadow-float: 0 0 0 0.5px rgba(20, 30, 35, 0.14), 0 3px 12px rgba(20, 30, 35, 0.18);
-  --shadow-card: 0 0 0 0.5px rgba(20, 30, 35, 0.1), 0 2px 8px -2px rgba(20, 30, 35, 0.14);
-  --bg-hover: rgba(20, 35, 40, 0.07);
-  --mark: rgba(255, 208, 0, 0.55);
-  --find-match: rgba(240, 190, 50, 0.5);
-  --find-match-current: rgba(230, 125, 40, 0.65);
-  --code-keyword-weight: 700;
-  --code-operator-weight: 400;
-  /* The parts: a button's or field's fill, the same pointed at, and the chip
-     a chosen one in a set stands on. */
-  --soft: rgba(20, 35, 40, 0.075);
-  --soft-hover: rgba(20, 35, 40, 0.13);
-  --chip: #ffffff;
-  --chip-shadow: 0 0.5px 1px rgba(20, 30, 35, 0.16), 0 1px 4px rgba(20, 30, 35, 0.12);
-}
-:root {
-  --md-bold: var(--h1);
-  --md-italic: var(--fg);
-  --math: var(--h2);
-  --h4: var(--h3);
-  --h5: var(--h3);
-  --h6: var(--fg-muted);
-  --heading-weight: 700;
-  --code-block-radius: 10px;
-  --code-block-pad: 0.85em;
-  --code-block-inset: 1.2em;
-  --code-inline-radius: 5px;
-}
-
-/* What the dark palettes share. */
-html[data-dark] {
   color-scheme: dark;
-  --scrim: rgba(0, 0, 0, 0.5);
-  --shadow-menu: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.45);
-  --shadow-modal: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.55);
-  --shadow-float: 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 3px 12px rgba(0, 0, 0, 0.4);
-  --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
-  --bg-hover: rgba(255, 255, 255, 0.067);
-  --mark: rgba(255, 208, 0, 0.3);
-  --find-match: rgba(224, 172, 0, 0.35);
-  --find-match-current: rgba(233, 151, 63, 0.55);
-  --code-keyword-weight: 500;
-  --code-inline-fg: var(--fg);
-  --code-inline-bg: rgba(255, 255, 255, 0.08);
-  --font-smoothing: antialiased;
-  --soft: rgba(255, 255, 255, 0.075);
-  --soft-hover: rgba(255, 255, 255, 0.13);
-  --chip: rgba(255, 255, 255, 0.15);
-  --chip-shadow: none;
-  --md-list: var(--accent);
-  --file-base: var(--accent);
-  --icon-orange: var(--hue-copilot);
-  --icon-teal: var(--hue-code);
-  --icon-blue: var(--hue-note);
-  --icon-purple: var(--hue-notebook);
-  --icon-green: var(--hue-data);
-  --icon-grey: var(--fg-faint);
-  --icon-yellow: var(--code-type);
-  --icon-pink: var(--code-meta);
-}
-/* A picture in dark ink on nothing (imageInk.ts): the white page it was made for. */
-html[data-dark] img[data-dark-ink] {
-  background: var(--ink-page) center / contain no-repeat;
-}
-
-/* File colours dark. */
-html[data-theme="hues-dark"] {
-  --hue-note: #92c1fd;
-  --hue-notebook: #cbaef3;
-  --hue-language: #f2a5cd;
-  --hue-pdf: #f6a3b1;
-  --hue-data: #82d2a8;
-  --hue-code: #65d0dc;
-  --hue-copilot: #f0b788;
-  --hue-other: #b5bed2;
-  --bg: #1d2027;
-  --bg-alt: #242830;
-  --bg-sidebar: #171a20;
-  --bg-active: #2b2f38;
-  --bg-raised: #272a32;
-  --fg: #e0e3e8;
-  --fg-muted: #b6bac5;
-  --fg-faint: #9095a2;
-  --border: #3f444e;
-  --accent: #92c1fd;
-  --on-accent: #15171d;
-  --accent-soft: #223145;
-  --danger: #f68389;
-  --warn: #eaba83;
-  --success: #95d6ab;
-  --code-keyword: #d0b6f5;
-  --code-operator: #b6bac5;
-  --code-string: #9ad5a5;
-  --code-number: #f0b788;
-  --code-function: #9dc7fe;
-  --code-property: #78d5e0;
-  --code-type: #dfc07f;
-  --code-meta: #ecaed7;
-  --code-comment: #9095a2;
-  --code-block-bg: #242830;
-  --output-bg: #181b22;
-  --h1: #92c1fd;
-  --h2: #b5d5fe;
-  --h3: #d3e6fe;
-  --selection: rgba(146, 193, 253, 0.28);
-}
-
-/* Obsidian's palette: neutral charcoal, its violet for the app's own parts. */
-html[data-theme="obsidian"] {
   --hue-note: #82aaff;
   --hue-notebook: #b08cff;
   --hue-language: #f07ab8;
@@ -278,6 +125,8 @@ html[data-theme="obsidian"] {
   --accent: #b08cff;
   --on-accent: #181421;
   --accent-soft: #352c4b;
+  /* Text on --accent-soft: a chosen row's. */
+  --on-soft: var(--accent);
   --danger: #ff6f74;
   --warn: #f59e0b;
   --success: #44cf6e;
@@ -290,12 +139,72 @@ html[data-theme="obsidian"] {
   --code-type: #53dfdd;
   --code-meta: #e9973f;
   --code-comment: #929292;
+  --code-self: var(--code-keyword);
+  --code-tag: var(--code-keyword);
+  --code-attribute: var(--code-property);
+  --code-escape: var(--code-meta);
   --code-block-bg: #282828;
+  --code-block-border: transparent;
+  --code-block-drop: 0 0 transparent;
+  /* A cell's output: a well joined under the code, a shade deeper. */
   --output-bg: #171717;
+  --output-shade: 0 0 transparent;
+  --code-inline-fg: var(--fg);
+  --code-inline-bg: rgba(255, 255, 255, 0.08);
+  --code-inline-border: transparent;
+  --md-list: var(--accent);
   --h1: #82aaff;
   --h2: #aac5ff;
   --h3: #cddcff;
+  --icon-orange: var(--hue-copilot);
+  --icon-yellow: #e0de71;
+  --icon-teal: var(--hue-code);
+  --icon-blue: var(--hue-note);
+  --icon-purple: var(--hue-notebook);
+  --icon-pink: var(--hue-language);
+  --icon-grey: var(--fg-faint);
+  --icon-red: var(--danger);
+  --icon-green: var(--hue-data);
+  --file-base: var(--accent);
   --selection: rgba(138, 92, 245, 0.35);
+  --scrim: rgba(0, 0, 0, 0.5);
+  --shadow-menu: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 0 0 0.5px rgba(255, 255, 255, 0.13), 0 3px 12px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
+  --bg-hover: rgba(255, 255, 255, 0.067);
+  --mark: rgba(255, 208, 0, 0.3);
+  --find-match: rgba(224, 172, 0, 0.35);
+  --find-match-current: rgba(233, 151, 63, 0.55);
+  --code-keyword-weight: 500;
+  --code-operator-weight: 500;
+  /* The parts: a button's or field's fill, the same pointed at, and the chip
+     a chosen one in a set stands on. */
+  --soft: rgba(255, 255, 255, 0.075);
+  --soft-hover: rgba(255, 255, 255, 0.13);
+  --chip: rgba(255, 255, 255, 0.15);
+  --chip-shadow: none;
+}
+:root {
+  /* Bold and italic: a colour each, apart from the headings' and the text's. */
+  --md-bold: #fa99cd;
+  --md-italic: #e0de71;
+  --math: var(--h2);
+  --h4: var(--h3);
+  --h5: var(--h3);
+  --h6: var(--fg-muted);
+  --heading-weight: 700;
+  --code-block-radius: 10px;
+  --code-block-pad: 0.85em;
+  /* Between a block's row of buttons and its code: as clear below as above. */
+  --code-bar-gap: 0.5em;
+  --code-block-inset: 1.2em;
+  --code-inline-radius: 5px;
+}
+
+/* A picture in dark ink on nothing (imageInk.ts): the white page it was made for. */
+img[data-dark-ink] {
+  background: var(--ink-page) center / contain no-repeat;
 }
 
 /* Neovim's palette: slate blue, with pink, violet, cyan and green. */
@@ -320,6 +229,7 @@ html[data-theme="neovim"] {
   --accent: #caa6fa;
   --on-accent: #221b31;
   --accent-soft: #4a4562;
+  --icon-yellow: #f1fa8c;
   --danger: #ff8089;
   --warn: #ffb86c;
   --success: #58e690;
@@ -332,12 +242,267 @@ html[data-theme="neovim"] {
   --code-type: #8be9fd;
   --code-meta: #caa6fa;
   --code-comment: #9dacd0;
+  --code-self: var(--code-keyword);
+  --code-tag: var(--code-keyword);
+  --code-attribute: var(--code-property);
+  --code-escape: var(--code-meta);
   --code-block-bg: #363b4a;
   --output-bg: #252936;
   --h1: #8fb4ff;
   --h2: #b4ccff;
   --h3: #d4e1ff;
   --selection: rgba(109, 144, 215, 0.4);
+  --md-bold: #ff91cc;
+  --md-italic: #f1fa8c;
+}
+
+/* What a palette below needn't say: the rest, made from its own colours. */
+html[data-theme]:where(:not([data-theme="obsidian"], [data-theme="neovim"])) {
+  --hue-other: var(--fg-muted);
+  --bg-raised: var(--bg-alt);
+  --border: color-mix(in srgb, var(--fg) 7%, var(--bg-active));
+  --accent: var(--hue-note);
+  --on-accent: var(--bg-sidebar);
+  --accent-soft: color-mix(in srgb, var(--accent) 20%, var(--bg));
+  --danger: var(--hue-pdf);
+  --warn: var(--hue-copilot);
+  --success: var(--hue-data);
+  --selection: color-mix(in srgb, var(--accent) 30%, transparent);
+  --code-keyword: var(--hue-language);
+  --code-operator: var(--fg-muted);
+  --code-string: var(--hue-data);
+  --code-number: var(--hue-notebook);
+  --code-function: var(--icon-yellow);
+  --code-property: var(--hue-code);
+  --code-type: var(--hue-code);
+  --code-meta: var(--hue-copilot);
+  --code-comment: var(--fg-faint);
+  --code-block-bg: var(--bg-alt);
+  --output-bg: var(--well, var(--bg-sidebar));
+  --h1: var(--heading, var(--hue-note));
+  --h2: color-mix(in srgb, var(--h1) 68%, #fff);
+  --h3: color-mix(in srgb, var(--h1) 40%, #fff);
+}
+
+/* Nocturne: ink blue with brass headings, set in a book face. */
+html[data-theme="nocturne"] {
+  --bg: #171c26;
+  --bg-alt: #1f2531;
+  --bg-sidebar: #11151d;
+  --bg-active: #323b4c;
+  --fg: #d9dde4;
+  --fg-muted: #a9b2c1;
+  --fg-faint: #8b95a7;
+  --hue-note: #e0bd7f;
+  --hue-notebook: #b9aee6;
+  --hue-language: #dba3bd;
+  --hue-pdf: #e88f8a;
+  --hue-data: #9fc9a0;
+  --hue-code: #8cc5cf;
+  --hue-copilot: #e3a672;
+  --icon-yellow: #e0cf90;
+  --md-bold: #f0a9a6;
+  --md-italic: #9cc4e4;
+  --icon-blue: #8fb3e6;
+  --tint: 6%;
+  --tint-on: #28324a;
+}
+
+/* Pine: forest green and bone, in Apple's book face. */
+html[data-theme="pine"] {
+  --bg: #18211e;
+  --bg-alt: #202b27;
+  --bg-sidebar: #111816;
+  --bg-active: #33423d;
+  --fg: #dcdfd3;
+  --fg-muted: #acb8ad;
+  --fg-faint: #8c9a90;
+  --hue-note: #93cfae;
+  --hue-notebook: #bdb0de;
+  --hue-language: #dda5b4;
+  --hue-pdf: #e6937f;
+  --hue-data: #b1cf8c;
+  --hue-code: #84c9c4;
+  --hue-copilot: #e0a874;
+  --icon-yellow: #ddcf8d;
+  --md-bold: #efc48c;
+  --md-italic: #a5cfe0;
+  --icon-blue: #8fb8e0;
+}
+
+/* Graphite: neutral grey, in letters drawn to be told apart. */
+html[data-theme="graphite"] {
+  --bg: #1c1d1f;
+  --bg-alt: #25272a;
+  --bg-sidebar: #141517;
+  --bg-active: #383b40;
+  --fg: #dcdddf;
+  --fg-muted: #b0b3b8;
+  --fg-faint: #91959c;
+  --hue-note: #8dbdf0;
+  --hue-notebook: #bfb0ee;
+  --hue-language: #e2a4c4;
+  --hue-pdf: #ee9089;
+  --hue-data: #9dcf9f;
+  --hue-code: #86cbd1;
+  --hue-copilot: #eab077;
+  --icon-yellow: #e6d58d;
+  --md-bold: #f2c892;
+  --md-italic: #a4d8b8;
+}
+
+/* Dusk: plum and rose. */
+html[data-theme="dusk"] {
+  --bg: #211c28;
+  --bg-alt: #2a2433;
+  --bg-sidebar: #18141e;
+  --bg-active: #40384d;
+  --fg: #e2dce4;
+  --fg-muted: #b8aec0;
+  --fg-faint: #998ea3;
+  --hue-note: #e6a9b8;
+  --hue-notebook: #c2aef0;
+  --hue-language: #e79fcb;
+  --hue-pdf: #ee8f8b;
+  --hue-data: #a9cda2;
+  --hue-code: #8ecad0;
+  --hue-copilot: #e8ae80;
+  --icon-yellow: #e5d193;
+  --md-bold: #f0c690;
+  --md-italic: #b7b9f2;
+  --icon-blue: #93b7ea;
+  --text-smoothing: auto;
+}
+
+/* Cursor's editor: near-black, with its teal, pink and amber code. */
+html[data-theme="cursor"] {
+  --bg: #181818;
+  --bg-alt: #212121;
+  --bg-sidebar: #111111;
+  --bg-active: #353535;
+  --fg: #e2e2e2;
+  --fg-muted: #b0b0b0;
+  --fg-faint: #8f8f8f;
+  --hue-note: #87c3ff;
+  --hue-notebook: #aaa0fa;
+  --hue-language: #e394dc;
+  --hue-pdf: #f48a86;
+  --hue-data: #8fd0a0;
+  --hue-code: #83d6c5;
+  --hue-copilot: #efb080;
+  --icon-yellow: #ebc88d;
+  --md-bold: #ebc88d;
+  --md-italic: #aaa0fa;
+  --tint: 9%;
+  --code-keyword: #83d6c5;
+  --code-string: #e394dc;
+  --code-number: #ebc88d;
+  --code-property: #aaa0fa;
+  --code-type: #87c3ff;
+}
+
+/* Notion's dark pages: plain greys, headings in white, red inline code. */
+html[data-theme="notion"] {
+  --bg: #191919;
+  --bg-alt: #242424;
+  --bg-sidebar: #202020;
+  --bg-active: #373737;
+  --fg: #d9d9d9;
+  --fg-muted: #a8a8a8;
+  --fg-faint: #8f8f8f;
+  --hue-note: #6aaede;
+  --hue-notebook: #b58fe0;
+  --hue-language: #e080b0;
+  --hue-pdf: #f08078;
+  --hue-data: #6fb98c;
+  --hue-code: #6dbdb8;
+  --hue-copilot: #e0a060;
+  --icon-yellow: #d9c36a;
+  --md-bold: #f0b38a;
+  --md-italic: #a9c7e8;
+  --heading: #ffffff;
+  --tint: 7%;
+  --tint-on: #2c2c2c;
+  --well: #121212;
+  --code-inline-fg: #f0908a;
+  --code-inline-bg: rgba(135, 131, 120, 0.2);
+}
+
+/* GitHub's dark pages and code colours. */
+html[data-theme="github"] {
+  --bg: #0d1117;
+  --bg-alt: #161b22;
+  --bg-sidebar: #05080c;
+  --bg-active: #30363d;
+  --fg: #e6edf3;
+  --fg-muted: #a9b3bf;
+  --fg-faint: #8b949e;
+  --hue-note: #58a6ff;
+  --hue-notebook: #d2a8ff;
+  --hue-language: #f778ba;
+  --hue-pdf: #ff7b72;
+  --hue-data: #56d364;
+  --hue-code: #76e3ea;
+  --hue-copilot: #ffa657;
+  --icon-yellow: #e3c341;
+  --md-bold: #ffa657;
+  --md-italic: #7ee787;
+  --tint: 12%;
+  --code-keyword: #ff7b72;
+  --code-string: #a5d6ff;
+  --code-number: #79c0ff;
+  --code-function: #d2a8ff;
+  --code-property: #79c0ff;
+  --code-type: #ffa657;
+}
+
+/* LaTeX: a paper in Computer Modern, white on black. */
+html[data-theme="latex"] {
+  --bg: #141414;
+  --bg-alt: #1e1e1e;
+  --bg-sidebar: #0c0c0c;
+  --bg-active: #333333;
+  --fg: #e4e4e1;
+  --fg-muted: #b2b2af;
+  --fg-faint: #91918e;
+  --hue-note: #8fb8ff;
+  --hue-notebook: #c0aaf5;
+  --hue-language: #ec9cc6;
+  --hue-pdf: #f58d86;
+  --hue-data: #8fd3a0;
+  --hue-code: #7fd0d0;
+  --hue-copilot: #eeae74;
+  --icon-yellow: #e8d684;
+  --md-bold: #ffd9a0;
+  --md-italic: #9fd8c4;
+  --heading: #ffffff;
+  --tint: 9%;
+  --text-smoothing: auto;
+}
+
+/* Typewriter: carbon and paper, bold struck in the ribbon's red. */
+html[data-theme="typewriter"] {
+  --bg: #1d1e1d;
+  --bg-alt: #272827;
+  --bg-sidebar: #151615;
+  --bg-active: #3b3d3b;
+  --fg: #dcdad2;
+  --fg-muted: #b4b2aa;
+  --fg-faint: #94938b;
+  --hue-note: #d8cfae;
+  --hue-notebook: #bfb1dc;
+  --hue-language: #dda6bf;
+  --hue-pdf: #ee8580;
+  --hue-data: #a8c99a;
+  --hue-code: #8fc6c2;
+  --hue-copilot: #e2a878;
+  --icon-yellow: #e3cc78;
+  --md-bold: #f08f82;
+  --md-italic: #a9c9d2;
+  --text-smoothing: auto;
+  --heading: #f8f5ec;
+  --icon-blue: #8fb4dc;
+  --tint: 9%;
 }
 
 [data-hue="note"] { --hue: var(--hue-note); }
@@ -349,31 +514,21 @@ html[data-theme="neovim"] {
 [data-hue="copilot"] { --hue: var(--hue-copilot); }
 [data-hue="other"] { --hue: var(--hue-other); }
 [data-hue] {
-  --hue-tint: color-mix(in srgb, var(--hue) 20%, #fff);
+  /* A theme may calm its strips (--tint, --tint-on), set its headings in one
+     colour of its own (--heading) or sink output deeper than its desk (--well). */
+  --hue-tint: color-mix(in srgb, var(--hue) var(--tint, 17%), var(--tint-on, var(--bg)));
   --accent: var(--hue);
   --accent-soft: var(--hue-tint);
+  --on-soft: var(--hue);
   --md-list: var(--hue);
-  --h1: color-mix(in srgb, var(--hue) 88%, #000);
-  --h2: color-mix(in srgb, var(--hue) 68%, #000);
-  --h3: #40474a;
+  --h1: var(--heading, var(--hue));
+  --h2: color-mix(in srgb, var(--h1) 68%, #fff);
+  --h3: color-mix(in srgb, var(--h1) 40%, #fff);
   --h4: var(--h3);
   --h5: var(--h3);
-  --md-bold: var(--h1);
   --math: var(--h2);
-  --code-block-bg: color-mix(in srgb, var(--hue) 6%, #fff);
-  --output-bg: color-mix(in srgb, var(--hue) 12%, #fff);
-}
-/* Mixed with white the orange turns to mud. */
-[data-hue="copilot"] {
-  --hue-tint: #ffe3c4;
-}
-html[data-dark] [data-hue] {
-  --hue-tint: color-mix(in srgb, var(--hue) 17%, var(--bg));
-  --h1: var(--hue);
-  --h2: color-mix(in srgb, var(--hue) 68%, #fff);
-  --h3: color-mix(in srgb, var(--hue) 40%, #fff);
   --code-block-bg: color-mix(in srgb, var(--hue) 5%, var(--bg-alt));
-  --output-bg: color-mix(in srgb, var(--hue) 1.5%, var(--bg-sidebar));
+  --output-bg: color-mix(in srgb, var(--hue) 1.5%, var(--well, var(--bg-sidebar)));
 }
 /* The strips that carry a file's colour: its tab, its header, its row. */
 .tab[data-hue].active,
@@ -388,7 +543,7 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--fg);
-  font: calc(13px * var(--ui-scale))/1.4 var(--font-ui);
+  font: calc(var(--type-md) * var(--ui-scale))/1.4 var(--font-ui);
   font-weight: var(--text-weight);
   -webkit-font-smoothing: var(--font-smoothing);
 }
@@ -434,6 +589,29 @@ svg.icon {
 #startup-snapshot .cm-fold-toggle,
 #startup-snapshot .cm-error-ruler {
   display: none;
+}
+/* CodeMirror's and the editor's own styles aren't there yet: without these the snapshot's
+   editor can't scroll to where it was left. */
+#startup-snapshot .editor {
+  height: 100%;
+  overflow: hidden;
+}
+#startup-snapshot .cm-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+#startup-snapshot .cm-scroller {
+  display: flex;
+  align-items: flex-start;
+  height: 100%;
+  overflow: auto;
+}
+#startup-snapshot .cm-content {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
 }
 #startup-snapshot .cm-editor svg {
   fill: none;
@@ -549,9 +727,11 @@ button:focus-visible,
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-/* Every close (×) button warns red on hover. */
-button:has(> [data-icon="x"]):hover {
-  color: var(--danger);
+/* Every × and bin turns red on hover, and so does a `.deletes` button, which
+   removes something under another icon or in words. The one rule for all of
+   them: `!important`, so no component's own hover colour wins over it. */
+button:is(:has(> :is([data-icon="x"], [data-icon="trash"])), .deletes):hover:not(:disabled) {
+  color: var(--danger) !important;
 }
 
 /* Modal overlays (switcher, palette, pickers, settings) */
@@ -600,7 +780,7 @@ button:has(> [data-icon="x"]):hover {
 }
 .modal-list button.selected {
   background: var(--accent-soft);
-  color: var(--h1);
+  color: var(--on-soft);
   font-weight: 600;
 }
 .modal-list .hint {
@@ -641,6 +821,7 @@ button:has(> [data-icon="x"]):hover {
   height: calc(var(--row-lg) * var(--ui-scale));
   padding: 0 var(--row-pad) 6px;
   color: var(--fg-muted);
+  font-size: calc(var(--type-sm) * var(--ui-scale));
   font-weight: 600;
 }
 /* A rail's rows, as Settings' tabs: the list's look, at the sidebar height. */
@@ -700,7 +881,7 @@ button:has(> [data-icon="x"]):hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(15px * var(--ui-scale));
+  font-size: calc(var(--type-lg) * var(--ui-scale));
   font-weight: 600;
 }
 /* The pane's text: a version's changes, a deleted note. */
@@ -725,10 +906,10 @@ button:has(> [data-icon="x"]):hover {
   min-width: calc(20px * var(--ui-scale));
   height: calc(20px * var(--ui-scale));
   padding: 0 4px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: var(--soft);
   color: var(--fg-muted);
-  font: 500 calc(12px * var(--ui-scale))/1 var(--font-ui);
+  font: 500 calc(var(--type-sm) * var(--ui-scale))/1 var(--font-ui);
 }
 .keys {
   display: flex;
@@ -823,7 +1004,7 @@ button:has(> [data-icon="x"]):hover {
   margin-right: 0.2em;
   content: "";
   font-size: 0.92em;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--accent);
 }
 /* As specific as the rule above, or its empty content would win. */
@@ -875,6 +1056,64 @@ button:has(> [data-icon="x"]):hover {
 math {
   font-size: calc(1.2ex / 0.431);
   color: var(--math);
+}
+
+/* `\xymatrix` (math/diagram.ts), in the MathML of the formula it's in. */
+orchid-xymatrix {
+  display: inline-block;
+  vertical-align: middle;
+}
+/* One row reads on in the line it's in. */
+orchid-xymatrix.xy-line {
+  vertical-align: baseline;
+}
+orchid-xymatrix math {
+  font-size: 1em;
+}
+.xy-grid {
+  position: relative;
+  display: inline-grid;
+  justify-items: center;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.xy-grid > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 0.05;
+  stroke-linejoin: round;
+}
+/* On the entry's baseline. */
+.xy-entry > i {
+  display: inline-block;
+}
+.xy-box,
+.xy-circle {
+  padding: 0.3em;
+  border: 0.05em solid;
+}
+.xy-circle {
+  border-radius: 50%;
+}
+.xy-label,
+.xy-room {
+  font-size: 0.75em;
+}
+.xy-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.xy-room {
+  visibility: hidden;
+  height: 0;
+  padding-inline: 0.5em;
 }
 
 /* Diagrams, in notes and copilot replies (`diagram/render.ts`): Pele's
@@ -1072,15 +1311,17 @@ math {
 }
 
 /* A block that can't render (a diagram, maths, an SVG) shows its source
-   with this label (renderError.ts). */
+   with this label saying why (renderError.ts). */
 .render-error {
   color: var(--danger);
   font-family: var(--font-ui);
-  font-size: calc(11px * var(--ui-scale));
+  font-size: calc(var(--type-xs) * var(--ui-scale));
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   user-select: none;
+  max-width: 36em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* TeX that doesn't parse: its source, in red (math/render.ts). */
 .temml-error {
@@ -1091,13 +1332,14 @@ math {
   margin-left: 0.75em;
 }
 /* External link icon next to web URLs across all themes (editor links,
-   bare URLs, table cells, copilot replies, and link previews). */
+   bare URLs, table cells, copilot replies, and link previews): once, after a
+   link's last part where a find match or the selection splits it in several. */
 :is(
   .cm-link[data-href^="http://"],
   .cm-link[data-href^="https://"],
   .md a[href^="http://"],
   .md a[href^="https://"]
-):not(:has(.cm-embed, img))::after {
+):not(:has(.cm-embed, img), :has(+ .cm-link), :has(+ * > .cm-link:first-child), :has(+ .cm-link) > :last-child)::after {
   content: "";
   display: inline-block;
   width: 0.78em;

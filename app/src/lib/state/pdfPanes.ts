@@ -4,6 +4,7 @@
 // text, and two panes showing one PDF keep each other's highlights.
 import { SvelteMap } from "svelte/reactivity";
 import { under } from "../paths";
+import type { Backend } from "../ipc";
 import type { PdfHandle } from "../pdf/host";
 import { PathStacks } from "./pathStacks.svelte";
 
@@ -24,10 +25,10 @@ export function raisePdf(path: string, handle: PdfHandle) {
 
 export const pdfFor = (path: string) => handles.top(path);
 
-/** A sidebar is about to slide the panes for `ms`, widening them by up to
- *  `grow`: the PDFs in them are held meanwhile (see `PdfHandle.hold`). */
-export function holdPdfs(ms: number, grow: number) {
-  for (const [, h] of handles.entries()) h.hold(ms, grow);
+/** A sidebar's edge is being dragged: the PDFs in the panes are held for `ms`
+ *  after each move (see `PdfHandle.hold`). */
+export function holdPdfs(ms: number) {
+  for (const [, h] of handles.entries()) h.hold(ms);
 }
 
 /** PDFs whose last save failed, and why: their tabs show it, and quitting
@@ -89,6 +90,28 @@ export async function waitPdfWrite(path: string): Promise<void> {
     if (!write && (!flushes || flushes.size === 0)) return;
     await Promise.all([write, ...(flushes ?? [])]);
   }
+}
+
+/** Something other than its views changed the PDF at `path` (a sync brought
+ *  another machine's highlights): the views of it show it as it is now, so
+ *  their next save starts from that. */
+export function reloadPdf(backend: Backend, path: string): Promise<void> {
+  if (!handles.of(path).length) return Promise.resolve();
+  const settled = (writes.get(path) ?? Promise.resolve()).then(async () => {
+    const bytes = await wholePdf(backend, path);
+    const generation = pdfGeneration(path) + 1;
+    generations.set(path, generation);
+    for (const h of handles.of(path)) h.fileChanged(bytes.slice(), generation);
+  }).catch(() => {}); // gone again: its own event follows
+  writes.set(path, settled);
+  return settled.then(() => {
+    if (writes.get(path) === settled) writes.delete(path);
+  });
+}
+
+async function wholePdf(backend: Backend, path: string): Promise<Uint8Array> {
+  if (backend.pdfOpenRange) return (await backend.pdfOpenRange(path, Number.MAX_SAFE_INTEGER)).initialData;
+  return new Uint8Array(await (await fetch(backend.assetUrl(path))).arrayBuffer());
 }
 
 /** Write the PDF at `path` for the view `from` (`write` does it, giving the

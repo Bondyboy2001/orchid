@@ -28,7 +28,7 @@ test("other words for a setting find it too", () => {
 
 test("every word must match; nothing matching finds nothing", () => {
   expect(found("line width")).toEqual([["editor", ["readableLineLength", "lineLength"]]]);
-  expect(found("dark theme")).toEqual([["appearance", ["theme", "matchSystem", "darkTheme"]]]);
+  expect(found("dark theme")).toEqual([["appearance", ["theme"]]]);
   expect(found("dark zebra")).toEqual([]);
   expect(found("zebra")).toEqual([]);
   expect(found("  ")).toEqual([]);

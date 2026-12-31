@@ -277,7 +277,7 @@ export function allFoldToggles(state: EditorState, ranges: readonly { from: numb
 }
 
 /** Line prefixes that can create or change a heading, callout, fence, or setext underline. */
-const FOLD_LINE = /^[ \t]*(?:#|>|`|~|\$\$|[-=]+\s*$)/;
+const FOLD_LINE = /^[ \t]*(?:#|>|`|~|\$\$|\\\[|\\begin|[-=]+\s*$)/;
 
 /** Whether `u` only edits non-empty body lines without touching heading, callout,
  *  fence, or setext syntax, so fold toggles only need position mapping. */

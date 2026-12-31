@@ -1,12 +1,15 @@
 {
   "name": "textglide",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Clean text selection for PDF.js (vendored fork of exezbcz/textglide with SIMD128 WASM ink classifier).",
   "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./latex": "./src/latex/index.ts",
+    "./letters": "./src/letters.ts",
+    "./geometry": "./src/geometry.ts",
     "./styles.css": "./src/styles.css"
   },
   "sideEffects": [

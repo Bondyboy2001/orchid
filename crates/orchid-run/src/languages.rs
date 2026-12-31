@@ -42,7 +42,6 @@ pub struct Installer {
 pub struct Environment {
     /// Its source files' extensions.
     pub sources: &'static [&'static str],
-    pub headers: &'static [&'static str],
     /// The version (edition, standard) a new one gets; "" for a language
     /// whose environments have none.
     pub version: &'static str,
@@ -96,7 +95,6 @@ pub const LANGUAGES: &[Language] = &[
         }),
         env: Some(Environment {
             sources: &["py"],
-            headers: &[],
             version: PYTHON_VERSION,
         }),
         ..plain("python", "Python", "py")
@@ -113,7 +111,6 @@ pub const LANGUAGES: &[Language] = &[
         }),
         env: Some(Environment {
             sources: &["jl"],
-            headers: &[],
             version: "",
         }),
         ..plain("julia", "Julia", "jl")
@@ -130,7 +127,6 @@ pub const LANGUAGES: &[Language] = &[
         }),
         env: Some(Environment {
             sources: &["r"],
-            headers: &[],
             version: "",
         }),
         ..plain("r", "R", "r")
@@ -147,7 +143,6 @@ pub const LANGUAGES: &[Language] = &[
         }),
         env: Some(Environment {
             sources: &["rs"],
-            headers: &[],
             version: RUST_EDITION,
         }),
         ..plain("rust", "Rust", "rs")
@@ -167,7 +162,6 @@ pub const LANGUAGES: &[Language] = &[
         kernel: XEUS_CPP,
         env: Some(Environment {
             sources: &["cpp", "cc", "cxx"],
-            headers: &["hpp", "hh", "hxx"],
             version: CPP_STANDARD,
         }),
         ..plain("cpp", "C++", "cpp")
@@ -176,7 +170,6 @@ pub const LANGUAGES: &[Language] = &[
         kernel: XEUS_CPP,
         env: Some(Environment {
             sources: &["c"],
-            headers: &["h"],
             version: C_STANDARD,
         }),
         ..plain("c", "C", "c")
@@ -329,8 +322,7 @@ mod tests {
              \x20 /** The extension of its files. */\n  ext: string;\n\
              \x20 /** \"New notebook\" offers it. */\n  notebook?: true;\n\
              \x20 /** Its cells' completion can come from a language server. */\n  cellServer?: true;\n\
-             \x20 /** A live kernel can drop variables of it. */\n  forgets?: true;\n\
-             \x20 /** A folder can have an environment of it, for these files' extensions. */\n  environment?: readonly string[];\n}\n\n\
+             \x20 /** A live kernel can drop variables of it. */\n  forgets?: true;\n}\n\n\
              export const LANGUAGES: readonly Language[] = [\n",
         );
         for l in LANGUAGES {
@@ -351,19 +343,12 @@ mod tests {
                     out += &format!(", {flag}: true");
                 }
             }
-            if let Some(env) = &l.env {
-                let files = [env.sources, env.headers].concat();
-                out += &format!(", environment: {}", strings(&files));
-            }
             out += " },\n";
         }
         out += &format!(
             "];\n\n/** The extensions of the source files that have a language server. */\n\
-             export const SERVER_EXTENSIONS: readonly string[] = {};\n\n\
-             /** The languages whose cells one formatter process can take from many notes. */\n\
-             export const FOLDER_FORMATTED: readonly string[] = {};\n",
+             export const SERVER_EXTENSIONS: readonly string[] = {};\n",
             strings(&crate::lsp::extensions().collect::<Vec<_>>()),
-            strings(&crate::format::folder_formatted().collect::<Vec<_>>()),
         );
         out
     }

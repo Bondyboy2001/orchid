@@ -224,7 +224,7 @@
     padding: 8px 12px;
     border-radius: var(--radius-lg);
     background: var(--soft);
-    font: calc(12.5px * var(--ui-scale)) var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
     color: var(--fg-muted);
   }
 </style>

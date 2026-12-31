@@ -47,6 +47,7 @@ export class CopilotHub {
       other.settings.unavailable = [...settings.unavailable];
       other.settings.recentModels = settings.recentModels ? [...settings.recentModels] : undefined;
       other.settings.customAgents = settings.customAgents ? [...settings.customAgents] : undefined;
+      other.settings.off = settings.off ? [...settings.off] : undefined;
     }
   }
 

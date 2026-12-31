@@ -4,6 +4,7 @@ import { Orchid } from "../app.svelte";
 import { CODE_FONTS, DEFAULT_FONTS, defaultFonts, FONTS, fontStack } from "./fonts";
 import { loadBundledFont, loadBundledMonoFor } from "./bundledFonts";
 import { memoryStorage } from "../test-utils";
+import { THEMES } from "../themes";
 
 describe("fonts", () => {
   test("a text font's stack leads with it and ends in a generic family", () => {
@@ -27,9 +28,9 @@ describe("fonts", () => {
     app.setFont("interface", "atkinson");
     app.setFont("code", "fira-code");
     expect(app.fonts).toEqual({ interface: "atkinson", file: "computer-modern", code: "fira-code" });
-    expect(storage.getItem("orchid:hues:font")).toBe("computer-modern");
-    expect(storage.getItem("orchid:hues:interface-font")).toBe("atkinson");
-    expect(storage.getItem("orchid:hues:code-font")).toBe("fira-code");
+    expect(storage.getItem("orchid:obsidian:font")).toBe("computer-modern");
+    expect(storage.getItem("orchid:obsidian:interface-font")).toBe("atkinson");
+    expect(storage.getItem("orchid:obsidian:code-font")).toBe("fira-code");
     expect(new Orchid(new MockBackend({}), { storage }).fonts).toEqual({ interface: "atkinson", file: "computer-modern", code: "fira-code" });
   });
 
@@ -40,9 +41,9 @@ describe("fonts", () => {
 
   test("a damaged value falls back to the default", () => {
     const storage = memoryStorage();
-    storage.setItem("orchid:hues:font", "comic-sans");
-    storage.setItem("orchid:hues:interface-font", "papyrus");
-    storage.setItem("orchid:hues:code-font", "literata");
+    storage.setItem("orchid:obsidian:font", "comic-sans");
+    storage.setItem("orchid:obsidian:interface-font", "papyrus");
+    storage.setItem("orchid:obsidian:code-font", "literata");
     expect(new Orchid(new MockBackend({}), { storage }).fonts).toEqual(DEFAULT_FONTS);
   });
 
@@ -70,22 +71,42 @@ describe("fonts", () => {
 
   test("interface size is remembered independently while code follows text", () => {
     const storage = memoryStorage();
-    storage.setItem("orchid:hues:text-size", "16");
-    storage.setItem("orchid:hues:interface-size", "99");
+    storage.setItem("orchid:text-size", "16");
+    storage.setItem("orchid:interface-size", "99");
     const app = new Orchid(new MockBackend({}), { storage });
     expect(app.fontSizes).toEqual({ interface: 13, file: 16, code: 14 });
     app.setInterfaceFontSize(20);
     app.setInterfaceFontSize(25);
     app.setFontSize(24);
     expect(app.fontSizes).toEqual({ interface: 20, file: 24, code: 21 });
-    expect(storage.getItem("orchid:hues:text-size")).toBe("24");
+    expect(storage.getItem("orchid:text-size")).toBe("24");
     expect(new Orchid(new MockBackend({}), { storage }).fontSizes).toEqual({ interface: 20, file: 24, code: 21 });
-    app.setTheme("neovim");
-    expect(app.fontSizes.interface).toBe(13);
-    app.setTheme("hues");
-    expect(app.fontSizes.interface).toBe(20);
     app.setFontSize(99);
     expect(app.fontSizes.file).toBe(24);
+  });
+
+  test("no theme changes the sizes", () => {
+    const app = new Orchid(new MockBackend({}), { storage: memoryStorage() });
+    for (const { id } of THEMES) {
+      app.setTheme(id);
+      expect(app.fontSizes, id).toEqual({ interface: 13, file: 16, code: 14 });
+    }
+    app.setFontSize(20);
+    app.setInterfaceFontSize(15);
+    for (const { id } of THEMES) {
+      app.setTheme(id);
+      expect(app.fontSizes, id).toEqual({ interface: 15, file: 20, code: 18 });
+    }
+  });
+
+  test("a size picked when each theme had its own carries over to them all", () => {
+    const storage = memoryStorage();
+    storage.setItem("orchid:theme", "latex");
+    storage.setItem("orchid:obsidian:text-size", "17");
+    storage.setItem("orchid:latex:text-size", "21");
+    storage.setItem("orchid:obsidian:interface-size", "14");
+    new Orchid(new MockBackend({}), { storage }).setTheme("obsidian");
+    expect(new Orchid(new MockBackend({}), { storage }).fontSizes).toEqual({ interface: 14, file: 21, code: 18 });
   });
 
   test("each theme keeps its own font picks", () => {
@@ -96,6 +117,17 @@ describe("fonts", () => {
     expect(app.fonts.file).toBe("avenir-next");
     app.setTheme("neovim");
     expect(app.fonts.file).toBe("literata");
+  });
+
+  test("a theme opens in its own fonts, until others are picked for it", () => {
+    const app = new Orchid(new MockBackend({}), { storage: memoryStorage() });
+    app.setTheme("latex");
+    expect(app.fonts).toEqual({ ...DEFAULT_FONTS, file: "computer-modern", code: "cmu-typewriter" });
+    app.setFont("file", "source-serif");
+    app.setTheme("obsidian");
+    expect(app.fonts).toEqual(DEFAULT_FONTS);
+    app.setTheme("latex");
+    expect(app.fonts.file).toBe("source-serif");
   });
 
   test("bundled font loaders resolve cleanly for system, bundled and mono partner fonts", async () => {

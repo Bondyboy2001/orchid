@@ -351,7 +351,7 @@ fn attachments_rescan_and_recent_vaults_round_trip_through_ipc() {
             InvokeBody::Raw(b"new".to_vec()),
             headers
         ),
-        Ok(Value::Bool(true))
+        Ok(json!("written"))
     );
     assert_eq!(
         std::fs::read(vault.join("img/Pasted é 1.png")).unwrap(),
@@ -839,4 +839,27 @@ fn a_clips_embedded_pictures_all_become_files() {
     assert!(text.starts_with("![Figure 0](assets/figure.svg)"));
     let files = std::fs::read_dir(note.with_file_name("assets")).unwrap();
     assert_eq!(files.count(), 70);
+}
+
+#[test]
+fn a_clip_is_finished_where_it_is() {
+    let dir = crate::recent::kept_dir();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    let (app, w) = app(dir.path());
+    open_and_wait_ready(&w, &vault);
+    std::fs::write(
+        vault.join("Clip.md"),
+        "![a](data:image/svg+xml;base64,PHN2Zy8+)\n",
+    )
+    .unwrap();
+    let finish = |path: &str| {
+        let finishing = crate::clip_post::website_clip_finish(app.handle().clone(), path.into());
+        tauri::async_runtime::block_on(finishing)
+    };
+    finish("Clip.md").unwrap();
+    let text = std::fs::read_to_string(vault.join("Clip.md")).unwrap();
+    assert!(text.starts_with("![a](assets/"), "{text}");
+    assert!(finish("../Clip.md").is_err());
+    assert!(finish("Gone.md").is_err());
 }

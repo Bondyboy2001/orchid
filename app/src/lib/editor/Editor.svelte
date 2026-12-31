@@ -8,7 +8,7 @@
   import type { Attached, Doc, Documents } from "../state/documents.svelte";
   import type { ViewMode } from "../state/workspace.svelte";
   import { minimalChange } from "../textChange";
-  import { extensionOf, titleAbove } from "../paths";
+  import { extensionOf } from "../paths";
   import { untrack } from "svelte";
   import { trackEditor } from "./active";
   import { frontmatterEnd } from "../noteText";
@@ -20,7 +20,6 @@
   import { seeded } from "./cellsShown";
   import { appEdit } from "./editOrigins";
   import { dispatchFlashing, flashRange } from "./flash";
-  import { tidied, tidySource, tidyView } from "./format";
   import { linksChanged, pastHeadingMark, settle } from "./livePreview";
   import { parsedToEnd, parsedUpTo } from "./syntax";
   import { editorExtensions, type EditorDeps, preloadLanguages, setViewMode, withViewMode } from "./setup";
@@ -43,7 +42,12 @@
     mode?: ViewMode;
     /** Where the file was left last time (kept across launches): it opens
      *  there, and where it's left now is kept. */
-    place?: { get(): TextPlace | null; set(place: TextPlace): void };
+    place?: {
+      get(): TextPlace | null;
+      set(place: TextPlace): void;
+      /** `keep` records a place not yet kept, for when Orchid quits. */
+      onQuit(keep: () => void): () => void;
+    };
     /** A second view beside the note's own (split view's reading side): it
      *  follows the text but keeps none of the note's state, cursor or place,
      *  and text inserted into the note goes to the other view. */
@@ -62,7 +66,6 @@
   type ActiveBinding = {
     onTransactions: (trs: readonly Transaction[], self: EditorView) => void;
     onFocus: () => void;
-    onBlur: () => void;
     onScroll: () => void;
   };
   // Keep the previous Markdown viewport in this pane. Reattaching its DOM
@@ -132,25 +135,19 @@
     let view: EditorView | null = null;
     let detach = () => {};
     let binding: ActiveBinding | null = null;
-    /** Typed in since it was last linted. */
-    let edited = false;
-    // Linted (blank lines, a heading repeating the title) when the note is
-    // left, not while typing, so text never moves under the cursor. A source
-    // file only loses blank lines at its start and end.
-    let updating = false;
-    const tidy = () => {
-      if (!view || !edited) return;
-      edited = false;
-      if (isSource) tidySource(view, current.path);
-      else tidyView(view, titleAbove(current.path));
-    };
     let cancelled = false;
     // Where it's left, kept a moment after scrolling or moving the cursor
     // stops (and as it closes).
     let placeTimer = 0;
+    /** It has moved since last kept: true until it's read, which waits for a
+     *  frame after the timer (Orchid may quit, or the note close, before it). */
+    let placeMoved = false;
     let placeKept: TextPlace | null = null;
+    /** Putting the page back where it was left (`holdPlace`): where it is
+     *  meanwhile isn't kept, or each launch would move the place a little. */
+    let stopHolding: (() => void) | null = null;
     const notePlace = () => {
-      if (!view || !place || !view.dom.isConnected) return;
+      if (stopHolding || !view || !place || !view.dom.isConnected) return;
       const top = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
       const block = view.lineBlockAtHeight(Math.max(0, top));
       const { anchor, head } = view.state.selection.main;
@@ -161,6 +158,70 @@
         head,
         folds: foldedLines(view.state),
       };
+    };
+    const keepPlaceNow = () => {
+      if (!placeMoved) return;
+      placeMoved = false;
+      clearTimeout(placeTimer);
+      notePlace();
+      if (placeKept) place?.set(placeKept);
+    };
+    /** Keep `offset` px down the line at `pos` at the top of the screen until
+     *  the page is used or HOLD_MS pass. The heights it's first placed by are
+     *  guesses: lines and cells' outputs drawn after that change them. */
+    const holdPlace = (v: EditorView, pos: number, offset: number, placed: () => void) => {
+      let frame = 0;
+      let since = 0;
+      const used = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+      const stop = () => {
+        cancelAnimationFrame(frame);
+        for (const type of used) window.removeEventListener(type, stop, true);
+        stopHolding = null;
+      };
+      stopHolding = stop;
+      for (const type of used) window.addEventListener(type, stop, { capture: true, passive: true });
+      /** Never past the line's height as known so far: a cell's first line or
+       *  a long paragraph can be guessed shorter than `offset`, and with the
+       *  page beyond it, it would never be drawn, nor its height corrected. */
+      const off = () => {
+        const line = v.lineBlockAt(pos);
+        return v.documentTop + line.top + Math.min(offset, Math.max(0, line.height - 1)) - v.scrollDOM.getBoundingClientRect().top;
+      };
+      const move = (by: number) => {
+        if (Math.abs(by) >= 0.5) v.scrollDOM.scrollTop += by;
+      };
+      const next = () => {
+        if (since && performance.now() - since > HOLD_MS) return stop();
+        if (since) {
+          // Not in CodeMirror's measuring: it moves the page for changed
+          // heights itself, and both at once would move it twice as far.
+          v.elementAtHeight(0); // measures now, if that's waiting
+          move(off());
+        }
+        frame = requestAnimationFrame(next);
+      };
+      v.requestMeasure({
+        read: off,
+        write: (by) => {
+          if (stopHolding === stop) {
+            move(by);
+            // Before anything is painted: the rest of the way down a line
+            // that was guessed too short, now that it can be measured.
+            queueMicrotask(() => {
+              for (let i = 0; i < 3 && stopHolding === stop; i++) {
+                v.requestMeasure();
+                v.elementAtHeight(0); // measures now
+                const by = off();
+                if (Math.abs(by) < 1) break;
+                move(by);
+              }
+            });
+          }
+          placed();
+          since = performance.now();
+        },
+      });
+      frame = requestAnimationFrame(next);
     };
     /** Read in CodeMirror's own measuring, deferred until typing/scrolling pauses
      *  so keystrokes and scroll frames never force layout reads. */
@@ -189,12 +250,14 @@
       }, TOP_MS);
     };
     const keepPlace = () => {
+      placeMoved = true;
       clearTimeout(placeTimer);
       placeTimer = window.setTimeout(() => {
-        placeTimer = 0;
         view?.requestMeasure({
           key: placeMeasure,
           read: () => {
+            if (!placeMoved) return; // kept already, as it closed
+            placeMoved = false;
             notePlace();
             if (placeKept) place?.set(placeKept);
             // Kept with the place, for a leave whose cleanup finds the
@@ -301,12 +364,9 @@
 
       binding = {
         onTransactions: (trs, self) => {
-          updating = true;
-          try {
-            self.update(trs);
-          } finally {
-            updating = false;
-          }
+          // The text or the cursor moved on: so may the page.
+          if (trs.some((tr) => tr.docChanged || tr.selection || tr.scrollIntoView)) stopHolding?.();
+          self.update(trs);
           if (!mirror && trs.some((tr) => tr.selection || (tr.docChanged && !tr.annotation(fromSibling)) || foldedRanges(tr.state) !== foldedRanges(tr.startState))) {
             current.cursorLine = self.state.doc.lineAt(self.state.selection.main.head).number - 1;
             current.selected = !self.state.selection.main.empty;
@@ -315,7 +375,6 @@
           }
           for (const tr of trs) {
             if (!tr.docChanged || tr.annotation(fromSibling)) continue;
-            if (!tr.annotation(tidied)) edited = true;
             docs.changed(current.path, !tr.annotation(appEdit));
             for (const other of siblings(current)) {
               if (other !== self) other.dispatch({ changes: tr.changes, annotations: fromSibling.of(true) });
@@ -325,9 +384,6 @@
         onFocus: () => {
           attached.focusedAt = performance.now();
         },
-        // ⌘F's box takes the focus while the editor updates, which can't
-        // be changed until it's done.
-        onBlur: () => (updating ? queueMicrotask(tidy) : tidy()),
         onScroll: () => {
           if (!mirror && view) {
             keepPlace();
@@ -378,7 +434,6 @@
           },
         });
         v.contentDOM.addEventListener("focus", () => v === sharedView && activeBinding?.onFocus());
-        v.contentDOM.addEventListener("blur", () => v === sharedView && activeBinding?.onBlur());
         v.scrollDOM.addEventListener("scroll", () => v === sharedView && activeBinding?.onScroll(), { passive: true });
         sharedView = v;
       }
@@ -389,18 +444,10 @@
       // its top, so another line could end up first on screen.
       const wantFocus = untrack(() => autofocus) && shown !== "read";
       if (leftAt) {
-        const at = leftAt;
-        v.requestMeasure({
-          read: (ed) => {
-            const above = ed.documentTop - ed.scrollDOM.getBoundingClientRect().top + ed.scrollDOM.scrollTop;
-            return ed.lineBlockAt(at.pos).top + at.offset + above;
-          },
-          write: (top, ed) => {
-            if (Math.abs(ed.scrollDOM.scrollTop - top) >= 0.5) ed.scrollDOM.scrollTop = top;
-            // Focus after scroll restores so `focus()` doesn't force a separate
-            // synchronous WebKit layout pass before `requestMeasure`.
-            if (wantFocus && !cancelled && ed.dom.isConnected) ed.contentDOM.focus({ preventScroll: true });
-          },
+        holdPlace(v, leftAt.pos, leftAt.offset, () => {
+          // Focus after scroll restores so `focus()` doesn't force a separate
+          // synchronous WebKit layout pass before `requestMeasure`.
+          if (wantFocus && !cancelled && v.dom.isConnected) v.contentDOM.focus({ preventScroll: true });
         });
       }
       view = v;
@@ -410,9 +457,11 @@
       untrack(() => onView)?.(v);
       siblings(current).add(v);
       const untrackEditor = mirror ? () => {} : trackEditor(v, () => current.path);
+      const forgetQuit = mirror ? undefined : untrack(() => place?.onQuit(keepPlaceNow));
       const detachDoc = docs.attach(current.path, attached);
       detach = () => {
         untrackEditor();
+        forgetQuit?.();
         detachDoc();
       };
       if (wantFocus) {
@@ -490,12 +539,8 @@
       if (!view) return;
       // Kept as it was last seen: by now it may be out of the page.
       clearTimeout(topTimer);
-      if (placeTimer) {
-        clearTimeout(placeTimer);
-        notePlace();
-        if (placeKept) place?.set(placeKept);
-      }
-      tidy();
+      keepPlaceNow();
+      stopHolding?.();
       liveView = null;
       liveDoc = null;
       untrack(() => onView)?.(null);
@@ -525,6 +570,8 @@
   /** How long scrolling or the cursor rests before where it is is kept. */
   const PLACE_MS = 250;
   const TOP_MS = 80;
+  /** How long a file just opened is held where it was left, as it's drawn. */
+  const HOLD_MS = 1500;
   /** A saved line beyond the current file lands on its last line. */
   function lineStartIn(text: string, n: number): number {
     let at = 0;

@@ -29,6 +29,8 @@ mod batch;
 mod blank_lines;
 mod c;
 mod config;
+mod go;
+mod guard;
 mod install;
 mod julia;
 mod kept;
@@ -86,10 +88,13 @@ where
     }
 }
 
-/// Takes the final newline off `out` if `code` had none.
+/// Ends `out` with a newline only if `code` had one, and never with more: Deno
+/// adds one to SQL whose last string never closes, each time.
 fn end_as(out: &mut String, code: &str) {
-    if !code.ends_with('\n') {
-        out.truncate(out.trim_end_matches('\n').len());
+    let ended = out.ends_with('\n') && code.ends_with('\n');
+    out.truncate(out.trim_end_matches('\n').len());
+    if ended {
+        out.push('\n');
     }
 }
 
@@ -113,12 +118,6 @@ impl Tool {
             Tool::Deno => &["deno.json", "deno.jsonc"],
             Tool::Ruff | Tool::Runic | Tool::Rustfmt | Tool::Gofmt => &[],
         }
-    }
-
-    /// Whether nothing of a note's own (its path, its settings) goes into
-    /// formatting its cells, so many notes' can share a process.
-    fn across_notes(self) -> bool {
-        matches!(self, Tool::Deno | Tool::ClangFormat)
     }
 }
 
@@ -164,13 +163,16 @@ fn tool(language: &str) -> Option<Formatter> {
         .map(|&(tool, ext, _)| (tool, ext))
 }
 
-/// The languages whose cells `folder_batch` takes.
-#[cfg(test)]
-pub(crate) fn folder_formatted() -> impl Iterator<Item = &'static str> {
-    FORMATS
-        .iter()
-        .filter(|(tool, _, _)| tool.across_notes())
-        .flat_map(|(_, _, names)| names.iter().copied())
+type Formatted = Result<Option<String>, String>;
+
+/// `done`, unless the formatter spoiled `code`.
+fn guarded(formatter: Option<Formatter>, code: &str, done: Formatted) -> Formatted {
+    match (formatter, &done) {
+        (Some((_, ext)), Ok(Some(out))) if !guard::intact(ext, code, out) => {
+            Err(guard::SPOILED.into())
+        }
+        _ => done,
+    }
 }
 
 pub struct Formatters(Arc<Inner>);
@@ -250,9 +252,12 @@ impl Formatters {
         wait: bool,
         path_env: &OsStr,
     ) -> Result<Option<String>, String> {
-        self.0
-            .format(tool(language), code, file, cell, wait, path_env)
-            .await
+        let formatter = tool(language);
+        let done = self
+            .0
+            .format(formatter, code, file, cell, wait, path_env)
+            .await;
+        guarded(formatter, code, done)
     }
 
     /// Each of `codes`, a note's cells in `language`, formatted as `format`
@@ -265,24 +270,14 @@ impl Formatters {
         wait: bool,
         path_env: OsString,
     ) -> Vec<Result<Option<String>, String>> {
-        self.0
-            .format_cells(language, codes, file, wait, path_env)
-            .await
-    }
-
-    /// Share a process across notes only when no note-specific path or
-    /// settings are needed. Returning None lets each note retry with its own path.
-    pub async fn folder_batch(
-        &self,
-        language: &str,
-        codes: &[String],
-        file: &Path,
-        path_env: &OsStr,
-    ) -> Option<Vec<Result<Option<String>, String>>> {
-        let formatter = tool(language).filter(|(tool, _)| tool.across_notes())?;
-        self.0
-            .file_batch(formatter, codes, file.parent()?.to_owned(), false, path_env)
-            .await
+        let formatter = tool(language);
+        let done = self
+            .0
+            .format_cells(formatter, &codes, file, wait, path_env)
+            .await;
+        std::iter::zip(&codes, done)
+            .map(|(code, done)| guarded(formatter, code, done))
+            .collect()
     }
 
     /// Each of `blocks` (language, code), a note's code blocks, formatted on
@@ -296,8 +291,17 @@ impl Formatters {
         wait: bool,
         path_env: OsString,
     ) -> Vec<Result<Option<String>, String>> {
-        let blocks = blocks.into_iter().map(|(lang, code)| (tool(&lang), code));
-        self.0.format_each(blocks, file, wait, path_env).await
+        let blocks: Vec<_> = blocks
+            .into_iter()
+            .map(|(lang, code)| (tool(&lang), code))
+            .collect();
+        let done = self
+            .0
+            .format_each(blocks.iter().cloned(), file, wait, path_env)
+            .await;
+        std::iter::zip(&blocks, done)
+            .map(|((formatter, code), done)| guarded(*formatter, code, done))
+            .collect()
     }
 
     /// The formatters' config files found from `file`'s folder up, as they
@@ -361,12 +365,33 @@ impl Inner {
         if code.trim().is_empty() {
             return Ok(Some(code.to_string()));
         }
+        if cell
+            && tool == Tool::Rustfmt
+            && let Some(mut parts) = rust::package_parts(code)
+        {
+            for (_, text, rust) in &mut parts {
+                if *rust && !text.trim().is_empty() {
+                    let one = self.format(formatter, text, file, true, wait, path_env);
+                    // A file that can't be read is left as it is: running
+                    // the cell says why.
+                    if let Ok(Some(done)) = Box::pin(one).await {
+                        *text = done;
+                    }
+                }
+            }
+            let mut out = rust::join_package(&parts);
+            end_as(&mut out, code);
+            return Ok(Some(out));
+        }
         if cell && tool != Tool::Ruff && crate::notebook::has_magic(code) {
             return Ok(Some(code.to_string()));
         }
         // A C or C++ cell that starts as its kernel's command (`%%file a.txt`,
         // `?std::vector`, `!ls`) isn't code, and clang-format refuses nothing.
         if cell && tool == Tool::ClangFormat && c::kernel_command(code) {
+            return Ok(Some(code.to_string()));
+        }
+        if cell && tool == Tool::Runic && julia::repl_command(code) {
             return Ok(Some(code.to_string()));
         }
         // A Python cell is a notebook's (`%timeit`, `!ls`).
@@ -487,6 +512,8 @@ impl Inner {
                 Some(body) => body,
                 None => return Ok(Some(code.to_string())),
             }
+        } else if tool == Tool::Gofmt {
+            finish(go::gofmt(&program, code, &cwd, path_env).await?)
         } else {
             let spare = match tool {
                 Tool::Rustfmt => Some(&self.rustfmt_spare),
@@ -522,36 +549,34 @@ impl Inner {
     /// one Ruff, the rest a few at a time.
     async fn format_cells(
         self: &Arc<Self>,
-        language: &str,
-        codes: Vec<String>,
+        formatter: Option<Formatter>,
+        codes: &[String],
         file: Option<PathBuf>,
         wait: bool,
         path_env: OsString,
     ) -> Vec<Result<Option<String>, String>> {
-        let formatter = tool(language);
         match formatter {
             None => return vec![Ok(None); codes.len()],
             Some((Tool::Ruff, "py")) => {
                 return self
-                    .ruff_cells(&codes, file.as_deref(), wait, &path_env)
+                    .ruff_cells(codes, file.as_deref(), wait, &path_env)
                     .await;
             }
             Some((Tool::Runic, "jl")) if codes.len() >= 2 => {
                 let (folder, _) = self.place(file.as_deref());
                 let cwd = cwd_for(&folder);
-                return self.runic_cells(&codes, &path_env, wait, &cwd).await;
+                return self.runic_cells(codes, &path_env, wait, &cwd).await;
             }
             Some((Tool::Rustfmt, "rs")) if codes.len() >= 2 => {
                 return self
-                    .rust_file_batch(&codes, file.as_deref(), wait, &path_env)
+                    .rust_file_batch(codes, file.as_deref(), wait, &path_env)
                     .await;
             }
             Some(formatter @ (Tool::Deno | Tool::ClangFormat | Tool::Gofmt | Tool::Air, _))
                 if codes.len() >= 2 =>
             {
-                let (folder, _) = self.place(file.as_deref());
                 if let Some(results) = self
-                    .file_batch(formatter, &codes, folder, wait, &path_env)
+                    .file_batch(formatter, codes, file.as_deref(), wait, &path_env)
                     .await
                 {
                     return results;
@@ -559,7 +584,7 @@ impl Inner {
             }
             Some(_) => {}
         }
-        let blocks = codes.into_iter().map(|code| (formatter, code));
+        let blocks = codes.iter().map(|code| (formatter, code.clone()));
         self.format_each(blocks, file, wait, path_env).await
     }
 

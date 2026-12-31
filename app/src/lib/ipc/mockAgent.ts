@@ -44,11 +44,24 @@ const MISTAKES: [string, string, string][] = [
   ["visitar mi", "visitar a mi", "Put “a” before a person."],
 ];
 
+/** The next turn of the event loop: a 1 ms timer takes several on a busy Mac. */
+export const nextTurn = () =>
+  new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(0);
+  });
+
 export class MockAgent {
   /** Every message the client sent (UI tests read this). */
   readonly received: Request[] = [];
-  /** Delay between streamed chunks, ms. */
-  chunkMs = 15;
+  /** What `chunkMs` is for agents started from now on (tests set it). */
+  static chunkMs = 15;
+  /** Delay between streamed chunks, ms (0: the next turn of the event loop). */
+  chunkMs = MockAgent.chunkMs;
   /** The next message fails (as a model that's down would), then this resets. */
   failNext = false;
   #host: MockAgentHost;
@@ -352,6 +365,7 @@ export class MockAgent {
 
   /** Wait `ms`, or less if the turn is cancelled. */
   #sleep(ms: number, session: string) {
+    if (!ms) return nextTurn();
     const end = Date.now() + ms;
     return new Promise<void>((resolve) => {
       const tick = () => (this.#cancelled.has(session) || Date.now() >= end ? resolve() : setTimeout(tick, Math.min(50, end - Date.now())));

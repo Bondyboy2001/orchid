@@ -148,6 +148,12 @@ pub(super) fn runic_failure(e: &str) -> String {
     }
 }
 
+/// Whether a cell is a command of the kernel's (`?sin`, `]add X`, `;ls`), not
+/// Julia.
+pub(super) fn repl_command(code: &str) -> bool {
+    code.trim_start().starts_with(['?', ']', ';'])
+}
+
 impl Inner {
     /// `code` formatted by Runic, in the Julia kept for it: started (and
     /// Runic installed) the first time, and again if it quit.
@@ -209,7 +215,7 @@ impl Inner {
             *julia = None;
         }
         for code in codes {
-            if code.trim().is_empty() || crate::notebook::has_magic(code) {
+            if code.trim().is_empty() || crate::notebook::has_magic(code) || repl_command(code) {
                 results.push(Ok(Some(code.clone())));
                 continue;
             }

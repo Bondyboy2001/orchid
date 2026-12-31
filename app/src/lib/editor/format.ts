@@ -1,47 +1,76 @@
 // Tidies a note's blank lines: exactly one around every heading, image line,
-// code block, numbered list and $$ math block (only blocks at the top of the note count;
-// those inside lists and quotes are left as written), none at the start or
-// end of a code block, and none at the start or end of the note. Linting a
-// note also removes a heading at its top that repeats the note's title, puts the
-// `$$`s of a math block and its closing `\tag` and `\label` on lines of their own and the
-// rows of a wide matrix one to a line (mathLayout.ts), drops space at the ends of lines and before
-// a comma, makes every bullet a `-`, makes
-// bullets typed as characters (`- • text`, `• text`) list items, and leaves one
-// space after a bullet, no space just inside inline code's backticks and one
-// between it and a word it touches. How far a list is indented is left as written. A source
-// file only loses the blank lines at its start and end (a patch, whose blank
-// lines are its text, none: the callers leave it out).
+// code block, numbered list and $$ math block at the top of the note, at most
+// one between other blocks, none at the start or end of a code block, and none
+// at the start or end of the note (a notebook keeps one at its top, to write
+// text on above its first cell). Linting a note also:
+// - leaves at most one blank line inside lists and quotes;
+// - removes a heading at its top that repeats the note's title;
+// - puts maths written `\(x\)`, `\[x\]` or as a bare `\begin{align}` between dollars;
+// - puts the `$$`s of a math block and its closing `\tag` and `\label` on lines
+//   of their own and the rows of a wide matrix one to a line (mathLayout.ts);
+// - drops space at the ends of lines and before punctuation, and leaves one
+//   space between words and after a heading's `#`s;
+// - sets brackets against their text and off the word before (parens.ts);
+// - makes every bullet a `-` with one space after it, and list items of bullets
+//   typed as characters (`- • text`, `• text`);
+// - moves a space from just inside inline code's backticks to outside them;
+// - puts a space after a number against an emoji (`1.🌟`), making it a list's;
+// - joins the lines of a paragraph wrapped by hand (unwrap.ts);
+// - removes divider lines (`---`, `***`, `___`);
+// - sets a list straight under the text that introduces it (`Two are:`), indented by 3.
+// None of these spaces or bullets changes if the note would then read otherwise
+// (sameReading.ts).
+// How far any other list is indented is left as written. A source file only loses the
+// blank lines at its start and end (a patch, whose blank lines are its text,
+// none: the callers leave it out).
 import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { Annotation, ChangeSet, type Text } from "@codemirror/state";
+import { ChangeSet, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { FORMATTED } from "./editOrigins";
 import { extensionOf, fold } from "../paths";
 import { applyChanges, type TextChange } from "../textChange";
-import { tryLintPassesWasm, tryNoteChangesWasm } from "../wasm/textWasm";
 import { headingTextOf } from "../state/outline";
 import { dropBlockId, frontmatterEnd } from "../noteText";
 import { MD_IMAGE_SRC } from "./embeds";
 import { mathLineChanges, mathRowChanges } from "./mathLayout";
+import { sameReading } from "./sameReading";
 import { LITERAL, NOT_PROSE, within } from "./notProse";
-import { orchidMarkdownParser as parser, markdownBlocks as blocks } from "./syntax";
+import { parenChanges } from "./parens";
+import { cutParagraphChanges, unwrapChanges } from "./unwrap";
+import { bracketedTex, closeAt, INLINE_TEX, markdownBlocks as blocks, orchidMarkdownParser as parser } from "./syntax";
 
 const SPACED = new Set([
   "ATXHeading1", "ATXHeading2", "ATXHeading3", "ATXHeading4", "ATXHeading5", "ATXHeading6",
   "SetextHeading1", "SetextHeading2", "FencedCode", "CodeBlock", "BlockMath",
 ]);
 
-/** `![[pic.png]]` or `![alt](pic.png)`. */
-const IMAGE_SRC = String.raw`!\[\[[^\]\n]+\]\]|${MD_IMAGE_SRC}`;
+/** `![[pic.png]]` or `![alt](pic.png)`; `\![` is an escaped `!`, not one. The
+ *  `!` is looked for first, as few lines have one. */
+const IMAGE_SRC = String.raw`(?=!\[)(?<=(?<!\\)(?:\\\\)*)(?:!\[\[[^\]\n]+\]\]|${MD_IMAGE_SRC})`;
 const IMAGE = new RegExp(IMAGE_SRC, "g");
-const IMAGE_GROUP = `(?:${IMAGE_SRC})(?:[ \\t]+(?:${IMAGE_SRC}))*`;
+const IMAGE_GROUP = `(?:${IMAGE_SRC})(?:[ \\t]*(?:${IMAGE_SRC}))*`;
 const BLOCK_ID_TAIL = String.raw`(?:[ \t]+\^[a-zA-Z0-9-]+)?`;
+/** An image with text after it on its line, and one with text before it. */
 const LEADING_IMAGE = new RegExp(`^[ \\t]*(${IMAGE_GROUP})([ \\t]*)(.+)$`);
 const TRAILING_IMAGE = new RegExp(`^(.+?)([ \\t]*)(${IMAGE_GROUP}${BLOCK_ID_TAIL})[ \\t]*$`);
 
+/** Text that starts a sentence, and text that ends one, in brackets, quotes or
+ *  marks (`**`) or not. An image beside any other is part of the sentence, as a
+ *  formula drawn as a picture is. */
+const SENTENCE_START = /^[\p{Ps}\p{Pi}\p{Quotation_Mark}*_~=]*[\p{Lu}\p{Lt}\p{Lo}]/u;
+const SENTENCE_END = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}\p{Quotation_Mark}*_~=]*$/u;
+
+/** Images that are links (`[![badge](a.svg)](url)`). */
+const LINKED_IMAGES = new RegExp(`\\[(?:${IMAGE_SRC}|!\\[[^\\]]*\\])\\](?:\\([^)]*\\)|\\[[^\\]]*\\])`, "g");
+
+/** Whether `text`, beside an image, is more images: a row of them is one line. */
+const moreImages = (text: string) => !INK.test(text.replace(LINKED_IMAGES, "").replace(IMAGE, ""));
+
 /** A line that shows only images (with an optional trailing `^block-id`). */
 function imageLine(line: string): boolean {
+  if (!line.includes("![")) return false;
   const withoutId = dropBlockId(line);
   const rest = withoutId.replace(IMAGE, "");
   return rest !== withoutId && rest.trim() === "";
@@ -50,21 +79,11 @@ function imageLine(line: string): boolean {
 /** A paragraph's line indented this far: alone, it would be a code block. */
 const CODE_INDENT = /^(?: {0,3}\t| {4})/;
 
-/** A list item indented as far as code. */
-const FAR_ITEM = /^(?: {4}| {0,3}\t)[ \t]*(?:[-*+]|\d{1,2}[.)])[ \t]/m;
-
-/** A numbered item as written, whatever it starts at: after paragraph text a list
- *  starting above 1 is read as text, so spacing it is what makes it a list. Two
- *  digits at most, so `1986. A year` stays prose. */
-const NUMBERED_ITEM = /^ {0,3}(\d{1,2})[.)][ \t]+/;
-
 /** Lines `from`–`to` (0-based, inclusive) and character span `fromPos`–`toPos`
  *  of one block; `spaced` when it wants a blank line either side. A `farList`
- *  is one indented as far as code. `numbered` (a numbered item run split from
- *  a paragraph, `num` its last item's number) reads back as a list, not a
- *  paragraph. */
-type Unit = { from: number; to: number; fromPos: number; toPos: number; spaced: boolean; afterList?: boolean; farList?: boolean; frontmatter?: boolean; numbered?: boolean; num?: number };
-
+ *  is one indented as far as code; a `run` ends in text on the last line of
+ *  its maths (`$$ where`), which may go on below. */
+type Unit = { from: number; to: number; fromPos: number; toPos: number; spaced: boolean; afterList?: boolean; farList?: boolean; frontmatter?: boolean; run?: boolean };
 
 /** `text`'s lines, where each starts, and the line a position is on. */
 function lineIndex(text: string) {
@@ -99,21 +118,16 @@ function leadingBlanks(text: string): number {
 }
 
 /** The changes that tidy note `text`, in document order. `tree` is `text`'s
- *  parse, used when no blank lines lead it. */
-function noteChanges(text: string, tree?: Tree): TextChange[] {
-  // `text.wasm` reads a list indented as far as code as CommonMark does: as
-  // code or more of the paragraph above, where the editor shows a list.
-  if (!tree && !FAR_ITEM.test(text)) {
-    const fast = tryNoteChangesWasm(text);
-    if (fast) return fast;
-  }
+ *  parse, used when no blank lines lead it. A `notebook` keeps a blank line
+ *  under its frontmatter. */
+function noteChanges(text: string, tree?: Tree, notebook = false): TextChange[] {
   // Blank lines at the top go before the rest is read: frontmatter is only
   // frontmatter as the first thing in the note.
   const lead = leadingBlanks(text);
-  if (lead) return [{ from: 0, to: lead, insert: "" }, ...noteChanges(text.slice(lead)).map((c) => ({ from: c.from + lead, to: c.to + lead, insert: c.insert }))];
+  if (lead) return [{ from: 0, to: lead, insert: "" }, ...noteChanges(text.slice(lead), undefined, notebook).map((c) => ({ from: c.from + lead, to: c.to + lead, insert: c.insert }))];
   tree ??= blocks.parse(text);
   const lines = lineIndex(text);
-  const all = [...blankLineChanges(text, tree, lines), ...codeBlockChanges(text, tree, lines), ...edgeChanges(text)].sort((a, b) => a.from - b.from);
+  const all = [...blankLineChanges(text, tree, lines, notebook), ...codeBlockChanges(text, tree, lines), ...edgeChanges(text)].sort((a, b) => a.from - b.from);
   // An unclosed code block's end is the note's end: both tidy it once.
   return all.filter((c, i) => i === 0 || c.from >= all[i - 1].to);
 }
@@ -126,7 +140,9 @@ function edgeChanges(text: string): TextChange[] {
   const changes: TextChange[] = [];
   const lead = text.lastIndexOf("\n", first) + 1;
   if (lead > 0) changes.push({ from: 0, to: lead, insert: "" });
-  const end = text.indexOf("\n", text.replace(/[ \t\r\n]+$/, "").length);
+  let last = text.length;
+  while (!INK.test(text[last - 1])) last--;
+  const end = text.indexOf("\n", last);
   if (end >= 0 && end < text.length - 1) changes.push({ from: end, to: text.length, insert: "\n" });
   return changes;
 }
@@ -181,14 +197,14 @@ function codeBlockChanges(text: string, tree: Tree, { lines, starts, lineAt }: L
 }
 
 /** Whether a paragraph's `parts`, a blank line between each, still read as
- *  themselves: paragraphs, except a numbered part, which reads as a list.
+ *  themselves.
  *  Under an image, `1986. A year` on its own would start a list, and
  *  `[ref]: url` name a link, so those parts are not split off. */
 function readApart(parts: Unit[], text: string): boolean {
   const apart = parts.map((p) => text.slice(p.fromPos, p.toPos)).join("\n\n");
   let count = 0;
   for (let node = blocks.parse(apart).topNode.firstChild; node; node = node.nextSibling, count++) {
-    if (parts[count]?.numbered ? node.name !== "OrderedList" : node.name !== "Paragraph") return false;
+    if (node.name !== "Paragraph") return false;
   }
   return count === parts.length;
 }
@@ -220,8 +236,12 @@ function paragraphUnits(text: string, { lines, starts }: Pick<Lines, "lines" | "
       parts.push({ from: i, to: i, fromPos: lineStart, toPos: lineEnd, spaced: true });
       continue;
     }
+    if (!lines[i].includes("![")) {
+      pushText(i, lineStart, lineEnd);
+      continue;
+    }
     const lead = LEADING_IMAGE.exec(lines[i]);
-    if (lead && !CODE_INDENT.test(lines[i])) {
+    if (lead && SENTENCE_START.test(lead[3]) && !moreImages(lead[3])) {
       const imgEnd = lineStart + lines[i].indexOf(lead[1]) + lead[1].length;
       const restStart = imgEnd + lead[2].length;
       parts.push({ from: i, to: i, fromPos: lineStart, toPos: imgEnd, spaced: true });
@@ -229,28 +249,12 @@ function paragraphUnits(text: string, { lines, starts }: Pick<Lines, "lines" | "
       continue;
     }
     const trail = TRAILING_IMAGE.exec(lines[i]);
-    if (trail) {
+    if (trail && SENTENCE_END.test(trail[1]) && !moreImages(trail[1])) {
       const beforeEnd = lineStart + trail[1].length;
       const imgStart = beforeEnd + trail[2].length;
       const imgEnd = imgStart + trail[3].length;
       pushText(i, lineStart, beforeEnd);
       parts.push({ from: i, to: i, fromPos: imgStart, toPos: imgEnd, spaced: true });
-      continue;
-    }
-    // A numbered item after paragraph text (only a list starting at 1 is
-    // parsed as one there) starts a spaced part, so it gets its blank line
-    // and reads as a list; the run's next items and their continuation
-    // lines stay in it. After an image part it is left as text, above.
-    const item = NUMBERED_ITEM.exec(lines[i]);
-    const lastPart = parts.at(-1);
-    if (item && lastPart && !lastPart.spaced) {
-      parts.push({ from: i, to: i, fromPos: lineStart, toPos: lineEnd, spaced: true, numbered: true, num: Number(item[1]) });
-      continue;
-    }
-    if (lastPart?.numbered && (item || /^\s/.test(lines[i]))) {
-      if (item && Number(item[1]) === (lastPart.num ?? 0) + 1) lastPart.num = Number(item[1]);
-      lastPart.to = i;
-      lastPart.toPos = lineEnd;
       continue;
     }
     pushText(i, lineStart, lineEnd);
@@ -259,31 +263,31 @@ function paragraphUnits(text: string, { lines, starts }: Pick<Lines, "lines" | "
   return [{ from, to, fromPos: starts[from], toPos: starts[to] + lines[to].length, spaced: false }];
 }
 
-/** Whether unindented text under a list, set apart from it, would become a
- *  heading (by an `===` in it) or a list of its own (`1986. A year`). */
-const changesApart = (text: string) => /^SetextHeading|List$/.test(blocks.parse(text).topNode.firstChild?.name ?? "");
+/** Text that introduces what is under it. */
+const INTRODUCES = /:[\p{Pe}\p{Pf}\p{Quotation_Mark}*_~=]*[ \t]*$/u;
 
-/** A rule that would make text just above it a heading. */
-const UNDERLINE = /^ {0,3}-+[ \t\r]*$/;
+/** More than one blank line. */
+const BLANK_LINES = /\n[ \t\r]*\n[ \t\r]*\n/;
 
 /** The changes that give `text` its blank lines around blocks, in document order. */
-function blankLineChanges(text: string, tree: Tree, { lines, starts, lineAt }: Lines): TextChange[] {
+function blankLineChanges(text: string, tree: Tree, { lines, starts, lineAt }: Lines, notebook: boolean): TextChange[] {
   const units: Unit[] = [];
   for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
     const from = lineAt(node.from);
     const to = lineAt(Math.max(node.from, node.to - 1));
     const fromPos = starts[from];
     const toPos = starts[to] + lines[to].length;
+    const last = units.at(-1);
+    if (last?.to === from) {
+      units[units.length - 1] = { ...last, to, toPos, run: true };
+      continue;
+    }
     if (node.name === "BulletList" || node.name === "OrderedList") {
-      // Markdown accepts unindented prose as a lazy continuation of the last item.
-      let end = to;
-      while (end > from && !/^(?:\s|[-+*](?:\s|$)|\d+[.)](?:\s|$)|$)/.test(lines[end])) end--;
-      if (end < to && changesApart(text.slice(starts[end + 1], toPos))) end = to;
-      units.push({ from, to: end, fromPos, toPos: starts[end] + lines[end].length, spaced: node.name === "OrderedList", afterList: true, farList: CODE_INDENT.test(lines[from]) });
-      if (end < to) {
-        units.push(...paragraphUnits(text, { lines, starts }, end + 1, to));
-        if (UNDERLINE.test(lines[to + 1] ?? "")) units.at(-1)!.afterList = true;
-      }
+      // Straight under the text introducing it, a numbered list needs none above.
+      const above = node.prevSibling;
+      const introduced = above?.name === "Paragraph" && lineAt(above.to) === from - 1 && INTRODUCES.test(text.slice(above.from, above.to));
+      // Unindented text straight under an item is the item's, wrapped: it stays.
+      units.push({ from, to, fromPos, toPos, spaced: node.name === "OrderedList" && !introduced, afterList: true, farList: CODE_INDENT.test(lines[from]) });
       continue;
     }
     if (node.name !== "Paragraph") {
@@ -296,20 +300,17 @@ function blankLineChanges(text: string, tree: Tree, { lines, starts, lineAt }: L
   const changes: TextChange[] = [];
   for (let i = 1; i < units.length; i++) {
     const [a, b] = [units[i - 1], units[i]];
-    if (a.frontmatter) {
-      // Closed frontmatter is hidden at the top of the editor, so no blank line
-      // should sit between it and the first body block.
-      const gap = text.slice(a.toPos, b.fromPos);
-      if (gap !== "\n" && /^[ \t\r\n]*$/.test(gap)) changes.push({ from: a.toPos, to: b.fromPos, insert: "\n" });
-      continue;
-    }
-    if (!a.spaced && !a.afterList && !b.spaced) continue;
+    const gap = text.slice(a.toPos, b.fromPos);
+    // The editor leaves room under closed frontmatter, so no blank line
+    // should sit between it and the first body block. A notebook hides its
+    // frontmatter: the blank line is its top one.
+    const insert = a.frontmatter && !notebook ? "\n" : "\n\n";
+    if (gap === insert || INK.test(gap)) continue;
+    // Text needs no blank line around it, but one is the most it has.
+    if (!a.frontmatter && (!a.spaced || a.run) && !a.afterList && !b.spaced && !BLANK_LINES.test(gap)) continue;
     // Under another list, it reads as nested in it.
     if (a.afterList && b.farList) continue;
-    const gap = text.slice(a.toPos, b.fromPos);
-    if (gap === "\n\n") continue;
-    if (!/^[ \t\r\n]*$/.test(gap)) continue;
-    changes.push({ from: a.toPos, to: b.fromPos, insert: "\n\n" });
+    changes.push({ from: a.toPos, to: b.fromPos, insert });
   }
   return changes;
 }
@@ -356,18 +357,70 @@ const LITERAL_BLOCKS = new Set(LITERAL);
 
 /** The changes that drop a bullet character doubling its list marker, and
  *  make one standing in for a marker a `-`. */
-function typedBulletChanges(text: string, tree?: Tree): TextChange[] {
+function typedBulletChanges(text: string, outline: () => Tree): TextChange[] {
   const changes: TextChange[] = [];
   for (const m of text.matchAll(TYPED_BULLET)) {
-    tree ??= blocks.parse(text);
     const from = m.index + m[1].length + (m[2]?.length ?? 0);
-    if (!within(tree, from, 1, VERBATIM)) changes.push({ from, to: m.index + m[0].length, insert: m[2] ? "" : "- " });
+    if (!within(outline(), from, 1, VERBATIM)) changes.push({ from, to: m.index + m[0].length, insert: m[2] ? "" : "- " });
   }
   return changes;
 }
 
-/** Space at the end of a line with text on it. */
-const LINE_END_SPACE = /[ \t]+$/gm;
+/** A divider line, or what may be one. */
+const DIVIDER = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*([-*_])[ \t]*(?:\1[ \t]*){2,}$/m;
+/** Properties at the top of a note that aren't read as such, for a blank line in them. */
+const LOOSE_PROPERTIES = /^---[ \t]*\n\s*[\p{L}_][\p{L}\p{N}_ -]*:(?:\s[^]*?\n---[ \t]*(?=\n|$)|\s)/u;
+
+/** The changes that remove divider lines, each leaving a blank line, so that
+ *  what was above and under it stay apart. */
+function dividerChanges(text: string, outline: () => Tree): TextChange[] {
+  if (!DIVIDER.test(text)) return [];
+  const changes: TextChange[] = [];
+  const top = LOOSE_PROPERTIES.exec(text)?.[0].length ?? 0;
+  outline().iterate({
+    enter({ name, node, from, to }) {
+      if (name !== "HorizontalRule" || from < top) return;
+      let before = node.prevSibling;
+      while (before?.name === "QuoteMark") before = before.prevSibling;
+      let after = node.nextSibling;
+      while (after?.name === "QuoteMark") after = after.nextSibling;
+      const line = text.lastIndexOf("\n", from - 1) + 1;
+      const inside = node.parent?.name !== "Document";
+      const first = !before || before.name === "ListMark";
+      // Indented text under it would become part of the list above it.
+      if (/List$/.test(before?.name ?? "") && after && /[ \t]/.test(text[text.lastIndexOf("\n", after.from - 1) + 1])) return;
+      if (inside && first) {
+        // All there is in a quote or list item: that goes too.
+        if (!after) changes.push({ from: line, to, insert: "" });
+      } else if (inside && !after) changes.push({ from: before!.to, to, insert: "" });
+      else changes.push({ from: inside ? from : line, to: line ? to : to + /^\s*\n|/.exec(text.slice(to))![0].length, insert: "" });
+    },
+  });
+  return changes;
+}
+
+/** A number against an emoji: a list's, but for the space. */
+const TIGHT_NUMBER = /^([ \t>]*\d{1,3}\.)(?=\p{Extended_Pictographic})/gmu;
+
+/** The changes that put a space after the numbers of paragraphs that start so. */
+function tightNumberChanges(text: string, outline: () => Tree): TextChange[] {
+  if (text.search(TIGHT_NUMBER) < 0) return [];
+  const changes: TextChange[] = [];
+  outline().iterate({
+    enter({ name, from, to }) {
+      if (name !== "Paragraph") return;
+      const body = text.slice(from, to);
+      const found = [...body.matchAll(TIGHT_NUMBER)];
+      if (found[0]?.index === 0) for (const m of found) changes.push({ from: from + m.index + m[0].length, to: from + m.index + m[0].length, insert: " " });
+      return false;
+    },
+  });
+  return changes;
+}
+
+/** Space at the end of a line with text on it. Looked for only where a run of
+ *  spaces starts: from each of its spaces, a padded table takes seconds. */
+const LINE_END_SPACE = /(?<![ \t])[ \t]+$/gm;
 
 /** A line of nothing but markers (`- `, `> `, `1. [ ] `, `# `): the space
  *  after one is what makes it a marker. */
@@ -385,43 +438,66 @@ function lineEndChanges(text: string, outline: () => Tree): TextChange[] {
   return changes;
 }
 
-/** What may be a `*` or `+` bullet. */
-const OTHER_BULLET = /(?:^|[ \t>])[*+](?:[ \t]|$)/m;
+/** Two or more lines with nothing on them but the `>`s of the same quotes. */
+const BLANK_RUN = /^([ \t]*(?:>[ \t]*)*)\n(?:[ \t>]*\n)+/gm;
 
-/** A line Markdown reads as a rule. */
-const RULE = /^[ \t>]*(?:-[ \t]*){3,}$/;
-
-/** The changes that make every bullet a `-`. Two lists with nothing between
- *  them are two only by their marks, so those keep them. */
-function bulletMarkChanges(text: string, outline: () => Tree): TextChange[] {
-  if (!OTHER_BULLET.test(text)) return [];
+/** The changes that leave one blank line of several, in lists and quotes too. */
+function blankRunChanges(text: string, outline: () => Tree): TextChange[] {
   const changes: TextChange[] = [];
-  outline().iterate({
-    enter({ name, node, from, to }) {
-      if (name !== "ListMark" || !/[*+]/.test(text.slice(from, to))) return;
-      const list = node.parent?.parent;
-      if (list?.name !== "BulletList" || list.prevSibling?.name === "BulletList" || list.nextSibling?.name === "BulletList") return;
-      // `* - -` would be a rule.
-      const start = text.lastIndexOf("\n", from - 1) + 1;
-      const end = text.indexOf("\n", from);
-      if (!RULE.test(text.slice(start, end < 0 ? text.length : end).replace(/[*+]/g, "-"))) changes.push({ from, to, insert: "-" });
-    },
-  });
+  const depth = (line: string) => line.split(">").length;
+  for (const m of text.matchAll(BLANK_RUN)) {
+    if (within(outline(), m.index, 1, VERBATIM)) continue;
+    const lines = m[0].split("\n").slice(0, -1);
+    for (let i = 1, at = m.index + lines[0].length + 1; i < lines.length; at += lines[i++].length + 1) {
+      if (depth(lines[i]) === depth(lines[i - 1])) changes.push({ from: at, to: at + lines[i].length + 1, insert: "" });
+    }
+  }
   return changes;
 }
 
-/** A space between a word (or closing mark) and the comma after it. */
-const SPACED_COMMA = /(?<=[\p{L}\p{N}`$*_)\]"'”’]) (?=,(?:\s|$))/gmu;
+/** What may be a `*` or `+` bullet. */
+const OTHER_BULLET = /(?:^|[ \t>])[*+](?:[ \t]|$)/m;
 
-/** The changes that remove the space before a comma in prose. */
-function commaChanges(text: string, outline: () => Tree, tree?: Tree): TextChange[] {
+/** The changes that make every bullet a `-`, a list's together. */
+function bulletMarkChanges(text: string, outline: () => Tree): TextChange[][] {
+  if (!OTHER_BULLET.test(text)) return [];
+  const lists = new Map<number, TextChange[]>();
+  outline().iterate({
+    enter({ name, node, from, to }) {
+      if (name !== "ListMark" || !/[*+]/.test(text.slice(from, to))) return;
+      const list = node.parent!.parent!.from;
+      lists.set(list, [...(lists.get(list) ?? []), { from, to, insert: "-" }]);
+    },
+  });
+  return [...lists.values()];
+}
+
+/** Space between text and the punctuation after it. Not
+ *  before `...`, a smiley (`:)`), a name (`.env`) or a ratio's colon (`3 : 4`). */
+const SPACED_MARK = /(?<=[^\s.,:;!?|])(?!(?<=\p{N}) +: +\p{N}) +(?=(?:[,;:]|\.(?![. ]*\.)|[.!?]*[!?])(?:\s|$)|(?:[,.]|[!?]+)[)"'”’*_]+(?:\s|$))/gmu;
+
+/** More than one space between words. After a `\`, the first is escaped. */
+const WIDE_SPACE = /(?<=[^\s\\]) {2,}(?=\S)/g;
+
+/** Where a wide space may line things up, or isn't in a line's text. */
+const NOT_SPACED = new Set([...NOT_PROSE, "Table", "LinkReference"]);
+
+const NOT_MARKED = new Set([...NOT_SPACED, ...[...SPACED].filter((name) => name.includes("Heading"))]);
+
+/** The changes that replace what `spaces` matches in the prose of `text`'s
+ *  lines by `insert`. */
+function spaceChanges(text: string, spaces: RegExp, insert: string, outline: () => Tree, full: () => Tree): TextChange[] {
   const changes: TextChange[] = [];
-  for (const { index } of text.matchAll(SPACED_COMMA)) {
-    if (ONLY_MARKERS.test(text.slice(text.lastIndexOf("\n", index - 1) + 1, index))) continue;
+  for (const m of text.matchAll(spaces)) {
+    const { index } = m;
     // Most are in code, which the blocks alone tell.
     if (within(outline(), index, 1, VERBATIM)) continue;
-    tree ??= parser.parse(text);
-    if (!within(tree, index, 1, NOT_PROSE)) changes.push({ from: index, to: index + 1, insert: "" });
+    // The space after a list's marker places what is in the item; after `#`s it is only space.
+    const before = text.slice(text.lastIndexOf("\n", index - 1) + 1, index);
+    if (ONLY_MARKERS.test(before) && !(insert && before.endsWith("#"))) continue;
+    // In a table or a heading (`Result and ?` names the operator), only a comma's.
+    const skipped = insert ? NOT_SPACED : text[index + m[0].length] === "," ? NOT_PROSE : NOT_MARKED;
+    if (!within(full(), index, 1, skipped)) changes.push({ from: index, to: index + m[0].length, insert });
   }
   return changes;
 }
@@ -429,28 +505,48 @@ function commaChanges(text: string, outline: () => Tree, tree?: Tree): TextChang
 /** A bullet with more than one space after it. */
 const WIDE_BULLET = /^([ \t>]*)[-*+] {2,4}(?=\S)/gm;
 
-/** How far in a line starting with `lead` is. */
-const columnsOf = (lead: string) => lead.replace(/\t/g, "    ").length;
-
 /** The changes that leave one space after each bullet. An item holding more
- *  than its own text keeps its spaces, as they place the rest in it; so does
- *  one whose next line would, with fewer, fall inside it. */
-function wideBulletChanges(text: string, tree?: Tree): TextChange[] {
+ *  than its own text keeps its spaces, as they place the rest in it. */
+function wideBulletChanges(text: string, outline: () => Tree): TextChange[] {
   const changes: TextChange[] = [];
   for (const m of text.matchAll(WIDE_BULLET)) {
-    tree ??= blocks.parse(text);
     const mark = m.index + m[1].length;
-    const node = tree.resolveInner(mark, 1);
+    const node = outline().resolveInner(mark, 1);
     const item = node.name === "ListMark" ? node.parent! : null;
     const held = item ? contentOf(item) : [];
     if (held.length !== 1 || (held[0].name !== "Paragraph" && held[0].name !== "Task")) continue;
-    const after = /\n([ \t>]*)[^ \t>\n]/g;
-    after.lastIndex = item!.to;
-    const next = after.exec(text);
-    if (next && columnsOf(next[1]) >= columnsOf(m[1]) + 2) continue;
     changes.push({ from: mark + 2, to: m.index + m[0].length, insert: "" });
   }
   return changes;
+}
+
+/** How far a list under the text introducing it is indented: any further, and
+ *  apps other than Orchid read it as more of the text. */
+const UNDER_TEXT = 3;
+
+/** The changes that set a list straight under text ending in a colon, with no
+ *  blank line between, and those that indent it. One holding a
+ *  code block isn't indented: its code would move. */
+function introducedListChanges(text: string, outline: () => Tree): TextChange[][] {
+  const groups: TextChange[][] = [];
+  for (let node = outline().topNode.firstChild; node; node = node.nextSibling) {
+    const above = node.prevSibling;
+    if ((node.name !== "BulletList" && node.name !== "OrderedList") || above?.name !== "Paragraph" || !INTRODUCES.test(text.slice(above.from, above.to))) continue;
+    const start = text.lastIndexOf("\n", node.from - 1) + 1;
+    const indent = /^[ \t]*/.exec(text.slice(start, node.to))![0];
+    const under = text.indexOf("\n", above.to) + 1;
+    // Apart from the indent: a list from 2 on needs the blank line to be one.
+    if (under < start) groups.push([{ from: under, to: start, insert: "" }]);
+    let stays = indent.length === UNDER_TEXT || indent.includes("\t");
+    if (!stays) node.cursor().iterate(({ name }) => void (stays ||= LITERAL_BLOCKS.has(name)));
+    if (stays) continue;
+    const less = indent.length - UNDER_TEXT;
+    const insert = " ".repeat(Math.max(0, -less));
+    // A line that goes on at the margin has none to lose.
+    groups.push([...text.slice(start, node.to).matchAll(/^( *)(?=\S)/gm)].map(({ index, 1: spaces }) => (
+      { from: start + index, to: start + index + Math.min(spaces.length, Math.max(0, less)), insert })));
+  }
+  return groups;
 }
 
 /** The blocks in list item `item`. */
@@ -460,40 +556,34 @@ function contentOf(item: SyntaxNode): SyntaxNode[] {
   return held;
 }
 
-/** Inline code with a space just inside a backtick, or a letter against its
- *  outside: worth a parse with inline Markdown. Pairs may be misread here. */
-const LOOSE_CODE = /`[ \t]|[ \t]`|(?<!`)`(?!`)\p{L}|\p{L}`(?!`)/u;
+/** Inline code with a space just inside a backtick: worth a parse with inline
+ *  Markdown. Pairs may be misread here. */
+const LOOSE_CODE = /`[ \t]|[ \t]`/;
+
+/** What no space goes after, and what none goes before. */
+const OPENS = /[\s\p{Ps}\p{Pi}\p{Quotation_Mark}]/u;
+const CLOSES = /[\s\p{Pe}\p{Pf}\p{Quotation_Mark}\p{Terminal_Punctuation}]/u;
 
 /** Blocks that hold inline Markdown directly. */
 const INLINE_BLOCK = /^(?:Paragraph|Task|TableCell|FootnoteDefinition|(?:ATX|Setext)Heading\d)$/;
 
-/** Letters of a script that puts spaces between words. */
-const LETTER = String.raw`[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]`;
-const WORD_BEFORE = new RegExp(`${LETTER}+$`, "u");
-const WORD_AFTER = new RegExp(`^${LETTER}+`, "u");
-
-/** Endings and beginnings written against code: `Vec`s, `map`ped, non-`Copy`. */
-const ENDING = /^(?:e?s|e?d|ing|ped|ping|ted|ting|ers?|st|nd|rd|n?th|ly|able|ish|like)$/i;
-const BEGINNING = /^(?:non|un|re|pre|sub|de)$/i;
-
-/** The changes that take spaces from just inside inline code's backticks, and
- *  put one between it and a word it touches (`` `a `then `` is `` `a` then ``).
- *  Code that is only punctuation (`` `, ` ``) keeps its spaces unless one is
- *  plainly on the wrong side; code holding a backtick needs them. A block with
- *  an unpaired backtick is left alone: its pairs may be the wrong way round,
- *  the "code" being the prose between. */
-function inlineCodeChanges(text: string, tree?: Tree): TextChange[] {
+/** The changes that move a space from just inside inline code's backticks to
+ *  outside them where there is none (`` `a `then `` is `` `a` then ``), each code's
+ *  together. A letter against the outside stays: it is mostly an ending
+ *  (`` `Vec`s ``). A block with an unpaired backtick is left alone: its pairs may
+ *  be the wrong way round, the "code" being the prose between. */
+function inlineCodeChanges(text: string, full: () => Tree): TextChange[][] {
   if (!LOOSE_CODE.test(text)) return [];
-  const changes: TextChange[] = [];
-  const blocksOf = new Map<number, { to: number; codes: { from: number; to: number }[] }>();
-  (tree ?? parser.parse(text)).iterate({
+  const groups: TextChange[][] = [];
+  const blocksOf = new Map<number, { to: number; codes: SyntaxNode[] }>();
+  full().iterate({
     enter(node) {
       if (node.name !== "InlineCode") return;
       let up = node.node.parent;
       while (up && !INLINE_BLOCK.test(up.name)) up = up.parent;
       if (!up) return false;
       const block = blocksOf.get(up.from) ?? { to: up.to, codes: [] };
-      block.codes.push({ from: node.from, to: node.to });
+      block.codes.push(node.node);
       blocksOf.set(up.from, block);
       return false;
     },
@@ -506,66 +596,190 @@ function inlineCodeChanges(text: string, tree?: Tree): TextChange[] {
       return found;
     });
     if (stray || text.slice(at, end).includes("`")) continue;
-    for (const { from, to } of codes) {
+    for (const { from, to, prevSibling, nextSibling } of codes) {
       const [, ticks, lead, body, trail] = /^(`+)([ \t]*)([^]*?)([ \t]*)`+$/.exec(text.slice(from, to))!;
       if (!body) continue;
-      const before = text.slice(Math.max(start, from - 20), from);
-      const after = text.slice(to, Math.min(end, to + 20));
-      // A space inside, and none outside where one belongs: it was put on the wrong side.
-      const single = ticks.length === 1 && !body.includes("`");
-      const movedOut = single && lead !== "" && /[\p{L}\p{N},.;:!?)]$/u.test(before);
-      const movedAfter = single && trail !== "" && /^[\p{L}\p{N}(]/u.test(after);
-      const trims = single && (movedOut || movedAfter || /[\p{L}\p{N}]/u.test(body));
-      const wordBefore = WORD_BEFORE.exec(before)?.[0];
-      const wordAfter = WORD_AFTER.exec(after)?.[0];
-      if (movedOut || (wordBefore && !BEGINNING.test(wordBefore))) changes.push({ from, to: from, insert: " " });
-      if (trims && lead) changes.push({ from: from + 1, to: from + 1 + lead.length, insert: "" });
-      if (trims && trail) changes.push({ from: to - 1 - trail.length, to: to - 1, insert: "" });
-      if (movedAfter || (wordAfter && !ENDING.test(wordAfter))) changes.push({ from: to, to, insert: " " });
+      if (ticks.length > 1 || body.includes("`")) continue;
+      // A space inside, and none outside where one belongs: it was put on the wrong
+      // side. None belongs against a mark around the code (`**`) or a tag (after
+      // `<br>`, it is the code's indentation).
+      const inMarks = (beside: SyntaxNode | null, at: number) => /(?:Mark|HTMLTag)$/.test(beside?.name ?? "") && (beside!.to === at || beside!.from === at);
+      const movedOut = lead !== "" && from > start && !OPENS.test(text.slice(from - 1, from)) && !inMarks(prevSibling, from);
+      const movedAfter = trail !== "" && to < end && !CLOSES.test(text.slice(to, to + 1)) && !inMarks(nextSibling, to);
+      // One each side is no part of the code. Any other is: `npm run `.
+      const padded = lead === " " && trail === " ";
+      const changes: TextChange[] = [];
+      if (movedOut) changes.push({ from, to: from, insert: " " });
+      if (movedOut || padded) changes.push({ from: from + 1, to: from + 1 + lead.length, insert: "" });
+      if (movedAfter || padded) changes.push({ from: to - 1 - trail.length, to: to - 1, insert: "" });
+      if (movedAfter) changes.push({ from: to, to, insert: " " });
+      if (changes.length) groups.push(changes);
     }
   }
-  return changes;
+  return groups;
 }
 
-/** Note `text` with its blank lines tidied. `tree` is its parse, if there is
- *  one: without it, `text.wasm` does the work once loaded. */
-export function tidyBlankLines(text: string, tree?: Tree): string {
-  return applyChanges(text, noteChanges(text, tree));
+/** What can start on one line and end on another. */
+const SPANS = new Set([
+  "InlineCode", "Emphasis", "StrongEmphasis", "Strikethrough", "Highlight", "Link", "Image", "Comment", "HTMLTag",
+]);
+
+/** Whether something in `tree`'s lines goes on across `from`–`to`. */
+function spans(tree: Tree, from: number, to = from): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(from, 0); node; node = node.parent) {
+    if (SPANS.has(node.name) && node.from < from && node.to > to) return true;
+  }
+  return false;
 }
+
+/** `changes` without those that would part lines in the middle of code, bold
+ *  and the like: cut in two, its marks would pair with others. */
+function keepSpans(text: string, changes: TextChange[], full: () => Tree): TextChange[] {
+  return changes.filter(({ from, to, insert }) => insert !== "\n\n" || /\n[^]*\n/.test(text.slice(from, to)) || !spans(full(), from, to));
+}
+
+/** Note `text` with its blank lines tidied. */
+export function tidyBlankLines(text: string): string {
+  let inline: Tree | undefined;
+  const full = () => (inline ??= parser.parse(text));
+  return applyChanges(text, keepSpans(text, changesOutside(text, full)(noteChanges(text)), full));
+}
+
+type Range = { from: number; to: number };
+
+/** The first line of a box that MkDocs and the like draw (`!!! note`, `???+ tip`,
+ *  `=== "Python"`), and the lines indented under it, which are its text. */
+const INDENTED_BOX = /^([ \t]*)(?:!!!|\?\?\?\+?|===[!+]?(?= ")) +\S.*(?:\n(?:[ \t]*(?=\n|$)|\1(?: {4}|\t).*))+/gm;
+
+/** What one of those starts with. */
+const BOX_MARKS = ["!!!", "???", "==="];
+
+/** Where such boxes are: Markdown sees one paragraph or code there, not the
+ *  lists and code blocks that the indent holds. */
+function findBoxes(text: string): Range[] {
+  // Looked for as they are first: from every line, the pattern is slow.
+  if (!BOX_MARKS.some((mark) => text.includes(mark)) || !/^[ \t]*(?:!!!|\?\?\?|===) *\S/m.test(text)) return [];
+  return Array.from(text.matchAll(INDENTED_BOX), (m) => ({ from: m.index, to: m.index + m[0].trimEnd().length }));
+}
+
+/** Display maths as other apps find it, up to a blank line. */
+const DISPLAY = String.raw`(?:(?!\n[ \t>]*\n)[^])*?`;
+const ANY_DISPLAY = new RegExp(String.raw`(?<!\\)(?:\$\$${DISPLAY}(?<!\\)\$\$|\\\[(?=.*\n)${DISPLAY}\\\]|\\begin\{([^{}\n]+)\}${DISPLAY}\\end\{\1\})`, "g");
+
+/** Where display maths is that isn't read as such here (`Text $$` with the
+ *  formula under it): what looks like a bullet there is a sign. */
+function findUnreadMaths(text: string, outline: () => Tree): Range[] {
+  if (!/\$\$|\\\[|\\begin\{/.test(text)) return [];
+  return Array.from(text.matchAll(ANY_DISPLAY), (m) => ({ from: m.index, to: m.index + m[0].length }))
+    .filter(({ from }) => !within(outline(), from, 1, VERBATIM));
+}
+
+/** Leaves out the changes to parts of `text` that stay as they are, which are looked for once. */
+function changesOutside(text: string, outline: () => Tree): (changes: TextChange[]) => TextChange[] {
+  let kept: Range[] | undefined;
+  return (changes) => {
+    if (!changes.length) return changes;
+    const parts = (kept ??= [...findBoxes(text), ...findUnreadMaths(text, outline)]);
+    return parts.length ? changes.filter(({ from, to }) => !parts.some((part) => from < part.to && to > part.from)) : changes;
+  };
+}
+
+/** The changes that put maths between TeX's own brackets, or in an environment
+ *  alone, between dollars, which every Markdown app reads. */
+function dollarChanges(text: string, full: () => Tree): TextChange[] {
+  if (!/\\[([]|\\begin\{/.test(text)) return [];
+  const found: { sure: boolean; changes: TextChange[] }[] = [];
+  full().iterate({
+    enter({ name, node, from, to }) {
+      if (name !== "InlineMath" && name !== "BlockMath") return;
+      if (text[from] !== "\\") return false;
+      const [open, close] = node.getChildren("MathMark");
+      const tex = text.slice(open?.to ?? from, close?.from ?? to);
+      const inside = tex.trim();
+      if (name === "InlineMath") {
+        // Only where the dollars then read as this formula.
+        if (!inside.includes("$") && text[from - 1] !== "$" && ONLY_INLINE.exec(`$${inside}$${text.slice(to, to + 1)}`)?.[1] === inside) {
+          found.push({ sure: bracketedTex(tex) === "tex", changes: [{ from, to, insert: `$${inside}$` }] });
+        }
+      } else if (closeAt(`${inside}$$`, 0) === inside.length) {
+        const lead = text.slice(text.lastIndexOf("\n", from - 1) + 1, from).replace(/[^ \t>]/g, " ");
+        const changes = open
+          ? [{ from, to: open.to, insert: "$$" }, { from: close.from, to, insert: "$$" }]
+          : [{ from, to: from, insert: `$$\n${lead}` }, { from: to, to, insert: `\n${lead}$$` }];
+        found.push({ sure: true, changes });
+      }
+      return false;
+    },
+  });
+  // `\(n\)` may be brackets, escaped: a formula in a note that has one that can't be.
+  return found.some(({ sure }) => sure) ? found.flatMap(({ changes }) => changes) : [];
+}
+const ONLY_INLINE = new RegExp(`^${INLINE_TEX}`);
+
+/** Notes settle in two or three rounds; no more, in case one never does. */
+const MAX_ROUNDS = 5;
 
 /** The passes that lint `text` (no blank lines above it), each over the last
- *  one's result: a heading at its top repeating `title` removed, its
- *  bullets made `-`, space before a comma and at the ends of lines dropped, its math blocks set out in lines, its lists and inline code tidied, then its blank lines. `tree` is `text`'s parse, used until a pass
- *  changes something; `titleTree`, one that may hold only its start. */
-function lintPasses(text: string, title?: string, tree?: Tree, titleTree = tree) {
+ *  one's result: divider lines and a heading at its top repeating `title` removed, then, until
+ *  nothing changes, its bullets, wrapped lines, punctuation, spaces, brackets, line ends, math blocks,
+ *  inline code and blank lines tidied. `tree` is `text`'s parse, used until a
+ *  pass changes something; `titleTree`, one that may hold only its start. */
+function lintPasses(text: string, title?: string, tree?: Tree, titleTree = tree, notebook = false) {
   const passes: { length: number; changes: TextChange[] }[] = [];
-  const pass = (changes: TextChange[]) => {
+  const pass = (found: TextChange[], after?: Tree) => {
+    const changes = after ? found : outside(found);
     if (!changes.length) return;
     passes.push({ length: text.length, changes });
     text = applyChanges(text, changes);
     tree = parsed = undefined;
+    inline = after;
+    outside = changesOutside(text, outline);
   };
+  /** Those of `groups` that leave the note reading as it does, but for the nodes named `skip`. */
+  const safely = (found: TextChange[][], skip?: string) => {
+    const groups = found.filter((group) => outside(group).length === group.length);
+    if (!groups.length) return;
+    const kept = sameReading(text, full(), groups, skip);
+    pass(kept.changes, kept.tree);
+  };
+  const each = (changes: TextChange[]) => changes.map((change) => [change]);
   // The note's blocks, read once for all the passes that change nothing.
   let parsed: Tree | undefined;
-  const outline = () => tree ?? (parsed ??= blocks.parse(text));
+  const outline = () => tree ?? inline ?? (parsed ??= blocks.parse(text));
+  // Read once too, with what is in its lines.
+  let inline: Tree | undefined;
+  const full = () => tree ?? (inline ??= parser.parse(text));
+  let outside = changesOutside(text, outline);
+  // First: one may be above the title.
+  pass(dividerChanges(text, outline));
+  if (passes.length) titleTree = undefined;
   const heading = title === undefined ? null : titleHeadingChange(text, title, titleTree);
   if (heading) pass([heading]);
-  pass(bulletMarkChanges(text, outline));
-  pass(commaChanges(text, outline, tree));
-  pass(lineEndChanges(text, outline));
-  pass(mathLineChanges(text, outline));
-  pass(mathRowChanges(text, outline));
-  if (!tree) {
-    const fast = tryLintPassesWasm(text);
-    if (fast) {
-      for (const p of fast) pass(p.changes);
-      return { text, passes };
-    }
+  // One fix can show another (a space moved out of code, then a comma after
+  // it): again until nothing changes, so formatting twice is formatting once.
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const before = passes.length;
+    pass(dividerChanges(text, outline));
+    pass(dollarChanges(text, full));
+    pass(typedBulletChanges(text, outline).filter(({ from }) => !spans(full(), from)));
+    pass(tightNumberChanges(text, outline));
+    safely(bulletMarkChanges(text, outline));
+    safely(each(unwrapChanges(text, outline)));
+    safely(each(cutParagraphChanges(text, outline)), "Paragraph");
+    // Before the brackets' own spaces, which would stand in for those put inside.
+    safely(inlineCodeChanges(text, full));
+    safely(each(spaceChanges(text, SPACED_MARK, "", outline, full)));
+    safely(each(spaceChanges(text, WIDE_SPACE, " ", outline, full)));
+    safely(parenChanges(text, outline, full));
+    pass(lineEndChanges(text, outline));
+    pass(mathLineChanges(text, outline));
+    pass(mathRowChanges(text, outline));
+    safely(each(wideBulletChanges(text, outline)));
+    safely(introducedListChanges(text, outline));
+    safely(each(blankRunChanges(text, outline)));
+    pass(keepSpans(text, noteChanges(text, outline(), notebook), full));
+    if (passes.length === before) break;
   }
-  pass(typedBulletChanges(text, tree));
-  pass(wideBulletChanges(text, tree));
-  pass(inlineCodeChanges(text, tree));
-  pass(noteChanges(text, tree));
   return { text, passes };
 }
 
@@ -581,9 +795,6 @@ export function lintNote(text: string, title?: string): string {
   }
   return lintPasses(text.slice(leadingBlanks(text)), title).text;
 }
-
-/** Marks the tidying itself, so it doesn't count as an edit to tidy after. */
-export const tidied = Annotation.define<boolean>();
 
 /** The longest tidying waits for the editor's own parse, in ms. */
 const PARSE_MS = 100;
@@ -609,8 +820,9 @@ function docEdgeChanges(doc: Text): TextChange[] {
   return changes;
 }
 
-/** What tidying the note in `view` changes (`tidyView`), or null. */
-export function noteTidying(view: EditorView, title?: string): ChangeSet | null {
+/** What tidying the note in `view` changes (`tidyView`), or null. A
+ *  `notebook` always has one blank line at its top. */
+export function noteTidying(view: EditorView, title?: string, notebook = false): ChangeSet | null {
   const { doc } = view.state;
   const text = doc.toString();
   // The editor's own parse once it reaches the end (its blocks are the
@@ -631,68 +843,32 @@ export function noteTidying(view: EditorView, title?: string): ChangeSet | null 
       titleTree = partial;
     }
   }
-  const { passes } = lintPasses(body, title, tree, titleTree);
-  if (!lead && !passes.length) return null;
+  const { passes } = lintPasses(body, title, tree, titleTree, notebook);
+  // Under frontmatter, the passes leave the notebook's blank line.
+  const top = notebook && body && !frontmatterEnd(body) ? "\n" : "";
+  const kept = text.slice(0, lead) === top;
+  if (kept && !passes.length) return null;
   return passes.reduce(
-    (all, { length, changes }) => all.compose(ChangeSet.of(changes, length)),
-    ChangeSet.of(lead ? [{ from: 0, to: lead }] : [], doc.length),
+    (all, { length, changes }) =>
+      all.compose(ChangeSet.of(changes.map((c) => ({ ...c, from: c.from + top.length, to: c.to + top.length })), length + top.length)),
+    ChangeSet.of(kept ? [] : [{ from: 0, to: lead, insert: top }], doc.length),
   );
 }
 
-/** Tidy the note (or `source` file) in `view`, as one undo step, first
+/** Tidy the note (or notebook, or source file) in `view`, as one undo step, first
  *  removing a heading that repeats `title` when given. Returns whether
  *  anything changed. */
-export function tidyView(view: EditorView, title?: string, source = false): boolean {
+export function tidyView(view: EditorView, title?: string, kind: "note" | "notebook" | "source" = "note"): boolean {
+  const source = kind === "source";
   const edges = source ? docEdgeChanges(view.state.doc) : [];
-  const changes = source ? edges.length && edges : noteTidying(view, title);
+  const changes = source ? edges.length && edges : noteTidying(view, title, kind === "notebook");
   if (!changes) return false;
-  view.dispatch({ changes, userEvent: FORMATTED, annotations: [tidied.of(true), isolateHistory.of("full")] });
+  view.dispatch({ changes, userEvent: FORMATTED, annotations: isolateHistory.of("full") });
   return true;
-}
-
-/** Tidy a notebook's prose span `from`–`to` (outside frontmatter and runnable
- *  code cells), applying the same Markdown formatting as `lintNote` without
- *  touching code cells or other prose spans. Returns the replacement, or null
- *  when already tidy. */
-export function proseTidyChange(
-  doc: Text,
-  from: number,
-  to: number,
-  front: number,
-): { from: number; to: number; insert: string } | null {
-  const raw = doc.sliceString(from, to);
-  const atStart = from === 0;
-  const hasFrontBefore = front > 0 && from === front;
-  const hasCellBefore = !atStart && !hasFrontBefore;
-  const hasCellAfter = to < doc.length;
-
-  if (!INK.test(raw)) {
-    if ((atStart || hasFrontBefore) && hasCellAfter) {
-      return { from, to: to + 1, insert: "" };
-    }
-    return raw === "" ? null : { from, to, insert: "" };
-  }
-
-  // Prepend a plain paragraph when not at the start of the document so a
-  // leading `---` stays a horizontal rule rather than YAML frontmatter.
-  const trimmed = raw.slice(leadingBlanks(raw));
-  let formatted: string;
-  if (atStart) {
-    formatted = lintNote(trimmed);
-  } else {
-    const sentinel = "_\n\n";
-    const out = lintNote(sentinel + trimmed);
-    formatted = out.startsWith(sentinel) ? out.slice(sentinel.length) : lintNote(trimmed);
-  }
-  const core = formatted.replace(/\n$/, "");
-  const prefix = hasCellBefore ? "\n" : "";
-  const suffix = hasCellAfter ? "\n" : formatted.endsWith("\n") ? "\n" : "";
-  const next = prefix + core + suffix;
-  return next === raw ? null : { from, to, insert: next };
 }
 
 /** Tidy the source file at `path` in `view` (`tidyView`). A patch is left as
  *  it is: a blank line at its end is a line of the file it patches. */
 export function tidySource(view: EditorView, path: string): boolean {
-  return ![".patch", ".diff"].includes(extensionOf(path).toLowerCase()) && tidyView(view, undefined, true);
+  return ![".patch", ".diff"].includes(extensionOf(path).toLowerCase()) && tidyView(view, undefined, "source");
 }

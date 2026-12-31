@@ -48,18 +48,18 @@ test("a label makes the menu's accelerator, and splits into keycaps", () => {
 });
 
 describe("Hotkeys", () => {
-  const defaults = { "new-note": "⌘N", "new-tab": "⌘T", "lint-vault": undefined };
+  const defaults = { "new-note": "⌘N", "new-tab": "⌘T", "word-count": undefined };
 
   test("a changed shortcut replaces Orchid's, and is kept for next time", () => {
     const storage = memory();
     const hotkeys = new Hotkeys(storage);
     expect(hotkeys.shortcut("new-note", "⌘N")).toBe("⌘N");
     hotkeys.set("new-note", "⇧⌘M", defaults);
-    hotkeys.set("lint-vault", "⌥⌘V", defaults);
+    hotkeys.set("word-count", "⌥⌘V", defaults);
     expect(hotkeys.shortcut("new-note", "⌘N")).toBe("⇧⌘M");
     const again = new Hotkeys(storage);
     expect(again.shortcut("new-note", "⌘N")).toBe("⇧⌘M");
-    expect(again.shortcut("lint-vault", undefined)).toBe("⌥⌘V");
+    expect(again.shortcut("word-count", undefined)).toBe("⌥⌘V");
   });
 
   test("none is kept as none; given back its own, it's no longer changed", () => {
@@ -72,19 +72,19 @@ describe("Hotkeys", () => {
 
   test("a shortcut another command has moves, and says from which", () => {
     const hotkeys = new Hotkeys(memory());
-    expect(hotkeys.set("lint-vault", "⌘T", defaults)).toBe("new-tab");
+    expect(hotkeys.set("word-count", "⌘T", defaults)).toBe("new-tab");
     expect(hotkeys.shortcut("new-tab", "⌘T")).toBeUndefined();
     // Reset takes Orchid's back, from whichever has it.
-    expect(hotkeys.reset("new-tab", defaults)).toBe("lint-vault");
+    expect(hotkeys.reset("new-tab", defaults)).toBe("word-count");
     expect(hotkeys.shortcut("new-tab", "⌘T")).toBe("⌘T");
-    expect(hotkeys.shortcut("lint-vault", undefined)).toBeUndefined();
+    expect(hotkeys.shortcut("word-count", undefined)).toBeUndefined();
     expect(hotkeys.changed).toEqual({});
   });
 
   test("anything broken in storage is ignored", () => {
     const storage = memory();
-    storage.setItem("orchid:hotkeys", JSON.stringify({ "new-note": 5, "new-tab": "T", "lint-vault": "⌘L" }));
-    expect(new Hotkeys(storage).changed).toEqual({ "lint-vault": "⌘L" });
+    storage.setItem("orchid:hotkeys", JSON.stringify({ "new-note": 5, "new-tab": "T", "word-count": "⌘L" }));
+    expect(new Hotkeys(storage).changed).toEqual({ "word-count": "⌘L" });
     storage.setItem("orchid:hotkeys", "{");
     expect(new Hotkeys(storage).changed).toEqual({});
   });

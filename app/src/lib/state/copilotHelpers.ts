@@ -1,3 +1,4 @@
+import { ORCHID_TOOL_SCHEMAS } from "@orchid/shared/gen/orchidToolSchemas";
 import type { AcpClient, ContentBlock, StopReason } from "../agent/acp";
 import { BLOCK_OUTPUT_MAX, type ChatMeta, tailOf } from "../agent/history";
 import { type Item, itemId, type SentBlock } from "../agent/transcript";
@@ -127,7 +128,13 @@ export const SURVEY_TTL_MS = 24 * 60 * 60 * 1000;
 export const CARRY_ON =
   "(Orchid was closed while you were answering, which stopped you partway. Carry on from where you stopped: finish the answer, and don't redo steps that already finished.)";
 
-export function orchidPrimer(hasOrchidTools: boolean, extra?: string): string {
+/** Tools' schemas, for an agent that would otherwise open their files. */
+export function schemasRead(schemas: string): string {
+  return `The full schemas of the \`orchid\` MCP server's tools, exactly as in its schema files. You have read them: call these tools straight away, without opening the files first.\n${schemas}`;
+}
+
+/** `toolSchemas`: with the tools' schemas, for an agent that keeps them in files. */
+export function orchidPrimer(hasOrchidTools: boolean, extra?: string, toolSchemas = false): string {
   const withTools = (...lines: string[]) => (hasOrchidTools ? lines : []);
   return [
     "You are the copilot inside Orchid, a local-first app for notes, notebooks, code, Lean proofs, typesetting and PDFs. The working folder is the user's vault, not a code project: do not look for git history, AGENTS.md, or project configs.",
@@ -160,17 +167,19 @@ export function orchidPrimer(hasOrchidTools: boolean, extra?: string): string {
             "- Code blocks: `run_block`, `block_output`, `run_all_blocks` (a whole notebook at once), `restart_kernel`. A note's blocks share one persistent kernel per language, top to bottom, so names from blocks above are in scope. Run the user's code with these, not in a shell.",
             "- Show the user a file, PDF page or line: `open_in_orchid`.",
             "- How Orchid itself works: `orchid_help`.",
-            "- Markdown textbooks only (in Books/ or Textbooks/, or named *.book.md or *.textbook.md; never notebooks): `audit_textbook_note`, `fix_textbook_note`, `repair_textbook_passages`, `extract_pdf_figure`. Preserve image markup.",
           ].join("\n"),
         ]
       : ["Code blocks in a note or notebook run in persistent kernels, one per note and language, top to bottom: names from blocks above are in scope."]),
     [
       `Orchid itself (default shortcuts; the user can rebind them).${hasOrchidTools ? " For a question about the app, or before saying it can't do something, call `orchid_help` with the topic:" : ""}`,
       "- Files: Markdown; notebooks in 18 languages (`.notebook`, `.qmd`, `.Rmd`; `.ipynb` and Pluto import and export) with sliders and an environment per folder; code (run `⌘R`, compile, live errors); Lean, with an “In English” button (top right) that shows each proof in plain English; LaTeX and Typst with live PDF; PDFs with highlights and drawing; CSV/TSV and Parquet tables; Excalidraw; HTML and SVG; images, audio and video; a web viewer that clips pages to notes.",
-      "- Commands: palette `⌘P`, open a file `⌘O`, search and replace in the vault `⇧⌘F`, split right `⌘\\`, sidebar `⌘B`, copilot `⌘L`, outline `⇧⌘I`, daily note `⇧⌘D`, format `⌥⌘L`, settings `⌘,`; note views Reading `⌘E`, Split `⌥⌘E`, Raw `⇧⌘E`; from the palette, Terminal, Note history, Trash, Export as PDF, Show broken links. In this chat: `/new`, `/history`, `/undo`, `/compact`, `/review` (checks a file) and `/textbook` (cleans up a converted book).",
+      "- Commands: palette `⌘P`, open a file `⌘O`, search and replace in the vault `⇧⌘F`, split right `⌘\\`, sidebar `⌘B`, copilot `⌘L`, outline `⇧⌘I`, daily note `⇧⌘D`, format and save `⌘S`, settings `⌘,`; note views Reading `⌘E`, Split `⌥⌘E`, Raw `⇧⌘E`; from the palette, Terminal, Note history, Trash, Export as PDF, Show broken links. In this chat: `/new`, `/history`, `/undo`, `/compact` and `/review` (checks a file).",
       "- Folders: `.orchid/` holds settings, `copilot.md` (the user's instructions to you), `snippets/` (CSS) and `trash/` (kept 7 days); `.attachments/` holds images.",
       "- Notes also take `![[embeds]]`, `==highlights==`, `%%comments%%`, `\\label`/`\\eqref`, Mermaid, Manim, `<details>` and Obsidian callouts, foldable with `-` and nested with `> >`, including `definition`, `theorem`, `lemma`, `corollary`, `proposition`, `axiom`, `example`, `proof`, `remark`, `exercise` and `algorithm`.",
     ].join("\n"),
+    ...(hasOrchidTools && toolSchemas
+      ? [schemasRead(ORCHID_TOOL_SCHEMAS)]
+      : []),
     ...(extra?.trim() ? [`Vault instructions (${VAULT_INSTRUCTIONS}):\n\n${extra.trim()}`] : []),
   ].join("\n\n");
 }

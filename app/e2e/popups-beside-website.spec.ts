@@ -95,6 +95,7 @@ for (const side of ["left", "right"] as const) {
     }, { wide });
     await openNote(page, "Ideas");
     await website(page, side);
+    await page.keyboard.down("ControlOrMeta");
     await page.locator("[data-cross-reference='F1.3']").first().hover();
     await expect(page.locator(".cm-reference-preview img")).toBeVisible();
     await expect.poll(() => covered(page, ".cm-reference-preview")).toBe(0);

@@ -643,6 +643,11 @@
     --h6-size: 1em;
     user-select: text;
   }
+  /* Every button the size of the bar's, whatever the text size. */
+  .chat :global(.icon-button) {
+    width: var(--icon-box);
+    height: var(--icon-box);
+  }
   .chat-content {
     flex: 1 0 auto;
     width: 100%;
@@ -683,7 +688,7 @@
     background: none;
     color: var(--fg-muted);
     font: inherit;
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     text-align: left;
     cursor: pointer;
   }
@@ -733,7 +738,7 @@
     min-width: 0;
     max-width: 85%;
     padding: 7px 12px;
-    border-radius: 16px 16px 4px 16px;
+    border-radius: var(--radius-xl) var(--radius-xl) 4px var(--radius-xl);
     background: var(--accent-soft);
     color: var(--fg);
     line-height: 1.5;
@@ -755,7 +760,6 @@
   .user-error {
     margin: 0;
     padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--border));
     border-radius: var(--radius-md);
     background: var(--output-bg);
     color: var(--danger);
@@ -791,7 +795,7 @@
     background: none;
     color: var(--fg-muted);
     font-family: var(--font-ui);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     cursor: pointer;
   }
   .went-file:disabled {
@@ -811,7 +815,7 @@
     gap: 6px;
     color: var(--fg-muted);
     font-family: var(--font-ui);
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   /* A sent image: the picture in a square, opening big when clicked. */
   .sent-image {
@@ -867,12 +871,10 @@
     margin-left: 6px;
     color: var(--fg-faint);
     font-family: var(--font-ui);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-variant-numeric: tabular-nums;
   }
   .reply-actions .icon-button {
-    width: calc(24px * var(--ui-scale));
-    height: calc(22px * var(--ui-scale));
     color: var(--fg-muted);
   }
   .reply-actions .icon-button:hover {
@@ -911,7 +913,7 @@
     outline-offset: 2px;
   }
   .thought {
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   .thought-row {
     display: flex;
@@ -983,7 +985,7 @@
     padding: 14px 16px;
     border-radius: var(--radius-xl);
     background: var(--soft);
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     line-height: 1.45;
   }
   .plan-head {
@@ -991,7 +993,7 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
     color: var(--fg-muted);
   }
@@ -1028,7 +1030,7 @@
     color: var(--bg);
   }
   .plan li.in_progress {
-    font-weight: 550;
+    font-weight: 600;
   }
   .plan li.in_progress .mark {
     border-color: var(--mark);
@@ -1040,7 +1042,7 @@
   .notice {
     align-self: center;
     margin: 4px 0;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     color: var(--fg-muted);
   }
   .notice.error {
@@ -1065,7 +1067,7 @@
     gap: 8px;
     /* Flush left, in line with the rows above it. */
     padding: 6px 8px 2px 0;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   .pulse {
     display: grid;
@@ -1149,7 +1151,7 @@
     }
   }
   .timer {
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
   }
@@ -1158,10 +1160,9 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px;
-    border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
     border-radius: var(--radius-lg);
-    background: color-mix(in srgb, var(--danger) 6%, var(--bg));
-    font-size: calc(12px * var(--ui-scale));
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .agent-error-title {
     display: flex;
@@ -1179,7 +1180,7 @@
     background: var(--bg-alt);
     font-family: var(--font-mono);
     font-variant-ligatures: none;
-    font-size: calc(11px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--fg-muted);
@@ -1191,7 +1192,7 @@
     border: 0;
     border-radius: var(--radius-md);
     background: var(--soft);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     cursor: pointer;
   }
   @media (prefers-reduced-motion: reduce) {

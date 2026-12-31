@@ -86,7 +86,7 @@
     background: none;
     color: inherit;
     font: inherit;
-    font-size: calc(13.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     font-weight: 500;
     line-height: 1.4;
     text-align: left;

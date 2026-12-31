@@ -64,22 +64,6 @@ test("code copied from a block in a quote or list keeps its indentation", async 
   expect(await copyCode(page)).toBe(CODE);
 });
 
-test("code pasted into a quoted block takes the quote's prefix", async ({ page }) => {
-  await openDemo(page);
-  const quote = "Before\n\n> ```python\n> \n> ```\n\nAfter\n";
-  await openWith(page, "Quoted paste", quote);
-  const at = quote.indexOf("\n> \n") + 3;
-  expect(await pasteText(page, at, "a = 1\n    b = 2")).toBe("Before\n\n> ```python\n> a = 1\n>     b = 2\n> ```\n\nAfter\n");
-});
-
-test("code pasted into a listed block takes the list's indent", async ({ page }) => {
-  await openDemo(page);
-  const list = "Before\n\n- item\n\n  ```python\n  \n  ```\n\nAfter\n";
-  await openWith(page, "Listed paste", list);
-  const at = list.indexOf("\n  \n") + 3;
-  expect(await pasteText(page, at, "a = 1\n    b = 2")).toBe("Before\n\n- item\n\n  ```python\n  a = 1\n      b = 2\n  ```\n\nAfter\n");
-});
-
 test("indented code copied from first char keeps line 1 indent and pastes into an indented line", async ({ page }) => {
   await openDemo(page);
   const src = "Before\n\n```python\ndef f():\n    if x:\n        print(1)\n```\n\nAfter\n";

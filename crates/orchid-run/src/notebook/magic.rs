@@ -12,6 +12,11 @@ pub(super) enum Magic<'a> {
         title: &'a str,
         body: &'a str,
     },
+    /// A Cargo package (see `rust_package`).
+    Package {
+        args: &'a str,
+        body: &'a str,
+    },
 }
 
 pub(super) fn parse(code: &str, python: bool) -> Option<Magic<'_>> {
@@ -36,6 +41,7 @@ pub(super) fn parse(code: &str, python: bool) -> Option<Magic<'_>> {
         return match name {
             "%%error" => Some(Magic::Error { want: args, body }),
             "%%writefile" => Some(Magic::Write { args, title, body }),
+            "%%package" if !python => Some(Magic::Package { args, body }),
             "%%file" if python => Some(Magic::Write { args, title, body }),
             _ => None,
         };

@@ -75,13 +75,6 @@ export const isUntitled = (path: string) => /^Untitled( \d+)?\.md$/.test(fileNam
 
 export const hasNotebookPath = (text: string) => /\.(?:notebook|ipynb)/i.test(text);
 
-export function isMarkdownBook(path: string): boolean {
-  if (!/\.md$/i.test(path) || path.toLowerCase().endsWith("/.md") || hasNotebookPath(path) || /\\|\0/.test(path)) return false;
-  const parts = path.toLowerCase().split("/");
-  if (parts.some(part => !part || part === "." || part === "..")) return false;
-  return parts.includes("books") || parts.includes("textbooks") || /\.(?:text)?book\.md$/i.test(path);
-}
-
 /** The name renaming a file or folder at `path` to `name` gives it: the
  *  extension stays, unless a source file is named as another kind of source
  *  file (`untitled.txt` → `main.py`). */

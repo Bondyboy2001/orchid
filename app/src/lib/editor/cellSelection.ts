@@ -61,7 +61,7 @@ const selected = StateField.define<number[]>({
     for (const e of tr.effects) if (e.is(setSelected)) return e.value;
     if (!value.length) return value;
     // An edit or a move of the caret lets go; a change the app makes (a run
-    // adding its output, or a cell formatted as the caret left it) keeps
+    // adding its output, or ⌘S formatting its code) keeps
     // them, moved along.
     if (tr.selection || isUsersEdit(tr)) return [];
     return tr.docChanged ? value.map((pos) => tr.changes.mapPos(pos)) : value;

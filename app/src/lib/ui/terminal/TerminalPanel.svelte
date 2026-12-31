@@ -21,6 +21,8 @@
     return () => shown.hide();
   });
 
+  $effect(() => void term.setTheme(app.theme));
+
   // In the interface's font and size, as they're changed (deferred while
   // browsing the theme picker so arrowing doesn't resize the PTY).
   $effect(() => {

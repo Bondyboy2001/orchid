@@ -1,5 +1,4 @@
 use orchid_api::{CmdError, CmdResult};
-use orchid_run::FolderEnv;
 use orchid_run::run::{RunExit, RunOutput, Runs};
 use orchid_run::scenes::{Scene, Scenes};
 use tauri::ipc::Channel;
@@ -63,53 +62,6 @@ pub async fn run_file<R: Runtime>(
         let _ = on_output.send(o);
     })
     .await
-}
-
-fn env_folder<R: Runtime>(app: &AppHandle<R>, path: &str) -> CmdResult<std::path::PathBuf> {
-    let shell = app.state::<Shell>();
-    let vault = shell.vault()?;
-    let folder = vault.disk_file(path).into_cmd()?;
-    if path.eq_ignore_ascii_case("Books") || path.eq_ignore_ascii_case("Courses") {
-        return Err(CmdError::CantRun(
-            "Choose a book or course folder first.".into(),
-        ));
-    }
-    if !folder.is_dir() {
-        return Err(CmdError::InvalidPath(path.into()));
-    }
-    Ok(orchid_run::title_folder(&folder, vault.root()).unwrap_or(folder))
-}
-
-#[tauri::command]
-pub async fn folder_env_settings<R: Runtime>(
-    app: AppHandle<R>,
-    path: String,
-    language: String,
-) -> CmdResult<FolderEnv> {
-    blocking(move || {
-        let folder = env_folder(&app, &path)?;
-        Ok(orchid_run::env_settings(&folder, &language))
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn setup_folder_env<R: Runtime>(
-    app: AppHandle<R>,
-    path: String,
-    language: String,
-    version: String,
-    packages: String,
-) -> CmdResult<()> {
-    let folder = blocking({
-        let app = app.clone();
-        move || env_folder(&app, &path)
-    })
-    .await?;
-    let runs = app.state::<Runs>();
-    orchid_run::setup_folder_env(&folder, &language, &version, &packages, runs.search_path())
-        .await
-        .map_err(CmdError::CantRun)
 }
 
 #[tauri::command]

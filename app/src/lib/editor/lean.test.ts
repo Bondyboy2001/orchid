@@ -1,9 +1,11 @@
 import { highlightTree, tags as t, tagHighlighter } from "@lezer/highlight";
+import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { expect, test } from "vitest";
 import { lean } from "./lean";
+import { leanNames } from "./leanCompletion";
 import { parsed } from "./testing";
 
 function styled(text: string): [string, string][] {
@@ -36,13 +38,13 @@ test("commands, the names they define, tactics, comments and #commands", () => {
     "def Nat.double (n : Nat) : Prop := True",
   ].join("\n");
   expect(classOf(text, "/-- The answer. /- nested -/ still doc -/")).toBe("doc");
-  expect(classOf(text, "@[simp]")).toBe("meta");
+  expect(classOf(text, "@[simp]")).toBe("kw");
   expect(classOf(text, "theorem")).toBe("kw");
   expect(classOf(text, "add_zero'")).toBe("def");
   expect(classOf(text, "by")).toBe("kw");
   expect(classOf(text, "simp")).toBe("kw");
   expect(classOf(text, "-- done")).toBe("comment");
-  expect(classOf(text, "#eval")).toBe("meta");
+  expect(classOf(text, "#eval")).toBe("kw");
   expect(classOf(text, "'x'")).toBe("str");
   expect(classOf(text, "0")).toBe("num");
   expect(classOf(text, ":=")).toBe("op");
@@ -76,4 +78,33 @@ test("\\abbreviations turn into their symbols", () => {
   expect(typed("\\zzz ").text).toBe("\\zzz ");
   expect(typed("\\constructor ").text).toBe("\\constructor ");
   expect(typed("\\valueOf ").text).toBe("\\valueOf ");
+});
+
+/** What is offered at the `|` in `text` with no Lean installed. */
+function offered(text: string): string[] {
+  const pos = text.indexOf("|");
+  const state = parsed(EditorState.create({ doc: text.replace("|", ""), extensions: [lean()] }));
+  const [source] = state.languageDataAt<CompletionSource>("autocomplete", pos);
+  const result = source!(new CompletionContext(state, pos, false)) as { options: { label: string }[] } | null;
+  return result?.options.map((o) => o.label) ?? [];
+}
+
+test("without Lean, a file's own names, tactics and keywords complete", () => {
+  const file = "theorem add_twice (count : Nat) : Nat.succ_le count := by\n  -- hidden words\n  ";
+  const names = offered(`${file}ad|`);
+  expect(names[0]).toBe("add_twice");
+  expect(names).toEqual(expect.arrayContaining(["count", "Nat.succ_le", "simp", "omega", "theorem"]));
+  expect(names).not.toContain("hidden");
+  expect(names).not.toContain("ad");
+  expect(new Set(names).size).toBe(names.length);
+  expect(offered(`${file}Nat.s|`)).toEqual(["Nat.succ_le"]);
+  // Nothing in a comment, a string, a symbol's name, or a name being given.
+  for (const none of ["-- ad|", '#eval "ad|"', "\\al|", "theorem ad|", "h.|"]) expect(offered(file + none), none).toEqual([]);
+});
+
+test("names are read quickly from a long file", () => {
+  const text = Array.from({ length: 3000 }, (_, i) => `theorem fact_${i} (n : ℕ) : n = n := by rfl -- note ${i}`).join("\n");
+  const start = performance.now();
+  expect(leanNames(text).defined).toHaveLength(3000);
+  expect(performance.now() - start).toBeLessThan(200);
 });

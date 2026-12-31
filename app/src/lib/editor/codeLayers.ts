@@ -4,6 +4,7 @@
 // text, where the block's background (on its lines, so it never drifts from
 // them) hides it; this one is drawn over the text with a translucent tint.
 import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 import { holdsBlocks } from "./codeBlocks";
 import { base, firstShown, lastShown, lineElement, windowOnLine } from "./codeGeometry";
 import { codeWindows } from "./codeWindow";
@@ -323,8 +324,8 @@ function linePieces(
     return [rect(startLeft, rowTop(start), end.right + breakWidth, rowBottom(start))];
   }
   // A wrapped line: the first row from the start on, whole rows between, the last up to the end.
-  const textLeft = edges.left + style.paddingLeft;
-  const textRight = edges.right - style.paddingRight;
+  const textLeft = edges.left + style.borderLeft + style.paddingLeft;
+  const textRight = edges.right - style.borderRight - style.paddingRight;
   const out = [rect(startLeft, rowTop(start), textRight, rowBottom(start))];
   if (rowTop(end) > rowBottom(start)) out.push(rect(textLeft, rowBottom(start), textRight, rowTop(end)));
   out.push(rect(textLeft, rowTop(end), end.right + breakWidth, rowBottom(end)));
@@ -451,5 +452,25 @@ const selection = layer({
   },
 });
 
+/** Whether all that is selected is code, each range in one fenced block. */
+function onlyCode(state: EditorState): boolean {
+  let any = false;
+  for (const { from, to, empty } of state.selection.ranges) {
+    if (empty) continue;
+    any = true;
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1);
+    while (node && node.name !== "FencedCode") node = node.parent;
+    if (!node || node.to < to) return false;
+  }
+  return any;
+}
+
+/** The editor's own selection goes the note's full width: beside a block set in
+ *  from a callout's edges it would show, so with only code selected it is hidden. */
+const hideBehind: Extension = [
+  EditorView.editorAttributes.of((view) => (onlyCode(view.state) ? { class: "cm-only-code-selected" } : null)),
+  EditorView.baseTheme({ "&.cm-only-code-selected .cm-selectionLayer": { display: "none" } }),
+];
+
 /** Below the cursor (later layers are drawn lower). */
-export const codeLayers: Extension = Prec.lowest(selection);
+export const codeLayers: Extension = [Prec.lowest(selection), hideBehind];

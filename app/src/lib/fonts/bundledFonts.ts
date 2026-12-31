@@ -10,6 +10,7 @@ type BundledKey =
   | "computer-modern"
   | "source-serif"
   | "literata"
+  | "courier-prime"
   | "quattro"
   | "inter"
   | "jetbrains-mono"
@@ -40,6 +41,12 @@ const LOADERS: Record<BundledKey, () => Promise<unknown[]>> = {
   literata: () => Promise.all([
     import("@fontsource-variable/literata/opsz.css"),
     import("@fontsource-variable/literata/opsz-italic.css"),
+  ]),
+  "courier-prime": () => Promise.all([
+    import("@fontsource/courier-prime/400.css"),
+    import("@fontsource/courier-prime/400-italic.css"),
+    import("@fontsource/courier-prime/700.css"),
+    import("@fontsource/courier-prime/700-italic.css"),
   ]),
   quattro: () => Promise.all([
     import("@fontsource/ia-writer-quattro/400.css"),

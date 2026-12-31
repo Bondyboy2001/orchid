@@ -432,6 +432,21 @@ export class VaultStore {
     return this.#listed;
   }
 
+  /** How many files `folder` holds, those in its subfolders included. */
+  fileCount(folder: string): number {
+    const version = this.#filesVersion;
+    if (this.#counts?.version !== version) {
+      const map = new Map<string, number>();
+      for (const [p, k] of this.#kinds) {
+        if (k === "folder") continue;
+        for (let dir = parentOf(p); dir; dir = parentOf(dir)) map.set(dir, (map.get(dir) ?? 0) + 1);
+      }
+      this.#counts = { version, map };
+    }
+    return this.#counts.map.get(folder) ?? 0;
+  }
+  #counts: { version: number; map: Map<string, number> } | null = null;
+
   toggle(folder: string) {
     if (this.#expanded.has(folder)) {
       this.#expanded.delete(folder);
@@ -505,6 +520,13 @@ export class VaultStore {
     this.#hiddenChildren.set(dir, next);
     this.#version++;
     this.#linksVersion++;
+  }
+
+  /** A hidden file or folder is back at `path` (no event tells of it): list
+   *  it if its folder shows what's hidden. */
+  async hiddenRestored(path: string) {
+    const dir = parentOf(path);
+    if (this.#hiddenChildren.has(dir)) await this.#loadHidden(dir);
   }
 
   #clearHiddenUnder(path: string) {
@@ -604,6 +626,12 @@ export class VaultStore {
         case "removed":
           if (this.#hiddenKinds.delete(event.path)) {
             this.#hiddenChildren.get(parentOf(event.path))?.delete(event.path);
+            this.#clearHiddenUnder(event.path);
+            for (const p of [...this.#expanded]) {
+              if (p !== event.path && !p.startsWith(`${event.path}/`)) continue;
+              this.#expanded.delete(p);
+              expandedChanged = true;
+            }
             visibleChanged = true;
           }
           if (!visibleChanged) visibleChanged = this.#isVisibleParent(parentOf(event.path));

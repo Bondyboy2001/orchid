@@ -232,10 +232,7 @@ pub async fn open_pdf_in_browser<R: Runtime>(
         let rendered;
         let pdf_bytes: &[u8] = if bytes.is_empty() {
             let disk_file = app.state::<Shell>().file(&path)?;
-            if let Some(pdf) = app
-                .state::<crate::pdf_kit::Previews>()
-                .latest_pdf(&disk_file)
-            {
+            if let Some(pdf) = app.state::<orchid_pdf::Previews>().latest_pdf(&disk_file) {
                 cached = pdf;
                 cached.as_slice()
             } else if let Some(pdf) = app

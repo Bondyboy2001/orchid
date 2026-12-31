@@ -7,8 +7,9 @@ use parking_lot::Mutex;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::pdf_kit::{self, PdfAnnotationEntry, PdfOutlineEntry, PdfPageSize};
+use crate::CoreResultExt;
 use crate::shell::Shell;
+use orchid_pdf::{PdfAnnotationEntry, PdfOutlineEntry, PdfPageSize};
 
 use super::blocking;
 
@@ -193,10 +194,10 @@ pub async fn pdf_read_pages<R: Runtime>(
 ) -> CmdResult<PdfPagesResult> {
     blocking(move || {
         let vault = app.state::<Shell>().vault()?;
-        let file = crate::textbook::resolve_vault_pdf(&vault, &path).map_err(CmdError::Io)?;
-        let (total_pages, pages) = crate::pdf_search::read_pdf_pages(&file, from, to)
+        let file = vault.pdf_file(&path).into_cmd()?;
+        let (total_pages, pages) = orchid_pdf::read_pdf_pages(&file, from, to)
             .ok_or_else(|| CmdError::Io(format!("Couldn't read {path}")))?;
-        let text = crate::pdf_search::format_pdf_pages(pages.iter().map(|(p, t)| (*p, t.as_str())));
+        let text = orchid_pdf::format_pdf_pages(pages.iter().map(|(p, t)| (*p, t.as_str())));
         Ok(PdfPagesResult {
             total_pages,
             from,
@@ -211,8 +212,8 @@ pub async fn pdf_read_pages<R: Runtime>(
 pub async fn pdf_extract_text<R: Runtime>(app: AppHandle<R>, path: String) -> CmdResult<Response> {
     blocking(move || {
         let vault = app.state::<Shell>().vault()?;
-        let file = crate::textbook::resolve_vault_pdf(&vault, &path).map_err(CmdError::Io)?;
-        let text = crate::pdf_search::extract_pdf_text(&file)
+        let file = vault.pdf_file(&path).into_cmd()?;
+        let text = orchid_pdf::extract_pdf_text(&file)
             .ok_or_else(|| CmdError::Io(format!("Couldn't read {path}")))?;
         Ok(Response::new(text.into_bytes()))
     })
@@ -226,8 +227,8 @@ pub async fn pdf_outline<R: Runtime>(
 ) -> CmdResult<Option<Vec<PdfOutlineEntry>>> {
     blocking(move || {
         let vault = app.state::<Shell>().vault()?;
-        let file = crate::textbook::resolve_vault_pdf(&vault, &path).map_err(CmdError::Io)?;
-        Ok(pdf_kit::pdf_outline(&file))
+        let file = vault.pdf_file(&path).into_cmd()?;
+        Ok(orchid_pdf::pdf_outline(&file))
     })
     .await
 }
@@ -239,7 +240,7 @@ pub async fn pdf_annotations<R: Runtime>(
 ) -> CmdResult<Option<Vec<PdfAnnotationEntry>>> {
     blocking(move || {
         let file = app.state::<Shell>().file_any_early(&path)?;
-        Ok(pdf_kit::pdf_annotations(&file))
+        Ok(orchid_pdf::pdf_annotations(&file))
     })
     .await
 }
@@ -251,7 +252,7 @@ pub async fn pdf_page_sizes<R: Runtime>(
 ) -> CmdResult<Option<Vec<PdfPageSize>>> {
     blocking(move || {
         let file = app.state::<Shell>().file_any_early(&path)?;
-        Ok(pdf_kit::pdf_page_sizes(&file))
+        Ok(orchid_pdf::pdf_page_sizes(&file))
     })
     .await
 }
@@ -266,7 +267,7 @@ pub async fn pdf_page_image<R: Runtime>(
     blocking(move || {
         let file = app.state::<Shell>().file_any_early(&path)?;
         Ok(Response::new(
-            pdf_kit::pdf_page_png(&file, page, width).unwrap_or_default(),
+            orchid_pdf::pdf_page_png(&file, page, width).unwrap_or_default(),
         ))
     })
     .await

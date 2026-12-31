@@ -28,6 +28,8 @@ export interface PdfHost {
     initialData: Uint8Array;
     read(begin: number, end: number): Promise<Uint8Array>;
   }>;
+  /** What `openAhead` keeps this PDF under, if it's ever opened ahead. */
+  aheadKey?: string;
   /** Wait for any write to this PDF already under way (e.g. a tab just
    *  closed) before reading it from `url`. */
   beforeOpen: () => Promise<void>;
@@ -76,10 +78,9 @@ export interface PdfHandle {
    *  write: show them, so this view's next save keeps those annotations
    *  (unless it already shows a later write). */
   fileChanged(bytes: Uint8Array, generation: number): void;
-  /** A sidebar is about to slide the pane for `ms`, widening it by up to
-   *  `grow`: the pages follow it without being laid out again until it's
-   *  done. */
-  hold(ms: number, grow: number): void;
+  /** A sidebar's edge is being dragged: the pages follow the pane without
+   *  being laid out again until `ms` after the last move. */
+  hold(ms: number): void;
   /** The page showing (1-based). */
   page(): number;
   /** Scroll to page `n` (1-based). */

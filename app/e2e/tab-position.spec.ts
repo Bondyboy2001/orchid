@@ -104,3 +104,98 @@ test("regular note tabs keep scroll and undo but pick up external edits", async 
   await switchTab(page, "Neighbor");
   await expect(page.locator(".cm-content")).toHaveText("Updated externally");
 });
+
+test("a notebook opens where it was left after each relaunch, even one straight after scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  // Wrapped prose and headings: heights only guessed until they're drawn.
+  const text = `---\nlanguage: python\n---\n\n` + Array.from({ length: 150 }, (_, i) =>
+    `## Part ${i}\n\n${`Some **bold** prose ${i} with a [link](https://example.com/a/long/address) in it. `.repeat(1 + (i % 7))}\n\n\`\`\`python\nx${i} = ${i}\nprint(x${i})\n\`\`\`\n\n`).join("");
+  await openDemo(page);
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("Nb.notebook", t), text);
+  await openNote(page, "Nb");
+  await page.waitForTimeout(500);
+  const height = await scroller(page).evaluate((s) => s.scrollHeight);
+  await scrollTo(page, height * 0.6);
+  await page.waitForTimeout(600);
+  await scrollTo(page, (await top(page)) + 700);
+  const before = await topLine(page);
+  for (let launch = 0; launch < 3; launch++) {
+    await page.reload(); // at once: nothing has waited for the place to be kept
+    await page.waitForFunction(() => window.__orchidMock);
+    await page.evaluate((t) => window.__orchidMock!.seed("Nb.notebook", t), text);
+    await page.getByRole("button", { name: "Open folder…" }).click();
+    await expect(page.locator(".editor:not(.loading) .cm-content").first()).toBeVisible();
+    await page.waitForTimeout(500);
+    const line = page.locator(".editor .cm-line", { hasText: before!.text }).first();
+    expect(Math.abs((await line.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(2);
+  }
+});
+
+test("a scroll is kept when Orchid quits before the next frame is drawn", async ({ page }) => {
+  const text = notebook(100);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await openDemo(page);
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("Nb.notebook", t), text);
+  await openNote(page, "Nb");
+  await scrollTo(page, 1500);
+  await page.waitForTimeout(600);
+  await scrollTo(page, 2200);
+  const before = await topLine(page);
+  // A busy machine: the wait to keep the place ends, but no frame comes.
+  await page.evaluate(() => void (window.requestAnimationFrame = () => 0));
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.waitForFunction(() => window.__orchidMock);
+  await page.evaluate((t) => window.__orchidMock!.seed("Nb.notebook", t), text);
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(page.locator(".editor:not(.loading) .cm-content").first()).toBeVisible();
+  const line = page.locator(".editor .cm-line", { hasText: before!.text }).first();
+  await expect.poll(async () => Math.abs((await line.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(2);
+});
+
+test("a notebook left partway down a cell's first line, under its bar, opens there after a relaunch, from the first frame", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  // The line is 65 px high, but guessed at 26 until it's drawn.
+  const [start, down] = ["x13 =", 50];
+  const text = `---\nlanguage: python\n---\n\n# Nb\n\n` + Array.from({ length: 100 }, (_, i) =>
+    `Prose before cell ${i}.\n\n\`\`\`python\nx${i} = ${i}\nprint(x${i})\n\`\`\`\n\n`).join("");
+  await openDemo(page);
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("Nb.notebook", t), text);
+  await openNote(page, "Nb");
+  /** How far the line is above the top of the page (null while it isn't drawn). */
+  const above = () =>
+    scroller(page).evaluate((s, start) => {
+      const line = [...s.querySelectorAll(".cm-line")].find((l) => l.textContent!.startsWith(start));
+      return line ? s.getBoundingClientRect().top - line.getBoundingClientRect().top : null;
+    }, start);
+  for (let i = 0; i < 40 && (await above()) === null; i++) await scrollTo(page, (await top(page)) + 600);
+  for (let i = 0; i < 3; i++) await scrollTo(page, (await top(page)) + down - (await above())!);
+  expect(Math.abs((await above())! - down)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.waitForFunction(() => window.__orchidMock);
+  await page.evaluate((t) => window.__orchidMock!.seed("Nb.notebook", t), text);
+  // Where the line is as each frame is painted, once the notebook shows.
+  await page.evaluate((start) => {
+    const seen: (number | null)[] = [];
+    Object.assign(window, { seen });
+    const paint = new MessageChannel();
+    paint.port1.onmessage = () => {
+      const s = document.querySelector(".editor:not(.loading) .cm-scroller");
+      if (!s) return;
+      const line = [...s.querySelectorAll(".cm-line")].find((l) => l.textContent!.startsWith(start));
+      seen.push(line ? s.getBoundingClientRect().top - line.getBoundingClientRect().top : null);
+    };
+    const frame = () => {
+      paint.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }, start);
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(page.locator(".editor:not(.loading) .cm-content").first()).toBeVisible();
+  await page.waitForTimeout(500);
+  const seen = await page.evaluate(() => (window as unknown as { seen: (number | null)[] }).seen);
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.map((at) => at !== null && Math.abs(at - down) <= 2)).toEqual(seen.map(() => true));
+});

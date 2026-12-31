@@ -6,7 +6,7 @@
   import { errorMessage } from "../primitives/errorMessage";
   import { websiteFor } from "../website/sites";
   import { runKind } from "../notebook/run";
-  import { viewsOf } from "../views";
+  import { viewerOf, viewsOf } from "../views";
   import Icon, { type IconName } from "./Icon.svelte";
   import NoteView from "./NoteView.svelte";
   import { fileHue } from "../icons/fileIcons";
@@ -24,7 +24,7 @@
   import { lazyComponent } from "../lazy.svelte";
   import type { ScreenPoint } from "../ipc";
 
-  const notebookHistory = lazyComponent(() => import("./NotebookHistory.svelte"));
+  const editHistory = lazyComponent(() => import("./EditHistory.svelte"));
   const notebookActions = lazyComponent(() => import("./NotebookActions.svelte"));
   const languageActions = lazyComponent(() => import("../language/LanguageActions.svelte"));
   const terminalPanel = lazyComponent(() => import("./terminal/TerminalPanel.svelte"));
@@ -78,6 +78,7 @@
     { icon: "new-note", label: "New note", command: "new-note", hue: "note" },
     { icon: "notebook", label: "New notebook", command: "new-notebook", hue: "notebook" },
     { icon: "search", label: "Go to file", command: "quick-open", hue: "other" },
+    { icon: "globe", label: "Web viewer", command: "open-web-viewer", hue: "code" },
     { icon: "sparkles", label: "New copilot chat", command: "new-copilot-tab", hue: "copilot" },
   ];
   const actions = $derived(ACTIONS.map((a) => ({ ...a, shortcut: app.shortcut(a.command) })));
@@ -505,7 +506,7 @@
       <div class="tab-ghost" style:left="{tabDrag.nowX + 10}px" style:top="{tabDrag.nowY + 8}px" aria-hidden="true" {@attach showThrough}>{tabDrag.name}</div>
     {/if}
   </div>
-  <!-- The file's own actions, at the right (a notebook's Undo and Redo at the left); its name is the tab's.
+  <!-- The file's own actions, at the right (Undo and Redo at the left); its name is the tab's.
        A file with none (a PDF, a drawing) has no bar: its own toolbar or content goes up. -->
   {#if activeTab && isCopilotTab(activeTab.path)}
     {@const activeCopilot = app.copilotFor(activeTab.path)}
@@ -529,8 +530,10 @@
     {@const kind = runKind(activeTab.path)}
     {@const path = activeTab.path}
     <header class="view-header">
-      {#if isNotebook(path)}
-        {#if notebookHistory.value}{@const NotebookHistory = notebookHistory.value}<div class="view-history"><NotebookHistory {path} /></div>{/if}
+      {#if isNotebook(path) || viewerOf(path, app.workspace.viewOf(activeTab)) === "editor"}
+        <div class="view-history">
+          {#if editHistory.value}{@const EditHistory = editHistory.value}<EditHistory {path} readOnly={isMarkdown(path) && !isNotebook(path) && app.workspace.viewOf(activeTab) === "read"} />{/if}
+        </div>
       {/if}
       <FileCrumbs {app} {path} />
       <div class="view-actions">
@@ -747,7 +750,7 @@
     border-radius: var(--radius-lg);
     background: var(--bg-raised);
     color: var(--fg);
-    font: calc(13px * var(--ui-scale)) var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
     white-space: nowrap;
     box-shadow: var(--shadow-float);
   }
@@ -855,6 +858,10 @@
     flex-shrink: 0;
     align-items: center;
     gap: 4px;
+  }
+  /* Room for its two buttons before they load, so the name never moves. */
+  .view-history {
+    min-width: calc(2 * var(--icon-box) + 4px);
   }
   .view-actions {
     margin-left: auto;

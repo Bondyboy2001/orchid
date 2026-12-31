@@ -501,6 +501,20 @@
   });
 
   let asked = 0;
+  /** A search for what's typed under way, and whether more was typed since:
+   *  a long page is searched for the latest, not for every letter in turn. */
+  let searching = false;
+  let typedOn = false;
+  async function findTyped() {
+    if (searching) return void (typedOn = true);
+    searching = true;
+    do {
+      typedOn = false;
+      await find("type");
+    } while (typedOn && finding);
+    searching = false;
+  }
+
   async function find(step: LiveWebFind["step"]) {
     const ask = ++asked;
     if (!web || !liveId || !stageEl) return;
@@ -626,7 +640,7 @@
       bind:regexp
       status={findStatus}
       hasMatches={!!found?.total}
-      onfind={(type, previous) => void find(type ? (previous ? "previous" : "next") : "type")}
+      onfind={(type, previous) => void (type ? find(previous ? "previous" : "next") : findTyped())}
       onclose={closeFind}
     />
   {/if}
@@ -715,7 +729,7 @@
     border-radius: var(--radius-md);
     background: var(--soft);
     color: var(--fg);
-    font: calc(12.5px * var(--ui-scale)) var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
     outline: none;
     text-overflow: ellipsis;
   }

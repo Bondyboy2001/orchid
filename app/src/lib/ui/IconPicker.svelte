@@ -92,8 +92,8 @@
     padding: 12px 14px 2px;
   }
   .swatch {
-    width: 22px;
-    height: 22px;
+    width: calc(22px * var(--ui-scale));
+    height: calc(22px * var(--ui-scale));
     padding: 0;
     border: 2px solid var(--bg);
     border-radius: 50%;
@@ -125,7 +125,7 @@
     align-items: center;
     justify-content: center;
     aspect-ratio: 1;
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--radius-lg);
     background: none;
     color: var(--tint, var(--fg-muted));
@@ -133,11 +133,10 @@
   }
   .grid button.current {
     color: var(--tint, var(--accent));
-    border-color: color-mix(in srgb, var(--tint, var(--accent)) 40%, transparent);
   }
   .grid button.selected {
-    background: var(--bg-active);
-    color: var(--tint, var(--fg));
+    background: var(--accent-soft);
+    color: var(--tint, var(--accent));
   }
   .empty {
     margin: 0;

@@ -14,15 +14,15 @@ import { windowedSyntaxHighlighting } from "./syntaxHighlighter";
 import { allScrollable, parsed, stubLayout } from "./testing";
 import { extraCodeHighlights, noteHighlights } from "./theme";
 
-/** Each coloured character of `line` with the classes that colour it, innermost last. */
+/** Each coloured character of `line` with the classes that colour it. */
 function colours(line: Element): string[] {
   const out: string[] = [];
   const walk = (node: Node, classes: string[]) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      for (const ch of node.textContent!) if (ch.trim()) out.push(`${ch} ${classes.join(" ")}`);
+      for (const ch of node.textContent!) if (ch.trim()) out.push(`${ch} ${[...classes].sort().join(" ")}`);
       return;
     }
-    const own = node instanceof HTMLElement && node !== line ? [...node.classList].filter((c) => c.startsWith("ͼ") || c === "cm-builtin" || c === "cm-magic") : [];
+    const own = node instanceof HTMLElement && node !== line ? [...node.classList].filter((c) => c.startsWith("ͼ") || /^cm-(?:builtin|type|self|keyword|number|magic)$/.test(c)) : [];
     node.childNodes.forEach((child) => walk(child, [...classes, ...own]));
   };
   walk(line, []);
@@ -31,6 +31,7 @@ function colours(line: Element): string[] {
 
 test.each([
   ["python", "%%time\nprint(range(3), 'a')  # note"],
+  ["rust", "fn f() { Some(HashMap::new()); print!(\"a\", self.len()) }"],
   ["lean", "def double (n : Nat) : Nat := n + n -- twice"],
 ])("%s code keeps the settled block's colours while it scrolls", (language, sample) => {
   stubLayout();

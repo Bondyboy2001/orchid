@@ -267,14 +267,14 @@
     background: none;
     color: var(--fg);
     font: inherit;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   .search input::-webkit-search-cancel-button {
     display: none;
   }
   .pinned {
     padding: 10px var(--row-pad) 4px;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: 600;
     color: var(--fg-muted);
   }
@@ -309,7 +309,7 @@
     background: none;
     color: var(--fg);
     font: inherit;
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     font-weight: 600;
     text-align: left;
     cursor: pointer;
@@ -366,7 +366,7 @@
     border: 0;
     background: none;
     color: var(--fg);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     text-align: left;
     cursor: pointer;
   }
@@ -380,7 +380,7 @@
   .when {
     flex-shrink: 0;
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   li:is(:hover, :focus-within) .when {
     display: none;
@@ -398,7 +398,7 @@
     box-shadow: inset 0 0 0 2px var(--accent);
     color: var(--fg);
     font: inherit;
-    font-size: calc(13px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   li .spinner {
     flex-shrink: 0;

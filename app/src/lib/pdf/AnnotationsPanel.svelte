@@ -104,7 +104,7 @@
     outline-offset: 1px;
   }
   .all {
-    font: 500 calc(12px * var(--ui-scale))/1 var(--font-ui);
+    font: 500 calc(var(--type-sm) * var(--ui-scale))/1 var(--font-ui);
   }
   .swatch {
     padding: 0;
@@ -175,7 +175,7 @@
   }
   .page {
     color: var(--fg-muted);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-weight: var(--text-weight);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -189,7 +189,7 @@
     overflow-wrap: anywhere;
   }
   /* Delete: an icon button at the row's end, quiet until the row is pointed
-     at; red while pointed at itself, like every button that deletes. */
+     at. */
   .delete {
     flex: none;
     display: flex;
@@ -209,9 +209,6 @@
   li:hover .delete,
   li:focus-within .delete {
     opacity: 1;
-  }
-  .delete:hover {
-    color: var(--danger);
   }
   .delete:focus-visible {
     outline: 2px solid var(--accent);

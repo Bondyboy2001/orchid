@@ -2,7 +2,7 @@
 // startup code (`notebooks.svelte.ts`) never pulls `@codemirror/view` into
 // the initial bundle.
 
-const sharedHeader = /^(?:[ \t]*(?:(?:#|\/\/|--)[^\n]*)?\n)*[ \t]*(%%(?:error|writefile))(?=\s|$)/;
+const sharedHeader = /^(?:[ \t]*(?:(?:#|\/\/|--)[^\n]*)?\n)*[ \t]*(%%(?:error|writefile|package))(?=\s|$)/;
 const pythonHeader = /^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(%%(?:error|writefile|file))(?=\s|$)/;
 
 /** Offsets are relative to the code, including any label lines. */
@@ -17,7 +17,46 @@ export function cellMagic(code: string, python = false) {
   const writesFile = name !== "%%error";
   const args = python && writesFile ? code.slice(to, stop).trim() : "";
   const target = args ? writefileTarget(args) : undefined;
-  return { writesFile, from: to - name.length, to, body, foreign: !!target && foreignTarget(target), writeTarget: target };
+  const packageName = name === "%%package" ? code.slice(to, stop).trim() : undefined;
+  return { writesFile, from: to - name.length, to, body, foreign: !!target && foreignTarget(target), writeTarget: target, packageName };
+}
+
+export interface PackageFile {
+  /** As its `-- src/lib.rs --` line has it; empty for the code above the first one. */
+  path: string;
+  /** Its line: none (`from` is `to`) for the code above the first one. */
+  from: number;
+  to: number;
+  /** Where its text starts and ends. */
+  start: number;
+  end: number;
+}
+
+/** The files of a `%%package` cell's `code`, whose header ends at `body`. */
+export function packageFiles(code: string, body: number): PackageFile[] {
+  const files: PackageFile[] = [{ path: "", from: body, to: body, start: body, end: code.length }];
+  const line = /^[ \t]*-- +(\S+) +--[ \t]*$/gm;
+  line.lastIndex = body;
+  for (let m = line.exec(code); m; m = line.exec(code)) {
+    const to = m.index + m[0].length;
+    files.at(-1)!.end = m.index;
+    files.push({ path: m[1], from: m.index, to, start: Math.min(to + 1, code.length), end: code.length });
+  }
+  return files;
+}
+
+export const isRustFile = (file: PackageFile) => !file.path || file.path.endsWith(".rs");
+
+/** What other cells call the `%%package` named `name`; null if it isn't a name. */
+export function packageCrate(name: string | undefined): string | null {
+  return name && /^[A-Za-z][\w-]*$/.test(name) ? name.replaceAll("-", "_") : null;
+}
+
+/** Whether Rust `code` names `crate` in a path or a `use`. */
+export function namesCrate(code: string, crate: string): boolean {
+  if (!code.includes(crate)) return false;
+  const named = new RegExp(`(?<![\\w])${crate}\\s*::|\\b(?:use|extern\\s+crate)\\s+(?:::)?${crate}\\b`);
+  return named.test(code.replace(/\/\/.*/g, ""));
 }
 
 function writefileTarget(args: string): string {

@@ -28,8 +28,6 @@ Native builds target the current machine and can depend on installed libraries. 
 
 Type `/` in Copilot to select a skill. Orchid looks for `<name>/SKILL.md` in `~/.config/devin/skills` and `~/.agents/skills` when the agent starts. Use letters, digits, hyphens or underscores in the folder name. Only invoke skills you trust. Restart Copilot to pick up new folders.
 
-Choose `/textbook` on a converted textbook Markdown note (or attach it with `@`, optionally with the source PDF open beside it for verification) to audit and clean up headings, OCR mistakes, hyphen splits, figures, tables, callouts, and equation references. Orchid runs a read-only structural audit (`audit_textbook_note`) and safe mechanical cleanup (`fix_textbook_note`) before reviewing the remaining chapters. Inspect uncertain passages against the original PDF.
-
 ## Hidden files in a vault
 
 Orchid keeps vault settings and CSS snippets in `.orchid/` at the vault root. Deleted items go to `.orchid/trash/` for seven days. The Trash view also shows entries from the older `.trash/` folder. Pasted images stay in `.attachments/` so existing links keep working.

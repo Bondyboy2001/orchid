@@ -71,6 +71,10 @@ export const isIgnored = (path: string) =>
 /** Any path with a dot-prefixed component (including `.attachments`). */
 export const isHiddenPath = (path: string) => path.split("/").some((c) => c.startsWith("."));
 
+/** Whether `path` is, or is in, a folder Orchid or version control keeps its
+ *  own data in: never deleted here (`is_reserved` in orchid-core). */
+export const isReservedPath = (path: string) => /(^|\/)\.(orchid|git|svn|hg|trash)(\/|$)/i.test(path);
+
 /** A PDF stored in a hidden `.pdf` folder (e.g. `Books/.pdf/Book.pdf`),
  *  kept out of the file tree and index but readable by copilot PDF tools. */
 export const isHiddenPdfPath = (path: string): boolean => {

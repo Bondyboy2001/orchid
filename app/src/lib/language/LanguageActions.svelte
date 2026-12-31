@@ -43,12 +43,12 @@
   .progress {
     padding: 0 6px;
     color: var(--fg-muted);
-    font: calc(13px * var(--ui-scale)) var(--font-ui);
+    font: calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .correct {
-    font: 600 calc(13px * var(--ui-scale)) var(--font-ui);
+    font: 600 calc(var(--type-md) * var(--ui-scale)) var(--font-ui);
   }
   .correct :global(svg) {
     color: var(--hue-copilot);

@@ -11,6 +11,7 @@ import { letterStops, letterWidth, loadedFont } from "./letters.ts";
 import { graphemeOffsets } from "./text.ts";
 import type {
   LayoutRun,
+  LetterWidths,
   NormalizedRect,
   PageDomIndex,
   PageLayout,
@@ -30,17 +31,18 @@ const RTL_LETTER_RE = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
  */
 function collectDirectTextSpans(textLayer: HTMLElement): HTMLElement[] {
   const spans: HTMLElement[] = [];
-  const visit = (parent: HTMLElement) => {
-    for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
-      if (!(child instanceof HTMLElement)) continue;
-      if (child.classList.contains("markedContent")) {
-        visit(child);
-      } else if (child.tagName === "SPAN") {
-        spans.push(child);
-      }
+  // Without recursion: a PDF may nest marked content as deep as it likes
+  let child = textLayer.firstElementChild;
+  while (child) {
+    const marked = child.classList.contains("markedContent");
+    if (!marked && child.tagName === "SPAN") spans.push(child as HTMLElement);
+    let next: Element | null = (marked && child.firstElementChild) || child.nextElementSibling;
+    while (!next && child.parentElement && child.parentElement !== textLayer) {
+      child = child.parentElement;
+      next = child.nextElementSibling;
     }
-  };
-  visit(textLayer);
+    child = next;
+  }
   return spans;
 }
 
@@ -61,6 +63,7 @@ export function measurePageFromDom(
     items?: readonly PdfTextItemLike[];
     styles?: PdfTextStyles;
     textDivs?: readonly HTMLElement[];
+    letterWidths?: LetterWidths;
   } = {},
 ): { layout: PageLayout; dom: PageDomIndex } {
   const bounds = getPageFrameBounds(textLayer, pageElement);
@@ -72,10 +75,11 @@ export function measurePageFromDom(
   const doc = textLayer.ownerDocument;
   const measureRange = doc.createRange();
 
-  // Map textDiv ordinal -> source item index, skipping marked-content entries without `str`
+  // Map textDiv ordinal -> source item index, skipping marked-content entries without `str`.
+  // PDF.js has a textDiv for an item without letters too, but leaves it out of the page
   const textItemIndices: number[] | null = options.items
     ? options.items.reduce<number[]>((acc, item, idx) => {
-        if (typeof item?.str === "string") acc.push(idx);
+        if (options.textDivs ? typeof item?.str === "string" : item?.str) acc.push(idx);
         return acc;
       }, [])
     : null;
@@ -139,9 +143,18 @@ export function measurePageFromDom(
           rawRuns.push(raw);
 
           const item = options.items?.[itemIndex];
-          // Only for a span that still holds its whole item: search highlights split it up
-          if (item?.fontName && item.width && item.height && data === item.str && !rtl && ownRotate % 90 === 0 && !RTL_LETTER_RE.test(data)) {
-            raw.font = { name: item.fontName, widthEm: item.width / item.height };
+          const widthEm = item?.width && item.height ? item.width / item.height : 0;
+          if (item?.str && item.fontName && widthEm > 0 && widthEm < Infinity && !rtl && ownRotate % 90 === 0 && !RTL_LETTER_RE.test(item.str)) {
+            const font = { name: item.fontName, widthEm, widths: options.letterWidths };
+            if (data === item.str) raw.font = font;
+            else if (span) {
+              // A search highlight has split the item up: this is the part of the line it's printed on
+              const part = itemPart(item.str, font, sourceOffset, sourceOffset + len);
+              if (part) {
+                raw.rect = runPart({ rect: span, vertical: verticalSpan, angle: ownRotate, rtl }, part[0], part[1]);
+                raw.font = { ...font, widthEm: widthEm * (part[1] - part[0]) };
+              }
+            }
           }
           const style = item?.fontName ? options.styles?.[item.fontName] : undefined;
           // The span box is one font size tall; a Range box adds the fallback font's own line gap.
@@ -178,19 +191,48 @@ export function measurePageFromDom(
   return { layout, dom: { nodesByRun } };
 }
 
+/** Whether a run starts at its right end, or at its bottom when it is vertical. */
+export const runsBackwards = (run: Pick<LayoutRun, "vertical" | "angle" | "rtl">): boolean => run.rtl !== (Math.round(run.angle / 90) % 4 === (run.vertical ? 3 : 2));
+
+/** Widths of `letters` where the host knows them, null for one it doesn't. */
+function knownWidths(font: NonNullable<LayoutRun["font"]>, letters: readonly string[]): (number | null)[] | null {
+  const widths = font.widths?.()?.get(font.name);
+  if (!widths) return null;
+  return letters.map((letter) => {
+    if (!letter.trim()) return 0;
+    let sum = 0;
+    // A letter and its accents
+    for (const char of letter) {
+      const width = widths.get(char);
+      if (width === undefined) return null;
+      sum += width;
+    }
+    return sum;
+  });
+}
+
+/** Where the text between two offsets is on its line, from 0 to 1; null when some width isn't known. */
+function itemPart(text: string, font: NonNullable<LayoutRun["font"]>, from: number, to: number): [number, number] | null {
+  const letters = Array.from(text);
+  const widths = knownWidths(font, letters);
+  if (!widths || widths.includes(null)) return null;
+  const stops = letterStops(letters, widths as number[], font.widthEm);
+  const at = (offset: number) => stops[Array.from(text.slice(0, offset)).length];
+  return at(to) > at(from) ? [at(from), at(to)] : null;
+}
+
 /** The part of a run between two points along its reading direction, each from 0 to 1. */
-function runPart(run: LayoutRun, from: number, to: number): NormalizedRect {
+function runPart(run: Pick<LayoutRun, "rect" | "vertical" | "angle" | "rtl">, from: number, to: number): NormalizedRect {
   const { x, y, width, height } = run.rect;
-  const upward = run.vertical && Math.round(run.angle / 90) % 4 === 3;
-  const start = run.rtl !== upward ? 1 - to : from;
+  const start = runsBackwards(run) ? 1 - to : from;
   return run.vertical
     ? { x, y: y + height * start, width, height: height * (to - from) }
     : { x: x + width * start, y, width: width * (to - from), height };
 }
 
 /**
- * Box of every grapheme interval [offsets[i], offsets[i+1]]: placed with the PDF's own font when it
- * is known, otherwise measured in the live text layer, otherwise spread evenly.
+ * Box of every grapheme interval [offsets[i], offsets[i+1]]: placed by the PDF's own letter widths
+ * when they are known, otherwise measured in the live text layer, otherwise spread evenly.
  * Caches `run.graphemeRects` only when every grapheme measured cleanly (or headless), so a partial
  * 0×0 transient measurement never becomes permanent.
  */
@@ -203,12 +245,15 @@ export function ensureGraphemeRects(
   const offsets = (run.graphemeOffsets ??= graphemeOffsets(run.text));
   const count = Math.max(0, offsets.length - 1);
   // The live span of a hanging glyph sits above the ink that `run.rect` already covers.
-  const live = node?.isConnected && !run.hanging ? node : null;
+  // One that the host has cut up in place no longer holds the run.
+  const live = node?.isConnected && !run.hanging && node.length >= run.text.length ? node : null;
   const cached = run.graphemeRects?.length === count ? run.graphemeRects : null;
   if (cached && !(run.awaitsFont && live)) return { offsets, rects: cached };
 
-  const font = run.font && live ? loadedFont(live.ownerDocument, run.font.name) : null;
-  if (cached && !font) return { offsets, rects: cached };
+  const letters = offsets.slice(0, count).map((offset, i) => run.text.slice(offset, offsets[i + 1]));
+  const known = run.font && !run.hanging ? knownWidths(run.font, letters) : null;
+  const face = !known && run.font && live ? loadedFont(live.ownerDocument, run.font.name) : null;
+  if (cached && !known && !face) return { offsets, rects: cached };
 
   const frame = frameBounds && frameBounds.width > 0 && frameBounds.height > 0 ? frameBounds : null;
   const range = live && frame ? live.ownerDocument.createRange() : null;
@@ -224,11 +269,10 @@ export function ensureGraphemeRects(
   };
 
   let rects: NormalizedRect[];
-  if (font) {
+  if (known || face) {
     const { name, widthEm } = run.font!;
-    const letters = offsets.slice(0, count).map((offset, i) => run.text.slice(offset, offsets[i + 1]));
     const widths = letters.map((letter, i) => {
-      const width = letterWidth(live!.ownerDocument, font, name, letter);
+      const width = known ? known[i] : letterWidth(live!.ownerDocument, face!, name, letter);
       if (width !== null || !letter.trim()) return width ?? 0;
       // Not in the font under this character: the stand-in's width is the best guess
       const box = measure(i);
@@ -241,9 +285,9 @@ export function ensureGraphemeRects(
     rects = Array.from({ length: count }, (_, i) => measure(i) ?? runPart(run, i / count, (i + 1) / count));
   }
 
-  if (allMeasured && (range || font || !live)) {
+  if (allMeasured && (range || known || face || !live)) {
     run.graphemeRects = rects;
-    run.awaitsFont = Boolean(run.font && !font);
+    run.awaitsFont = Boolean(run.font && !known && !face);
   }
   return { offsets, rects };
 }

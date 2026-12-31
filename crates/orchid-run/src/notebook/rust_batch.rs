@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::{Condvar, Mutex};
 
 use super::output::{Budget, CellOutput, CellStatus};
+use super::rust_package;
 use super::rust_source::{self, RustCellKind};
 use crate::cargo_manifest::{CargoManifest, Dependency, crate_manifest};
 use crate::run::{OUTPUT_LIMIT, find_program};
@@ -43,6 +44,8 @@ const MAX_CACHE_ENTRIES: usize = 4096;
 
 /// How long unused `rust-env-deps` build caches stay on disk before pruning.
 const ENV_DEPS_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The file whose age is a `rust-env-deps` build cache's.
+pub(super) const ENV_DEPS_STAMP: &str = "externs.json";
 /// Maximum number of `rust-env-deps` build caches kept on disk.
 const ENV_DEPS_MAX_KEPT: usize = 16;
 
@@ -291,7 +294,7 @@ impl RustEnv {
         key_input.extend_from_slice(rustc.as_os_str().as_encoded_bytes());
         let key = orchid_api::hash::fnv1a_64_hex(&key_input);
         let cache_dir = cache_root.join(&key);
-        let stamp = cache_dir.join("externs.json");
+        let stamp = cache_dir.join(ENV_DEPS_STAMP);
 
         if let Ok(text) = std::fs::read_to_string(&stamp)
             && let Ok(cached) = serde_json::from_str::<CachedExterns>(&text)
@@ -343,7 +346,7 @@ impl RustEnv {
 }
 
 /// Remove stale or excess `rust-env-deps/` build caches during housekeeping.
-pub(super) fn prune_env_deps(cache_root: &Path) {
+pub(super) fn prune_env_deps(cache_root: &Path, stamp: &str) {
     let Ok(entries) = std::fs::read_dir(cache_root) else {
         return;
     };
@@ -354,7 +357,7 @@ pub(super) fn prune_env_deps(cache_root: &Path) {
         if !path.is_dir() {
             continue;
         }
-        let stamp = path.join("externs.json");
+        let stamp = path.join(stamp);
         let mtime = std::fs::metadata(&stamp)
             .or_else(|_| entry.metadata())
             .and_then(|m| m.modified())
@@ -556,6 +559,7 @@ pub(super) fn split_candidates(
     codes: &[String],
     evcxr_defined: &HashSet<String>,
     env_crates: &HashSet<String>,
+    packages: &[String],
 ) -> (Vec<Candidate>, Vec<String>) {
     let mut bodies = Vec::with_capacity(codes.len());
     let mut kinds = Vec::with_capacity(codes.len());
@@ -567,7 +571,12 @@ pub(super) fn split_candidates(
             bodies.push(String::new());
             continue;
         };
-        let (kind, env) = match rust_source::classify_rust_cell(body, env_crates) {
+        // One using a `%%package` needs evcxr, which is told where that is.
+        let package = packages.iter().any(|p| rust_package::mentions(body, p));
+        let (kind, env) = match (!package)
+            .then(|| rust_source::classify_rust_cell(body, env_crates))
+            .flatten()
+        {
             Some((k, env)) => (Some(k), env),
             None => (None, false),
         };
@@ -1579,21 +1588,33 @@ fn compile_batch(
     })
 }
 
-/// Run `binary` in `work` to its end; None if it was cancelled first or
+/// A program to run, in `folder`.
+pub(super) struct Program<'a> {
+    pub binary: &'a Path,
+    pub args: &'a [&'a OsStr],
+    pub folder: &'a Path,
+    /// Set over Orchid's own environment.
+    pub env: Option<&'a HashMap<String, String>>,
+    pub path_env: Option<&'a OsStr>,
+}
+
+/// Run `program` to its end; None if it was cancelled first or
 /// took longer than `limit`, which ends it and what it started.
-async fn run_program(
-    binary: &Path,
-    args: &[&OsStr],
-    work: &Path,
+pub(super) async fn run_program(
+    program: Program<'_>,
     limit: Duration,
     cancel: &AtomicBool,
 ) -> std::io::Result<Option<std::process::Output>> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let mut cmd = tokio::process::Command::new(binary);
-    cmd.args(args)
-        .current_dir(work)
+    let mut cmd = tokio::process::Command::new(program.binary);
+    if let Some(path) = program.path_env {
+        cmd.env("PATH", path);
+    }
+    cmd.args(program.args)
+        .envs(program.env.into_iter().flatten())
+        .current_dir(program.folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1638,7 +1659,19 @@ async fn preexec_batch_worker(
     let mut args = vec![OsStr::new("--batch"), io_dir.as_os_str()];
     args.extend(ids.iter().map(OsStr::new));
     let limit = PREEXEC_TIMEOUT * slice.len().clamp(1, 6) as u32;
-    let Ok(Some(done)) = run_program(&binary, &args, &work, limit, &cancel).await else {
+    let Ok(Some(done)) = run_program(
+        Program {
+            binary: &binary,
+            args: &args,
+            folder: &work,
+            env: None,
+            path_env: None,
+        },
+        limit,
+        &cancel,
+    )
+    .await
+    else {
         return Vec::new();
     };
 
@@ -1685,7 +1718,18 @@ async fn preexec_cell(
 ) -> (usize, Option<PreexecOutput>) {
     let started = Instant::now();
     let idx = idx.to_string();
-    let done = run_program(&binary, &[idx.as_ref()], &work, PREEXEC_TIMEOUT, &cancel).await;
+    let done = run_program(
+        Program {
+            binary: &binary,
+            args: &[idx.as_ref()],
+            folder: &work,
+            env: None,
+            path_env: None,
+        },
+        PREEXEC_TIMEOUT,
+        &cancel,
+    )
+    .await;
     let done = done.ok().flatten().map(|output| PreexecOutput {
         ok: output.status.success(),
         stdout: output.stdout,
@@ -1861,29 +1905,29 @@ pub(super) async fn prepare(
 }
 
 #[derive(serde::Deserialize)]
-struct RustcDiagnostic {
-    level: String,
-    message: String,
+pub(super) struct RustcDiagnostic {
+    pub level: String,
+    pub message: String,
     code: Option<RustcCode>,
-    rendered: Option<String>,
+    pub rendered: Option<String>,
     #[serde(default)]
-    spans: Vec<RustcSpan>,
+    pub spans: Vec<RustcSpan>,
 }
 
 #[derive(serde::Deserialize)]
-struct RustcCode {
+pub(super) struct RustcCode {
     code: String,
 }
 
 #[derive(serde::Deserialize)]
-struct RustcSpan {
+pub(super) struct RustcSpan {
     file_name: String,
     #[serde(default)]
     expansion: Option<Box<RustcExpansion>>,
 }
 
 #[derive(serde::Deserialize)]
-struct RustcExpansion {
+pub(super) struct RustcExpansion {
     span: RustcSpan,
 }
 
@@ -1967,14 +2011,21 @@ fn shift_rendered_lines(rendered: &str, delta: usize) -> String {
 }
 
 fn make_error_output(diag: &RustcDiagnostic, src_str: &str, line_shift: usize) -> CellOutput {
+    let rendered = diag.rendered.as_deref().unwrap_or_default();
+    error_output(
+        diag,
+        &shift_rendered_lines(&rendered.replace(src_str, "main.rs"), line_shift),
+    )
+}
+
+/// The error `diag`, drawn as `rendered`.
+pub(super) fn error_output(diag: &RustcDiagnostic, rendered: &str) -> CellOutput {
     let name = diag
         .code
         .as_ref()
         .map(|c| format!("error[{}]", c.code))
         .unwrap_or_else(|| "Error".into());
-    let rendered = diag.rendered.as_deref().unwrap_or_default();
-    let cleaned = shift_rendered_lines(&rendered.replace(src_str, "main.rs"), line_shift);
-    let traceback: Vec<String> = cleaned
+    let traceback: Vec<String> = rendered
         .trim_end_matches('\n')
         .lines()
         .map(str::to_owned)
@@ -2123,7 +2174,19 @@ pub(super) async fn execute_bundled(
     let started = Instant::now();
     let idx = cell.idx.to_string();
     let binary = &cell.bundle.binary;
-    let done = match run_program(binary, &[idx.as_ref()], work, Duration::MAX, cancel).await {
+    let done = match run_program(
+        Program {
+            binary,
+            args: &[idx.as_ref()],
+            folder: work,
+            env: None,
+            path_env: None,
+        },
+        Duration::MAX,
+        cancel,
+    )
+    .await
+    {
         Ok(Some(done)) => done,
         Ok(None) => return CellStatus::Stopped,
         Err(e) => {
@@ -2153,16 +2216,27 @@ fn format_bundle_panic(
     line_count: usize,
     count: u32,
 ) -> Option<CellOutput> {
+    format_panic(stderr, |first| match super::session::panic_place(first) {
+        Some((_, line)) if line > line_offset && line - line_offset <= line_count => {
+            Some(format!("Cell In[{count}], line {}", line - line_offset))
+        }
+        _ => None,
+    })
+}
+
+/// A program's panic in `stderr`; `place` says where, from its first line.
+pub(super) fn format_panic(
+    stderr: &str,
+    place: impl Fn(&str) -> Option<String>,
+) -> Option<CellOutput> {
     let mut lines = stderr.lines();
     let first = lines.find(|l| !l.is_empty())?;
     if !super::magic::is_panic_line(first) {
         return None;
     }
-    let header = match super::session::panic_place(first) {
-        Some((_, line)) if line > line_offset && line - line_offset <= line_count => {
-            format!("panicked at Cell In[{count}], line {}:", line - line_offset)
-        }
-        _ => "panicked:".to_string(),
+    let header = match place(first) {
+        Some(at) => format!("panicked at {at}:"),
+        None => "panicked:".to_string(),
     };
     let mut traceback = vec![header];
     let mut message = Vec::new();
@@ -2211,7 +2285,7 @@ mod tests {
             .set_modified(ancient)
             .unwrap();
         std::fs::write(fresh_dir.join("externs.json"), "{}").unwrap();
-        prune_env_deps(tmp.path());
+        prune_env_deps(tmp.path(), ENV_DEPS_STAMP);
         assert!(!old_dir.exists());
         assert!(fresh_dir.exists());
     }
@@ -2223,7 +2297,7 @@ mod tests {
                 "use std::collections::HashMap;\nlet m: HashMap<i32, i32> = HashMap::new();\nassert!(m.is_empty());".to_string(),
                 user.to_string(),
             ];
-            split_candidates(&codes, &HashSet::new(), &HashSet::new())
+            split_candidates(&codes, &HashSet::new(), &HashSet::new(), &[])
                 .0
                 .len()
         };
@@ -2250,7 +2324,7 @@ mod tests {
             "// just a comment".to_string(),
             "1 + 2".to_string(),
         ];
-        let (standalone, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new());
+        let (standalone, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new(), &[]);
         assert_eq!(standalone.len(), 5);
         assert_eq!(rest.len(), 5);
     }
@@ -2280,7 +2354,7 @@ mod tests {
             stmt_code.clone(),
             noop_code.clone(),
         ];
-        let (cands, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new());
+        let (cands, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new(), &[]);
         assert!(rest.is_empty());
         let cache = Arc::new(Mutex::new(RustBatchCache::default()));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2385,7 +2459,7 @@ mod tests {
         ));
 
         // Second prepare hits in-memory cache for all cells.
-        let (cands2, _) = split_candidates(&codes, &HashSet::new(), &HashSet::new());
+        let (cands2, _) = split_candidates(&codes, &HashSet::new(), &HashSet::new(), &[]);
         let mut batch2 = prepare(
             work,
             RustEnv::discover(tmp.path()),
@@ -2426,7 +2500,7 @@ mod tests {
             "fn main() { println!(\"d\"); }".to_string(),
             "fn main() { println!(\"e\"); }".to_string(),
         ];
-        let (cands, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new());
+        let (cands, rest) = split_candidates(&codes, &HashSet::new(), &HashSet::new(), &[]);
         assert!(rest.is_empty());
         let cache = Arc::new(Mutex::new(RustBatchCache::default()));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2462,6 +2536,7 @@ mod tests {
             &[def_cell.clone(), main_using.clone(), main_plain.clone()],
             &HashSet::new(),
             &HashSet::new(),
+            &[],
         );
         assert!(rest.contains(&def_cell));
         assert!(rest.contains(&main_using));

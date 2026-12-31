@@ -120,7 +120,7 @@ const theme = EditorView.baseTheme({
     zIndex: "6",
     pointerEvents: "none",
     fontFamily: "var(--font-ui)",
-    fontSize: "calc(13.5px * var(--ui-scale, 1))",
+    fontSize: "calc(var(--type-md) * var(--ui-scale))",
     fontWeight: "500",
     lineHeight: "1.4",
     fontVariantNumeric: "tabular-nums",

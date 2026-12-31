@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDemo, tree } from "./helpers";
+import { oddWidthsPdf, openDemo, tree } from "./helpers";
 
 /** Add a file to the mock vault and open it from the tree. */
 async function openFile(page: import("@playwright/test").Page, path: string, text: string) {
@@ -86,4 +86,24 @@ test("a preview keeps the pages near the view drawn, and fewer once it settles",
   await show(1);
   await expect(canvas(1)).toBeAttached();
   await expect(pages.first().getByText("Page 1 words")).toBeAttached();
+});
+
+test("a preview pdf.js draws (Linux) selects by the printed letters", async ({ page }) => {
+  await openDemo(page);
+  await page.evaluate((bytes) => {
+    const mock = window.__orchidMock!;
+    const typeset = mock.typeset.bind(mock);
+    mock.typeset = async (...asked) => ({ ...(await typeset(...asked)), pdf: Uint8Array.from(bytes) });
+  }, oddWidthsPdf());
+  await openFile(page, "odd.typ", "iiii mmmm iiii");
+  const line = page.getByRole("region", { name: "Preview" }).locator(".textLayer span[role=presentation]");
+  await expect(line).toHaveText("iiii mmmm iiii");
+  const box = (await line.boundingBox())!;
+  const at = (letters: number) => box.x + (box.width * letters) / 9000;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(at(3900) + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(at(5100) - 1, y, { steps: 5 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => document.getSelection()!.toString())).toBe("mmmm");
 });

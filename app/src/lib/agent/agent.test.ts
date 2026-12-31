@@ -3,7 +3,7 @@ import { choices } from "./acp";
 import { MockBackend } from "../ipc/mock";
 import { Documents } from "../state/documents.svelte";
 import {
-  CATALOG_VERSION, DEFAULT_MODELS, freshSettings, DEVIN, loadSettings, OPENCODE, modelKey, parseModelKey, pickModel, saveSettings, splitCommand,
+  agentsOn, CATALOG_VERSION, CLAUDE, DEFAULT_MODELS, freshSettings, DEVIN, loadSettings, OPENCODE, modelKey, parseModelKey, pickModel, saveSettings, splitCommand,
 } from "./agents";
 import { compactDiff, unifiedDiff } from "./diff";
 import { AgentFiles } from "./files";
@@ -447,6 +447,26 @@ describe("agents", () => {
     expect(JSON.parse(DEVIN.files!("swe-2-flash-medium")["devin.json"])).toMatchObject({ agent: { model: "swe-2-flash-medium" } });
   });
 
+  test("Claude offers the newest version of each family", () => {
+    const m = (value: string, name: string) => ({ value, name });
+    const offered = CLAUDE.offers([
+      m("default", "Default (recommended)"), m("claude-opus-5-5", "Opus 5.5"), m("opus", "Opus 5.6"), m("claude-opus-5", "Opus 5"),
+      m("sonnet", "Sonnet 5.10"), m("claude-sonnet-5-9", "Sonnet 5.9"), m("haiku", "Haiku 5.5"), m("claude-haiku-4-5", "Haiku 4.5"),
+    ]);
+    expect(offered.map((c) => c.name)).toEqual(["Opus 5.6", "Sonnet 5.10", "Haiku 5.5"]);
+    expect(CLAUDE.offers(offered)).toEqual(offered);
+  });
+
+  test("agents turned off are remembered, and never all of them", () => {
+    const storage = memoryStorage();
+    saveSettings(storage, { ...freshSettings(), off: ["claude"] });
+    const settings = loadSettings(storage);
+    expect(settings.off).toEqual(["claude"]);
+    const all = agentsOn({});
+    expect(agentsOn(settings)).toEqual(all.filter((a) => a.id !== "claude"));
+    expect(agentsOn({ off: all.map((a) => a.id) })).toEqual(all);
+  });
+
   test("opencode offers both free catalogs except Ember 1.1", () => {
     const free = [
       { value: "opencode/big-pickle", name: "OpenCode / Big Pickle" },
@@ -761,6 +781,8 @@ describe("code colours", () => {
     expect(lines![2].find((s) => s.text === "42")?.cls).toMatch(/\S/);
     expect(await highlightCode("x", "no-such-language")).toBeNull();
     expect(await highlightCode("x", "")).toBeNull();
+    // Not LaTeX, whose alias `tex` is in the word.
+    for (const plain of ["text", "txt", "plaintext"]) expect(await highlightCode("$ cargo run 3", plain), plain).toBeNull();
   });
 
   test("Python's built-in names are marked, as in a note", async () => {
@@ -792,6 +814,10 @@ describe("code colours", () => {
     expect((await spanFor("print(1)", "{python, echo=FALSE}", "print"))?.cls).toContain("cm-builtin");
     expect((await spanFor("return(1)", "{r}", "return"))?.cls).toMatch(/\S/);
     expect((await spanFor("%%error\nfn main() {}", "rust", "%%error"))?.cls).toContain("cm-magic");
+    const pack = (await highlightCode("%%package p\n-- lib.rs --\nfn main() {}\n-- a.txt --\nfn", "rust"))!;
+    expect(pack[1]).toEqual([{ text: "-- lib.rs --", cls: "cm-magic" }]);
+    expect(pack[2][0].cls).toMatch(/\S/);
+    expect(pack[4]).toEqual([{ text: "fn", cls: "" }]);
     const foreign = (await highlightCode("%%writefile foo.rs\nfn main() {}", "python"))!.flat();
     expect(foreign.find((s) => s.text === "%%writefile")?.cls).toContain("cm-magic");
     expect(foreign.find((s) => s.text.includes("fn"))?.cls ?? "").toBe("");
@@ -804,17 +830,17 @@ describe("code colours", () => {
     expect(colourOf("diff", diff.find((s) => s.text === "-old")!.cls)).toBe("var(--danger)");
     expect(colourOf("diff", diff.find((s) => s.text === "+new")!.cls)).toBe("var(--success)");
 
-    expect(colourOf("Shell", (await spanFor("echo hi", "sh", "echo"))!.cls)).toBe("var(--code-keyword)");
-    expect(colourOf("Zig", (await spanFor('const s = @import("std");', "zig", "@import"))!.cls)).toBe("var(--code-keyword)");
-    expect(colourOf("Stan", (await spanFor("model { y ~ normal(0, 1); }", "stan", "normal"))!.cls)).toBe("var(--code-keyword)");
+    expect(colourOf("Shell", (await spanFor("echo hi", "sh", "echo"))!.cls)).toBe("var(--code-function)");
+    expect(colourOf("Zig", (await spanFor('const s = @import("std");', "zig", "@import"))!.cls)).toBe("var(--code-function)");
+    expect(colourOf("Stan", (await spanFor("model { y ~ normal(0, 1); }", "stan", "normal"))!.cls)).toBe("var(--code-function)");
 
     expect(colourOf("Lean", (await spanFor("theorem add_zero (n : Nat) := n", "lean", "add_zero"))!.cls)).toBe("var(--code-function)");
     expect(colourOf("Typst", (await spanFor("= Title\n#let total = 3", "typst", "= Title"))!.cls)).toBe("var(--h1)");
     expect(colourOf("Typst", (await spanFor("= Title\n#let total = 3", "typst", "total"))!.cls)).toBe("var(--code-function)");
     expect(colourOf("Ruby", (await spanFor("def greet(name)\nend", "ruby", "greet"))!.cls)).toBe("var(--code-function)");
     expect(colourOf("Julia", (await spanFor("function f(x)\nend", "julia", "f"))!.cls)).toBe("var(--code-function)");
-    expect(colourOf("C#", (await spanFor("class Foo {}", "csharp", "Foo"))!.cls)).toBe("var(--code-function)");
-    expect(colourOf("CMake", (await spanFor("project(foo)", "cmake", "project"))!.cls)).toBe("var(--code-function)");
+    expect(colourOf("C#", (await spanFor("class Foo {}", "csharp", "Foo"))!.cls)).toBe("var(--code-type, var(--code-property))");
+    expect(colourOf("CMake", (await spanFor("project(foo)", "cmake", "project"))!.cls)).toBe("var(--code-keyword)");
     expect(colourOf("Markdown", (await spanFor("# H1\n**bold** `code`", "markdown", " H1"))!.cls)).toBe("var(--h1)");
     expect(colourOf("Markdown", (await spanFor("# H1\n**bold** `code`", "markdown", "bold"))!.cls)).toBe("var(--md-bold)");
     expect(colourOf("Markdown", (await spanFor("# H1\n**bold** `code`", "markdown", "code"))!.cls)).toBe("var(--code-string)");
@@ -910,13 +936,6 @@ describe("Orchid's own tools in the chat", () => {
     ["mcp__orchid__run_block", { title: "Run code block", kind: "execute" }],
     ["orchid_run_block", { title: "Run code block", kind: "execute" }],
     ["orchid.run_block", { title: "Run code block", kind: "execute" }],
-    ["mcp__orchid__block_output", { title: "Read block output", kind: "read" }],
-    ["mcp__orchid__typeset_errors", { title: "Check it compiles", kind: "read" }],
-    ["mcp__orchid__page_errors", { title: "Check the page", kind: "read" }],
-    ["orchid_search_vault", { title: "Search the vault", kind: "search" }],
-    ["mcp__orchid__read_pdf_pages", { title: "Read PDF pages", kind: "read" }],
-    ["mcp__orchid__open_in_orchid", { title: "Open in Orchid", kind: "other" }],
-    ["mcp__orchid__audit_textbook_note", { title: "Check textbook", kind: "read" }],
   ])("%s reads as what it does", (title, shown) => {
     const items: Item[] = [];
     applyUpdate(items, { sessionUpdate: "tool_call", toolCallId: "1", title, kind: "other", status: "completed" });

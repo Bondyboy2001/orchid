@@ -24,6 +24,35 @@ test("the note header has a button for each view; the current one is pressed", a
   await expect(button("Reading view")).toHaveAttribute("aria-pressed", "false");
 });
 
+test("the note header's Undo and Redo step through its edits, but not in reading view", async ({ page }) => {
+  await openDemo(page);
+  const text = "Some thoughts.\n";
+  await page.evaluate((t) => window.__orchidMock!.externalWrite("Ideas.md", t), text);
+  await openNote(page, "Ideas");
+  const header = page.locator(".view-header");
+  const undo = header.getByRole("button", { name: "Undo", exact: true });
+  const redo = header.getByRole("button", { name: "Redo", exact: true });
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await page.locator(".cm-content").first().click();
+  await page.keyboard.press(DOC_END);
+  await page.keyboard.type("More");
+  await expect.poll(() => fileText(page, "Ideas.md")).toBe(`${text}More`);
+  await reading(page).click();
+  await expect(undo).toBeDisabled();
+  await reading(page).click();
+  await undo.click();
+  await expect.poll(() => fileText(page, "Ideas.md")).toBe(text);
+  await expect(undo).toBeDisabled();
+  await redo.click();
+  await expect.poll(() => fileText(page, "Ideas.md")).toBe(`${text}More`);
+  // Another note has its own history; coming back keeps this one's.
+  await openNote(page, "Welcome");
+  await expect(undo).toBeDisabled();
+  await openNote(page, "Ideas");
+  await expect(undo).toBeEnabled();
+});
+
 test("the book button turns reading view on and off", async ({ page }) => {
   await openDemo(page);
   const text = "# Thoughts\n\nSome thoughts that link back to [[Welcome]].\n";

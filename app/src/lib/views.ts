@@ -62,3 +62,12 @@ const LOADERS: Record<Viewer, () => Promise<unknown>> = {
 
 /** Load `viewer`'s code ahead of a file it draws. */
 export const preloadViewer = (viewer: Viewer): Promise<unknown> => LOADERS[viewer]();
+
+/** Load what opening the file at `path` takes, once it looks like being
+ *  opened (pointed at, or selected in a list): the open is then quick. */
+export function preloadFile(path: string, mode: ViewMode) {
+  const viewer = viewerOf(path, mode);
+  if (!viewer) return;
+  void preloadViewer(viewer).catch(() => {});
+  if (viewer === "editor" && !isMarkdown(path)) void import("./editor/sourceSetup").catch(() => {});
+}

@@ -45,6 +45,18 @@ describe("VaultStore", () => {
     expect([...store.files()].sort()).toEqual(["F/b.md", "a.md", "c.md"]);
   });
 
+  test("a folder's file count takes in its subfolders and follows changes", async () => {
+    const { store } = await opened();
+    expect(store.fileCount("Alpha")).toBe(2);
+    expect(store.fileCount("Alpha/deep")).toBe(1);
+    store.apply({ type: "added", path: "Alpha/deep/pic.png", kind: "attachment" });
+    expect(store.fileCount("Alpha")).toBe(3);
+    store.apply({ type: "removed", path: "Alpha/one.md" });
+    expect(store.fileCount("Alpha")).toBe(2);
+    store.apply({ type: "added", path: "Empty", kind: "folder" });
+    expect(store.fileCount("Empty")).toBe(0);
+  });
+
   test("expanding shows children with depth", async () => {
     const { store } = await opened();
     store.toggle("Alpha");
@@ -246,6 +258,15 @@ describe("VaultStore", () => {
     store.apply({ type: "removed", path: "Alpha/.pdf/book.pdf" });
     expect(store.rows.map((r) => r.path)).not.toContain("Alpha/.pdf/book.pdf");
     expect(store.kind("Alpha/.pdf/book.pdf")).toBeUndefined();
+
+    // A hidden folder deleted takes what was listed in it along, and is listed again once restored.
+    await store.loadCompanionPdf("Alpha/.pdf/book.pdf");
+    store.apply({ type: "removed", path: "Alpha/.pdf" });
+    expect(store.rows.map((r) => r.path)).not.toContain("Alpha/.pdf");
+    expect(store.kind("Alpha/.pdf/book.pdf")).toBeUndefined();
+    expect(store.expandedFolders).not.toContain("Alpha/.pdf");
+    await store.hiddenRestored("Alpha/.pdf");
+    expect(store.rows.map((r) => r.path)).toContain("Alpha/.pdf");
 
     // Toggling off hides them again.
     await store.toggleHidden("Alpha");

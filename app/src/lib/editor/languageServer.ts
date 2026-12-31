@@ -23,6 +23,7 @@ import { plainInsert, WORD_BEFORE } from "./completionMatch";
 import type { KernelNames } from "./codeCompletion";
 import { codeDocs, codeKeywordAt, type Docs } from "./codeDocs";
 import { bracketsFit, isCall, kindOfLsp } from "./completionKinds";
+import { derives, fitting, type RustPlace, rustPlace } from "./rustPlace";
 import { type Signature, splitParams, takesArguments as takesSome, withoutReceiver } from "./signatureLine";
 import { errorRulerSource } from "./errorRuler";
 
@@ -238,7 +239,7 @@ const lspDiagnostics = ViewPlugin.fromClass(
     seq = 0;
     live = true;
     constructor(readonly view: EditorView) {
-      this.schedule(150);
+      this.schedule(0);
     }
     update(u: ViewUpdate) {
       if (u.docChanged) this.schedule(DIAG_DEBOUNCE_MS);
@@ -256,7 +257,7 @@ const lspDiagnostics = ViewPlugin.fromClass(
       if (!plugin) return;
       if (!isRunning(plugin.client)) {
         // Server still booting (e.g. cold ty start): retry shortly once running.
-        this.schedule(500);
+        this.schedule(100);
         return;
       }
       if (!plugin.client.serverCapabilities?.diagnosticProvider) return;
@@ -698,6 +699,18 @@ async function primeRust(backend: Backend, note: string, language: string, wante
   }
 }
 
+/** A Rust name with the path before it (`Shape::Circle`), and the one a
+ *  label starts with (`Shape::Circle(…)`, `Vec<…>`, `doc = …`). */
+const RUST_NAME = /^[\p{L}_][\p{L}\p{N}_]*(?:::[\p{L}_][\p{L}\p{N}_]*)*!?$/u;
+const RUST_LABEL = /^[\p{L}_][\p{L}\p{N}_]*(?:::[\p{L}_][\p{L}\p{N}_]*)*!?(?=$|[(<]| [{=])/u;
+
+/** The place (rustPlace.ts) of the word at `offset` of Rust `text`, and
+ *  where that word starts. */
+function placeAt(text: string, offset: number): { place: RustPlace | null; start: number } {
+  const start = offset - WORD_BEFORE.exec(text.slice(Math.max(0, offset - 200), offset))![0].length;
+  return { place: rustPlace(text.slice(0, start), text.slice(offset, offset + 200)), start };
+}
+
 /** The names `text` (a note's `language` blocks down to the one being
  *  typed in, as one file) has at `offset`, from their language server
  *  (started if need be); null if it has none, or isn't running yet. */
@@ -709,13 +722,19 @@ export async function cellNames(backend: Backend, note: string, language: string
   if (!reply) return null;
   const python = isPython(language);
   const lean = isLean(uri);
+  // Where only some names fit (a `derive`'s brackets), those alone.
+  const { place, start } = canonicalLanguage(language) === "rust" ? placeAt(text, offset) : { place: null, start: offset };
+  const fit = place && fitting(place, reply.items, text.slice(0, start));
+  if (fit && start === offset && !fit.fits.size) return null;
+  const waits = new Set<string>();
+  const kinds = new Map<string, string>();
   const names: string[] = [];
   const calls = new Map<string, boolean>();
   const seen = new Set<string>();
   const minor = new Set<string>();
   const late: string[] = [];
   const imports = new Map<string, string>();
-  for (const item of reply.items) {
+  for (const item of fit?.list ?? reply.items) {
     if (item.deprecated || item.tags?.includes(1)) continue;
     const detail = item.labelDetails?.detail ?? "";
     if (item.additionalTextEdits?.length || NEEDS_IMPORT.test(detail) || NEEDS_IMPORT.test(item.detail ?? "")) {
@@ -728,14 +747,16 @@ export async function cellNames(backend: Backend, note: string, language: string
     // Lua and Swift include parameter lists in the display label.
     // rust-analyzer's filter text runs its search aliases on after the name
     // (`foldinjectfoldl`): then the label has it.
-    const plain = /^[\p{L}_$][\p{L}\p{N}_$]*!?(?=$|\()/u.exec(item.label)?.[0];
+    const plain = (place ? RUST_LABEL : /^[\p{L}_$][\p{L}\p{N}_$]*!?(?=$|\()/u).exec(item.label)?.[0];
     const label = (plain && item.filterText?.startsWith(plain) ? plain : (item.filterText ?? item.label)).trim();
     const name = isCall(item.kind) ? label.split("(", 1)[0]!.trimEnd() : label;
-    if (!/^[\p{L}_$][\p{L}\p{N}_$]*!?$/u.test(name) || seen.has(name)) continue;
+    if (!(place ? RUST_NAME : /^[\p{L}_$][\p{L}\p{N}_$]*!?$/u).test(name) || seen.has(name)) continue;
     const { text: inserted, caret } = insertion(item, reply.list);
     // A keyword's shorthand (`letm` for `let mut`) isn't what it inserts.
     if (item.kind === 14 && !inserted.startsWith(name)) continue;
     seen.add(name);
+    if (fit && !fit.fits.has(item)) waits.add(name);
+    else if (place) kinds.set(name, kindOfLsp(item.kind) ?? "variable");
     const as = /^\s*\(as (\w+)/.exec(detail)?.[1];
     if (as && RUST_MINOR.test(`${as}::${name}`)) minor.add(name);
     else if (as && RUST_LATE.test(`${as}::${name}`)) late.push(name);
@@ -744,7 +765,7 @@ export async function cellNames(backend: Backend, note: string, language: string
     if (/\);?$/.test(inserted) && inserted.includes("(")) calls.set(name, caret <= inserted.lastIndexOf(")"));
     else if (inferCall(item, python)) calls.set(name, takesArguments(item) ?? true);
   }
-  return { names: [...names, ...late, ...minor], calls, variables: null, minor, imports };
+  return { names: [...names, ...late, ...minor], calls, variables: null, minor, imports, ...(fit && { waits, kinds, only: fit.only }) };
 }
 
 /** The lines of `text` (a note's `language` blocks as one file) its
@@ -1183,7 +1204,7 @@ const IDENTIFIER = /[\p{L}\p{N}_$]/u;
 const LEAN_IDENTIFIER = /[\p{L}\p{N}_$'!?₀-₉ₐ-ₜ]/u;
 
 /** The server's names at the caret, best first (its order), each once. */
-export async function complete(cx: CompletionContext): Promise<CompletionResult | null> {
+export async function complete(cx: CompletionContext, unprompted = false): Promise<CompletionResult | null> {
   const plugin = cx.view && LSPPlugin.get(cx.view);
   const provider = plugin?.client.serverCapabilities?.completionProvider;
   if (!plugin || !provider) return null;
@@ -1191,7 +1212,9 @@ export async function complete(cx: CompletionContext): Promise<CompletionResult 
   const lean = isLean(plugin.uri);
   const before = cx.state.sliceDoc(cx.pos - 1, cx.pos);
   const trigger = !!before && !!provider.triggerCharacters?.includes(before);
-  if (!cx.explicit && !trigger && !(lean ? LEAN_IDENTIFIER : IDENTIFIER).test(before)) return null;
+  const rust = /\.rs$/i.test(plugin.uri);
+  const { place, start } = rust ? placeAt(cx.state.doc.toString(), cx.pos) : { place: null, start: cx.pos };
+  if (!cx.explicit && !trigger && !place && !unprompted && !(lean ? LEAN_IDENTIFIER : IDENTIFIER).test(before)) return null;
   client.sync();
   const params: lsp.CompletionParams = {
     textDocument: { uri: plugin.uri },
@@ -1200,15 +1223,22 @@ export async function complete(cx: CompletionContext): Promise<CompletionResult 
   };
   cx.addEventListener("abort", () => client.cancelRequest(params));
   const found = await completions(client, params);
-  if (!found || cx.aborted) return null;
+  if (cx.aborted) return null;
+  if (place?.kind === "derive") return deriveList(place, found?.items ?? [], start);
+  if (!found) return null;
   const { list } = found;
+  const fit = place && fitting(place, found.items, cx.state.sliceDoc(0, start));
+  // Before a letter is typed, what fits alone; after, all there is.
+  const items = fit ? (start === cx.pos ? [...fit.fits] : fit.list) : found.items;
+  if (!items.length) return null;
   const from = startOf(cx, plugin, list);
   const base = cx.state.doc;
   const resolves = !!provider.resolveProvider;
   const seen = new Set<string>();
   const options: Completion[] = [];
-  const language = isLean(plugin.uri) ? "lean" : /\.pyi?$/i.test(plugin.uri) ? "python" : /\.rs$/i.test(plugin.uri) ? "rust" : "other";
-  for (const item of found.items) {
+  const language = isLean(plugin.uri) ? "lean" : /\.pyi?$/i.test(plugin.uri) ? "python" : rust ? "rust" : "other";
+  for (const found of items) {
+    const item = place?.kind === "attribute" ? withoutPlaceholders(found) : found;
     const shown = item.label.replace(/^[\s•]+/, "");
     if (!shown || seen.has(shown)) continue;
     seen.add(shown);
@@ -1229,8 +1259,26 @@ export async function complete(cx: CompletionContext): Promise<CompletionResult 
   return {
     from,
     options,
-    validFor: list.isIncomplete ? undefined : lean ? /^[\p{L}\p{N}_$'!?₀-₉ₐ-ₜ]*$/u : /^[\p{L}\p{N}_$]*$/u,
+    validFor: list.isIncomplete || (fit && items.length < fit.list.length) ? undefined : lean ? /^[\p{L}\p{N}_$'!?₀-₉ₐ-ₜ]*$/u : /^[\p{L}\p{N}_$]*$/u,
   };
+}
+
+/** `item` without its placeholders' text: `derive(${0:Debug})` leaves the
+ *  brackets empty, for the list to open in them. */
+function withoutPlaceholders(item: lsp.CompletionItem): lsp.CompletionItem {
+  const bare = (text: string) => text.replace(/\$\{(\d+):[^{}]*\}/g, "$$$1");
+  return {
+    ...item,
+    ...(item.textEdit && { textEdit: { ...item.textEdit, newText: bare(item.textEdit.newText) } }),
+    ...(item.insertText !== undefined && { insertText: bare(item.insertText) }),
+  };
+}
+
+/** What a `derive`'s brackets still take, from `from`. */
+function deriveList(place: RustPlace, items: readonly lsp.CompletionItem[], from: number): CompletionResult {
+  const others = items.filter((item) => item.kind === 3 && RUST_NAME.test(item.label)).map((item) => item.label);
+  const options = Array.from(derives(place.given, others), ([label, apply]): Completion => ({ label, type: "class", apply }));
+  return { from, options, validFor: /^\w*$/ };
 }
 
 /** Where the names start: where the server's edit does, else the word's start. */

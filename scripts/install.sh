@@ -21,7 +21,7 @@ fi
 # once so unchanged UI skips both typecheck and vite build during Rust-only edits,
 # and when UI did change, run typecheck in parallel with `vite build`.
 mkdir -p target
-frontend_sum=$(find app/src app/public app/index.html app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts packages/shared packages/textglide bun.lock \
+frontend_sum=$(find app/src app/public app/index.html app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts app/playwright.config.ts app/test-queue.ts app/perf.ts app/e2e packages/shared packages/textglide bun.lock \
   \( -name node_modules -o -name dist -o -name .svelte-check -o -name '.DS_Store' \) -prune -o -type f -print0 2>/dev/null |
   xargs -0 sha256sum | LC_ALL=C sort | sha256sum | awk '{print $1}')
 frontend_dist_stamp="target/orchid-app-dist.sha"
@@ -47,7 +47,7 @@ if [ ! -s app/dist/index.html ] || [ ! -s "$frontend_dist_stamp" ] || [ "$(cat "
     exit 1
   fi
   rm -f "$check_log" "$build_ui_log"
-  frontend_sum_after=$(find app/src app/public app/index.html app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts packages/shared packages/textglide bun.lock \
+  frontend_sum_after=$(find app/src app/public app/index.html app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts app/playwright.config.ts app/test-queue.ts app/perf.ts app/e2e packages/shared packages/textglide bun.lock \
     \( -name node_modules -o -name dist -o -name .svelte-check -o -name '.DS_Store' \) -prune -o -type f -print0 2>/dev/null |
     xargs -0 sha256sum | LC_ALL=C sort | sha256sum | awk '{print $1}')
   if [ "$frontend_sum_after" = "$frontend_sum" ]; then

@@ -23,7 +23,7 @@
 
   <div class="diag-section">
     <div class="diag-section-head">
-      <h3 class="diag-section-title">Notebook Kernels</h3>
+      <h3 class="diag-section-title">Notebook kernels</h3>
       <span class="diag-count">{kernelsFound}/{kernels.length} installed</span>
     </div>
     <ul class="tool-list" aria-label="Notebook kernels">
@@ -50,7 +50,7 @@
 
   <div class="diag-section">
     <div class="diag-section-head">
-      <h3 class="diag-section-title">Compiled &amp; Export</h3>
+      <h3 class="diag-section-title">Compiled &amp; export</h3>
       <span class="diag-count">{compilersFound}/{compilers.length} installed</span>
     </div>
     <ul class="tool-list" aria-label="Compiled and export toolchains">
@@ -75,7 +75,7 @@
 
   <div class="diag-section">
     <div class="diag-section-head">
-      <h3 class="diag-section-title">Scripting &amp; Documents</h3>
+      <h3 class="diag-section-title">Scripting &amp; documents</h3>
       <span class="diag-count">{scriptingFound}/{scripting.length} installed</span>
     </div>
     <ul class="tool-list" aria-label="Scripting and document tools">
@@ -98,18 +98,17 @@
     </ul>
   </div>
 {:else}
-  <p class="diag-empty">Diagnostics are unavailable in this environment.</p>
+  <p class="diag-empty">Diagnostics are unavailable in this environment</p>
 {/if}
 
 <style>
   .diag-empty {
     margin: 12px 0 0;
-    font-size: 13.5px;
     color: var(--fg-muted);
   }
   .diag-ver {
     margin: 0 0 14px;
-    font-size: 13px;
+    font-size: var(--type-md);
     color: var(--fg-muted);
     font-family: var(--font-mono);
   }
@@ -125,15 +124,14 @@
   }
   .diag-section-title {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--type-md);
     font-weight: 600;
     color: var(--fg-muted);
-    letter-spacing: 0.01em;
   }
   .diag-count {
-    font-size: 12px;
+    font-size: var(--type-md);
     color: var(--fg-faint);
-    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
   .tool-list {
     list-style: none;
@@ -175,17 +173,16 @@
     flex-wrap: wrap;
   }
   .tool-name {
-    font-size: 13.5px;
-    font-weight: 560;
+    font-weight: 600;
   }
   .tool-cmd {
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: var(--type-sm);
     color: var(--fg-faint);
   }
   .tool-sub {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: var(--type-sm);
     color: var(--fg-muted);
     overflow: hidden;
     text-overflow: ellipsis;

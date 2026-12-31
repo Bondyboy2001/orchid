@@ -80,7 +80,7 @@
   }
   li button.active {
     background: var(--accent-soft);
-    color: var(--h1);
+    color: var(--on-soft);
     font-weight: 600;
   }
   /* The row the keyboard is on. */

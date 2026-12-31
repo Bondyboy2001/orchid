@@ -46,6 +46,11 @@ export function base(view: EditorView) {
   return { left: rect.left - view.scrollDOM.scrollLeft * view.scaleX, top: rect.top - view.scrollDOM.scrollTop * view.scaleY };
 }
 
+/** How far a code line's box stands in from the line's own edges, in pixels:
+ *  in a callout, whose tint shows beside it (theme.ts). */
+export const codeSide = (line: HTMLElement) =>
+  line.classList.contains("cm-callout") ? parseFloat(getComputedStyle(line).borderLeftWidth) || 0 : 0;
+
 /** The line element showing `pos`, if it's drawn. */
 export function lineElement(view: EditorView, pos: number): HTMLElement | null {
   const { node } = view.domAtPos(pos);

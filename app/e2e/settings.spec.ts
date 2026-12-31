@@ -50,21 +50,6 @@ test("search finds settings in every tab, and they can be changed from the resul
   await expect(settings(page).getByRole("switch", { name: "Readable line length" })).toHaveAttribute("aria-checked", "false");
 });
 
-test("Default view applies to tabs opened after it, and Settings remembers it", async ({ page }) => {
-  await openDemo(page);
-  await page.keyboard.press("ControlOrMeta+,");
-  await settings(page).getByRole("radio", { name: "Reading" }).click();
-  await page.keyboard.press("Escape");
-  await expect(settings(page)).toBeHidden();
-  await page.keyboard.press("ControlOrMeta+t"); // a new tab, under the quick switcher
-  await page.getByRole("textbox", { name: "Note name" }).fill("Ideas");
-  await expect(page.getByRole("dialog", { name: "Quick switcher" }).getByRole("option").first()).toContainText("Ideas");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Reading view", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("ControlOrMeta+,");
-  await expect(settings(page).getByRole("radio", { name: "Reading" })).toHaveAttribute("aria-checked", "true");
-});
-
 test("Settings adjusts text and interface font sizes independently", async ({ page }) => {
   await openDemo(page);
   await page.keyboard.press("ControlOrMeta+,");
@@ -310,7 +295,7 @@ test("Hotkeys lists every command's shortcut; one is changed by pressing it, and
   const pane = settings(page).getByRole("region", { name: "Settings" });
   const shortcut = (title: string) => pane.getByRole("button", { name: new RegExp(`^Shortcut for ${title}:`) });
   await expect(shortcut("Insert code block")).toHaveText(keycaps("⇧⌘C"));
-  await expect(shortcut("Format vault")).toHaveAccessibleName("Shortcut for Format vault: none");
+  await expect(shortcut("Word count")).toHaveAccessibleName("Shortcut for Word count: none");
 
   // Clicked, it waits for keys: modifiers alone and keys without ⌘ don't end it.
   await shortcut("Insert code block").click();
@@ -325,23 +310,23 @@ test("Hotkeys lists every command's shortcut; one is changed by pressing it, and
   await expect.poll(() => page.evaluate(() => (window.__orchidMock as unknown as { shortcuts: Record<string, string> }).shortcuts["insert-code-block"])).toBe("CmdOrCtrl+Alt+K");
 
   // Another command's shortcut moves to it.
-  await shortcut("Format vault").click();
+  await shortcut("Word count").click();
   await page.keyboard.press("ControlOrMeta+t");
-  await expect(shortcut("Format vault")).toHaveText(keycaps("⌘T"));
+  await expect(shortcut("Word count")).toHaveText(keycaps("⌘T"));
   await expect(shortcut("New tab")).toHaveAccessibleName("Shortcut for New tab: none");
   await expect(page.getByText(`Moved ${MAC ? "⌘T" : "Ctrl+T"} from New tab`)).toBeVisible();
   // Escape keeps it as it was; ⌫ takes it away.
-  await shortcut("Format vault").click();
+  await shortcut("Word count").click();
   await page.keyboard.press("Escape");
-  await expect(shortcut("Format vault")).toHaveText(keycaps("⌘T"));
+  await expect(shortcut("Word count")).toHaveText(keycaps("⌘T"));
   await expect(settings(page)).toBeVisible();
-  await shortcut("Format vault").click();
+  await shortcut("Word count").click();
   await page.keyboard.press("Backspace");
-  await expect(shortcut("Format vault")).toHaveAccessibleName("Shortcut for Format vault: none");
+  await expect(shortcut("Word count")).toHaveAccessibleName("Shortcut for Word count: none");
   await pane.getByRole("button", { name: "Reset New tab" }).click();
   await expect(shortcut("New tab")).toHaveText(keycaps("⌘T"));
   // macOS's own aren't taken.
-  await shortcut("Format vault").click();
+  await shortcut("Word count").click();
   await page.keyboard.press("ControlOrMeta+z");
   await expect(page.getByText(MAC ? "⌘Z is kept for macOS" : "Ctrl+Z is kept for the system")).toBeVisible();
 

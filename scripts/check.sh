@@ -20,7 +20,7 @@ hash_paths() {
 }
 
 rust_sum=$(hash_paths Cargo.toml Cargo.lock .cargo crates app/src-tauri mobile/src-tauri)
-app_sum=$(hash_paths app/src app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts packages/shared packages/textglide bun.lock)
+app_sum=$(hash_paths app/src app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts app/playwright.config.ts app/test-queue.ts app/perf.ts app/e2e packages/shared packages/textglide bun.lock)
 mobile_sum=$(hash_paths mobile/src mobile/package.json mobile/tsconfig.json packages/shared bun.lock)
 
 logs=$(mktemp -d)
@@ -117,7 +117,7 @@ if [ "$rust_rc" -eq 0 ] && [ -n "$rust_pid" ]; then
   [ "$(hash_paths Cargo.toml Cargo.lock .cargo crates app/src-tauri mobile/src-tauri)" = "$rust_sum" ] && printf '%s\n' "$rust_sum" >"$rust_stamp"
 fi
 if [ "$app_rc" -eq 0 ] && [ -n "$app_pid" ]; then
-  [ "$(hash_paths app/src app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts packages/shared packages/textglide bun.lock)" = "$app_sum" ] && printf '%s\n' "$app_sum" >"$app_stamp"
+  [ "$(hash_paths app/src app/package.json app/tsconfig.json app/tsconfig.node.json app/vite.config.ts app/playwright.config.ts app/test-queue.ts app/perf.ts app/e2e packages/shared packages/textglide bun.lock)" = "$app_sum" ] && printf '%s\n' "$app_sum" >"$app_stamp"
 fi
 if [ "$mobile_rc" -eq 0 ] && [ -n "$mobile_pid" ]; then
   [ "$(hash_paths mobile/src mobile/package.json mobile/tsconfig.json packages/shared bun.lock)" = "$mobile_sum" ] && printf '%s\n' "$mobile_sum" >"$mobile_stamp"

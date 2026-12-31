@@ -169,7 +169,7 @@
     gap: 6px;
     min-width: 0;
     flex: 1;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     color: var(--fg);
   }
   .stage-name {
@@ -192,7 +192,7 @@
     background: none;
     color: var(--fg-muted);
     font: inherit;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     cursor: pointer;
   }
   .stage-toggle button:hover {
@@ -252,13 +252,12 @@
     align-items: center;
     gap: 8px;
     padding: 6px 8px 6px 10px;
-    border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
     border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--bg) 94%, transparent);
     -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
     box-shadow: var(--shadow-float);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .error-icon {
     display: flex;
@@ -272,7 +271,7 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     font-family: var(--font-mono);
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     color: var(--fg);
   }
   .fix-btn {
@@ -281,14 +280,11 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent);
-    color: var(--bg);
+    color: var(--on-accent);
     font: inherit;
-    font-size: calc(11.5px * var(--ui-scale));
-    font-weight: 550;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+    font-weight: 600;
     cursor: pointer;
-  }
-  .fix-btn:hover:not(:disabled) {
-    opacity: 0.9;
   }
   .fix-btn:disabled {
     opacity: 0.5;
@@ -302,7 +298,7 @@
   }
   .loading {
     color: var(--fg-muted);
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
   @media (prefers-reduced-motion: reduce) {
     .progress { animation: none; }

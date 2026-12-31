@@ -5,8 +5,9 @@
 
 /** A page's size as shown, in PDF units. */
 export type PageSize = { width: number; height: number };
-/** A run of a page's text on one line, its box in PDF units from the top left. */
-export type TextRun = { text: string; x: number; y: number; width: number; height: number };
+/** A run of a page's text on one line, its box in PDF units from the top left,
+ *  and where each of its words starts and ends (empty when not known). */
+export type TextRun = { text: string; x: number; y: number; width: number; height: number; words?: number[] };
 
 /** What the app gives to draw natively (Orchid's backend, `pdf_kit.rs`);
  *  each part absent where it can't. */

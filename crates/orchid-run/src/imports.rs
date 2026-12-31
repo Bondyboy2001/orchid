@@ -229,7 +229,7 @@ fn line_imports<'a>(language: &str, line: &'a str) -> Vec<Cow<'a, str>> {
 }
 
 /// The modules Rust `code` defines, which `use` may name but are no crates.
-fn rust_modules(code: &str) -> Vec<&str> {
+pub(crate) fn rust_modules(code: &str) -> Vec<&str> {
     code.lines()
         .filter_map(|l| {
             let l = l.trim_start();

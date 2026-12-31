@@ -148,7 +148,7 @@ test("copied cells paste back as cells: below the selected one, or where the car
   await expect.poll(() => fileText(page, "Sel.notebook")).toContain(`print(3)\n\`\`\`\n\n\`\`\`python\nx = 5\n\`\`\``);
 });
 
-test("a cell selected as the caret leaves an edited one stays selected while that one is formatted", async ({ page }) => {
+test("a selected cell stays selected while ⌘S formats another", async ({ page }) => {
   await openNotebook(page, notebook("x=1", "print(2)"));
   await page.evaluate(() => (window.__orchidMock!.formatDelay = 150));
   await page.locator(".cm-content").getByText("x=1").click();
@@ -157,6 +157,7 @@ test("a cell selected as the caret leaves an edited one stays selected while tha
   const at = await strip(page, "print(2)");
   await page.mouse.click(at.x, at.y);
   await expect(selectedLines(page)).toHaveText(["print(2)"]);
+  await page.keyboard.press("ControlOrMeta+s");
   await expect(page.locator(".cm-content")).toContainText("x = 1 + 2");
   await expect(selectedLines(page)).toHaveText(["print(2)"]);
 });

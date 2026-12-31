@@ -16,7 +16,7 @@ import {
   type PermissionOutcome, type PermissionRequest, type SessionSetup, type SessionUpdate,
 } from "../agent/acp";
 import {
-  allAgents, type AgentPreset, type CopilotSettings, loadSettings, MODEL_UNAVAILABLE, modelKey, parseModelKey, pickModel, saveSettings, splitCommand,
+  agentsOn, allAgents, type AgentPreset, type CopilotSettings, loadSettings, MODEL_UNAVAILABLE, modelKey, parseModelKey, pickModel, saveSettings, splitCommand,
 } from "../agent/agents";
 import { requestedSkill, skillNames } from "../agent/skills";
 import { AgentFiles } from "../agent/files";
@@ -229,7 +229,7 @@ export class Copilot {
   #preferredAgent = $state.raw<string | null>(null);
   #preferredModels = $state.raw<Record<string, string>>({});
 
-  readonly #agentList = $derived(allAgents(this.settings));
+  readonly #agentList = $derived(agentsOn(this.settings));
   readonly #unavailable = $derived(new Set(this.settings.unavailable));
 
   #agents(): AgentPreset[] {
@@ -239,6 +239,46 @@ export class Copilot {
   #agentById(id: string | undefined): AgentPreset {
     const list = this.#agents();
     return list.find((a) => a.id === id) ?? list[0];
+  }
+
+  #isOn(id: string): boolean {
+    return this.#agents().some((a) => a.id === id);
+  }
+
+  /** The agent to start: this chat's, unless it's turned off. */
+  #chosenAgent(): AgentPreset {
+    const own = this.#preferredAgent;
+    return this.#agentById(own && this.#isOn(own) ? own : this.defaultAgent);
+  }
+
+  /** Every agent, for Settings to turn on and off. */
+  get providers(): { id: string; name: string; on: boolean }[] {
+    return allAgents(this.settings).map(({ id, name }) => ({ id, name, on: this.#isOn(id) }));
+  }
+
+  /** Turn agent `id` on or off (the last one on stays on). Chats on one
+   *  turned off carry on with another, once any reply under way ends. */
+  setProvider(id: string, on: boolean) {
+    if (!on && this.#agents().every((a) => a.id === id)) return;
+    const others = (this.settings.off ?? []).filter((o) => o !== id);
+    this.configure({ off: on ? others : [...others, id] });
+    if (!on) for (const copilot of this.#hub.instances) void copilot.#leaveOff();
+  }
+
+  /** Move off an agent that is turned off, if nothing is running on it. */
+  async #leaveOff() {
+    const id = this.#agent?.id;
+    if (!id || this.#isOn(id)) return;
+    this.#aside?.stop();
+    await (this.#starting ?? this.#sessionStarting);
+    if (this.#agent?.id !== id || this.#isOn(id) || this.working || this.#running.size) return;
+    const ready = this.status === "ready";
+    this.#stopProcess();
+    this.#agent = null;
+    this.options = [];
+    this.error = null;
+    this.status = "off";
+    if (ready) await this.start();
   }
 
   constructor(deps: CopilotDeps) {
@@ -287,8 +327,14 @@ export class Copilot {
     for (const edited of this.#turnUserEdited.values()) edited.add(path);
   }
 
+  /** The model new chats start with, unless its agent is turned off. */
+  get defaultModel(): string | undefined {
+    const key = this.settings.defaultModel;
+    return key && this.#isOn(parseModelKey(key).agent) ? key : undefined;
+  }
+
   get defaultAgent() {
-    return this.settings.defaultModel ? parseModelKey(this.settings.defaultModel).agent : this.settings.agent;
+    return this.defaultModel ? parseModelKey(this.defaultModel).agent : this.#agentById(this.settings.agent).id;
   }
 
   #modelFor(agent: string) {
@@ -304,7 +350,7 @@ export class Copilot {
   }
 
   get shownName(): string {
-    const agent = this.#agent ?? this.#agentById(this.#preferredAgent ?? this.defaultAgent);
+    const agent = this.#agent ?? this.#chosenAgent();
     const pick = this.#startingModel(agent);
     return (this.settings.catalog[agent.id] ?? []).find((c) => c.value === pick)?.name ?? this.agentName;
   }
@@ -357,7 +403,7 @@ export class Copilot {
     const current = this.#agent;
     // Live and cached models are filtered alike.
     return this.#agentList.flatMap((agent) => {
-      const live = agent === current && option;
+      const live = agent.id === current?.id && option;
       const listed = live ? this.#offered(agent, choices(option)) : this.#offered(agent, this.settings.catalog[agent.id] ?? []);
       const signIn = !listed.length && this.signedOut.includes(agent.id) ? modelKey(agent.id, "") : null;
       if (!listed.length && !signIn) return [];
@@ -389,7 +435,7 @@ export class Copilot {
     if (option && agent) return { ...option, currentValue: modelKey(agent.id, option.currentValue), options: models };
     // Not running (it couldn't start, say): another can still be picked.
     if (!models.length || this.status === "starting") return null;
-    const chosen = this.#preferredAgent ?? this.defaultAgent;
+    const chosen = this.#chosenAgent().id;
     return { id: "model", name: "Model", category: "model", type: "select", currentValue: modelKey(chosen, this.#modelFor(chosen) ?? ""), options: models };
   });
 
@@ -520,7 +566,7 @@ export class Copilot {
     const root = this.#deps.root();
     if (!root) return;
     if (this.#client) this.#stopProcess();
-    const agent = this.#agentById(this.#preferredAgent ?? this.defaultAgent);
+    const agent = this.#chosenAgent();
     const rested = agent === this.#agent ? this.#rested : null;
     this.#rested = null;
     this.waking = !!rested;
@@ -633,7 +679,7 @@ export class Copilot {
   }
 
   #primer(): string {
-    return orchidPrimer(this.#tools.length > 0, this.#vaultInstructions);
+    return orchidPrimer(this.#tools.length > 0, this.#vaultInstructions, this.#agent?.toolsInFiles);
   }
 
   #setup(): SessionSetup {
@@ -689,7 +735,7 @@ export class Copilot {
     const now = Date.now();
     const surveyed = this.#hub.surveyed;
     const agents = this.#agents().filter((a) => {
-      if (a === this.#agent) return false;
+      if (a.id === this.#agent?.id) return false;
       if (!force && surveyed.has(a.id)) return false;
       const last = this.settings.surveyedAt?.[a.id] ?? 0;
       const hasCached = (this.settings.catalog[a.id]?.length ?? 0) > 0;
@@ -1229,9 +1275,6 @@ export class Copilot {
     let meta: ChatMeta | null = null;
     try {
       const skill = requestedSkill(turn.message, this.skills, pathsOf(turn));
-      if (!skill && /(?:^|\s)\/textbook\b/i.test(turn.message)) {
-        throw new Error("Textbook review unavailable. Open or attach a Markdown book in Books/ or Textbooks/ or a .book.md or .textbook.md file and remove any notebook context.");
-      }
       await this.#joining;
       const before = await this.#joinChat(client, root, earlier);
       sessionId = this.#sessionId ?? sessionId;
@@ -1296,7 +1339,11 @@ export class Copilot {
       }
       if (onScreen() || running) this.#deps.attention();
     }
-    if (onScreen()) void this.#afterTurn(ok);
+    const waiting = onScreen();
+    if (this.#agent && !this.#isOn(this.#agent.id)) {
+      await this.#leaveOff();
+      if (waiting) void this.#afterTurn(ok && this.#is("ready"));
+    } else if (waiting) void this.#afterTurn(ok);
   }
 
   /** Keep the vault as it is before `user`'s turn, so all it changes
@@ -1942,11 +1989,11 @@ export class Copilot {
 
   /** A fresh chat (same agent); a reply under way carries on behind it. */
   async newChat() {
-    const switchAgent = this.settings.defaultModel && this.#agent && this.#agent.id !== this.defaultAgent;
+    const switchAgent = this.defaultModel && this.#agent && this.#agent.id !== this.defaultAgent;
     const blocked = switchAgent && (this.status === "busy" || this.#running.size);
     if (blocked) {
       this.#deps.notify("Open a new tab to use the default model while this agent is running");
-    } else if (this.settings.defaultModel) {
+    } else if (this.defaultModel) {
       this.#preferredAgent = null;
       this.#preferredModels = {};
     }
@@ -2006,7 +2053,7 @@ export class Copilot {
   #asking(): Asking | null {
     const root = this.#deps.root();
     if (!root) return null;
-    const agent = this.#agent ?? this.#agentById(this.#preferredAgent ?? this.defaultAgent);
+    const agent = this.#agent && this.#isOn(this.#agent.id) ? this.#agent : this.#chosenAgent();
     return {
       agent,
       model: this.#startingModel(agent),

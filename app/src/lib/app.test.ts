@@ -183,30 +183,14 @@ describe("Orchid controller", () => {
   test("dragging a sidebar's edge holds the PDFs showing, at each step that moves it", async () => {
     const { app } = await started();
     app.viewport = 2000;
-    const held: string[] = [];
-    const untrack = trackPdf("Paper.pdf", { ...fakePdf([]), hold: (ms, grow) => void held.push(`${ms} ${grow}`) });
+    const held: number[] = [];
+    const untrack = trackPdf("Paper.pdf", { ...fakePdf([]), hold: (ms) => void held.push(ms) });
     app.copilotPlace.show();
     app.copilotPlace.sidebar.resize(400);
     app.copilotPlace.sidebar.resize(400);
     app.left.resize(300);
-    expect(held).toEqual(["150 0", "150 0"]);
+    expect(held).toEqual([150, 150]);
     untrack();
-  });
-
-  test("a layout saved before the right sidebar existed still loads", async () => {
-    const { backend, storage } = await started();
-    storage.setItem("orchid:layout", JSON.stringify({ leftWidth: 300, leftOpen: false, leftTab: "search" }));
-    const app = new Orchid(backend, { storage });
-    expect(app.left).toMatchObject({ open: false, width: 300, tab: "search" });
-    expect(app.copilotPlace.open).toBe(false);
-  });
-
-  test("a layout saved with right-sidebar fields still loads", async () => {
-    const { backend, storage } = await started();
-    storage.setItem("orchid:layout", JSON.stringify({ leftWidth: 300, leftOpen: true, leftTab: "files", rightWidth: 500, rightOpen: false, rightTab: "copilot" }));
-    const app = new Orchid(backend, { storage });
-    expect(app.left).toMatchObject({ open: true, width: 300, tab: "files" });
-    expect(app.copilotPlace.sidebar).toMatchObject({ open: false, width: 500, tab: "copilot" });
   });
 
   test("Show outline opens the Outline tab of the left sidebar; ⌘L opens the copilot sidebar, remembered", async () => {
@@ -386,125 +370,6 @@ describe("Orchid controller", () => {
     expect(app.workspace.activePath).toBe("Thoughts.md");
   });
 
-  test("Format vault formats every note: open ones in their editor, the rest on disk", async () => {
-    const { backend, app } = await started({
-      "Plan.md": "# Plan\n\nGoals\n## Next\nmore\n",
-      "Folder/Tidy.md": "Already tidy.\n",
-      "Open.md": "text\n# Head\nbody",
-      "script.py": "\n\nx = 1\n",
-    });
-    app.open("Open.md");
-    await app.docs.get("Open.md").load();
-    let shown = app.docs.get("Open.md").loadedText;
-    app.docs.attach("Open.md", { getText: () => shown, replace: (t) => { shown = t; } });
-    await app.runCommand("lint-vault");
-    expect((await backend.readNote("Plan.md")).text).toBe("Goals\n\n## Next\n\nmore\n");
-    expect((await backend.readNote("Folder/Tidy.md")).text).toBe("Already tidy.\n");
-    expect(shown).toBe("text\n\n# Head\n\nbody");
-    expect((await backend.readNote("script.py")).text).toBe("\n\nx = 1\n"); // notes only
-    expect(app.ui.notice?.text).toBe("Formatted 2 notes");
-
-    app.ui.notice = null;
-    await app.runCommand("lint-vault");
-    expect(app.ui.notice).toBeNull(); // nothing left to lint: no notice
-  });
-
-  test("Format vault batches cells, keeps valid edits around failures and only versions changes", async () => {
-    const { backend, app } = await started({
-      "Open.md": "~~~py\nx=1\n~~~",
-      "Folder/Code.notebook": "```python\r\na=2\r\n```\r\n\r\n```py\r\nb=(\r\n```\r\n",
-      "Other.md": "~~~unknown\nx=1\n~~~",
-      "Plain.md": "Plain text",
-    });
-    await app.docs.get("Open.md").load();
-    const keep = vi.spyOn(backend, "keepNoteVersion");
-    const run = app.lintVault();
-    expect(app.lintVault()).toBe(run);
-    expect(await run).toBe(2);
-    expect(app.docs.openText("Open.md")).toBe("~~~py\nx = 1\n~~~");
-    expect((await backend.readNote("Folder/Code.notebook")).text).toBe("```python\r\na = 2\r\n```\r\n\r\n```py\r\nb=(\r\n```\r\n");
-    expect(backend.formattedCells).toEqual([["a=2", "b=("]]);
-    expect(keep.mock.calls.flat().sort()).toEqual(["Folder/Code.notebook", "Open.md"]);
-    expect(app.ui.notice?.text).toContain("Couldn't fully format 1 note");
-    expect(await app.lintVault()).toBe(0);
-    expect(keep).toHaveBeenCalledTimes(2);
-    await app.docs.flush();
-    expect((await backend.readNote("Open.md")).text).toContain("x = 1");
-  });
-
-  test("Format vault keeps outputs attached in open and closed notebooks without running code", async () => {
-    const code = "~~~py\nx=1\n~~~";
-    const { backend, app } = await started({ "Open.notebook": code, "Closed.notebook": code });
-    const cell = { code: "x=1", language: "python", at: 0, status: "ok", outputs: [], count: 7 };
-    for (const path of ["Open.notebook", "Closed.notebook"]) {
-      await backend.saveOutputs(path, JSON.stringify({ base: null, remove: [], cells: [[9, cell]] }));
-    }
-    await app.docs.get("Open.notebook").load();
-    await app.notebooks.ensureRestored("Open.notebook");
-    expect(await app.lintVault()).toBe(2);
-    await app.notebooks.flush();
-    await app.docs.flush();
-    for (const path of ["Open.notebook", "Closed.notebook"]) {
-      expect(JSON.parse((await backend.loadOutputs(path))!).cells).toMatchObject([{ code: "x = 1", count: 7 }]);
-    }
-  });
-
-  test("Format vault shares a native process only within a folder and retries declined batches by file", async () => {
-    const files: Record<string, string> = {};
-    for (const folder of ["Default", "Configured"]) {
-      for (let i = 0; i < 12; i++) files[`${folder}/${i}.md`] = `~~~ts\nx=${i}\n~~~`;
-    }
-    const { backend, app } = await started(files);
-    const batch = vi.fn(async (path: string, language: string, codes: string[]) => {
-      expect(language).toBe("typescript");
-      if (path.startsWith("Configured/")) return null;
-      return codes.map((code) => ({ Ok: code.replace("=", " = ") }));
-    });
-    Object.assign(backend, { formatFolderBatch: batch });
-    expect(await app.lintVault()).toBe(24);
-    expect(batch).toHaveBeenCalledTimes(2);
-    expect(backend.formatted.map((f) => f.path).sort()).toEqual(Object.keys(files).filter((p) => p.startsWith("Configured/")).sort());
-    for (const [path, text] of Object.entries(files)) {
-      expect((await backend.readNote(path)).text).toBe(text.replace("=", " = "));
-    }
-    expect(await app.lintVault()).toBe(0);
-    expect(batch).toHaveBeenCalledTimes(2);
-  });
-
-  test("Format vault reuses disk hashes and invalidates them on edits and config changes", async () => {
-    const text = "~~~ts\nx=1\n~~~";
-    const { backend, app } = await started({ "One.md": text, "Folder/Two.md": text });
-    expect(await app.lintVault()).toBe(2);
-    backend.formatted.length = 0;
-    const read = backend.readNote.bind(backend);
-    const hashes = vi.fn((paths: string[]) => Promise.all(paths.map(async (path) => (await read(path)).hash)));
-    Object.assign(backend, { noteHashes: hashes });
-    const reads = vi.spyOn(backend, "readNote");
-    expect(await app.lintVault()).toBe(0);
-    expect(hashes).toHaveBeenCalledOnce();
-    expect(reads).not.toHaveBeenCalled();
-    expect(backend.formatted).toHaveLength(0);
-    backend.formatConfigs.Folder = "new config";
-    backend.externalWrite("One.md", "~~~ts\nx=2\n~~~");
-    expect(await app.lintVault()).toBe(1);
-    expect(backend.formatted.map((f) => f.path).sort()).toEqual(["Folder/Two.md", "One.md"]);
-  });
-
-  test("Format vault leaves concurrent edits intact in an editor and on disk", async () => {
-    const code = "~~~python\nx=1\n~~~";
-    const { backend, app } = await started({ "Open.md": code, "Disk.md": code });
-    await app.docs.get("Open.md").load();
-    vi.spyOn(backend, "formatCode").mockImplementation(async (path) => {
-      if (path === "Open.md") app.docs.edit(path, () => "Typing");
-      else backend.externalWrite(path, "External edit");
-      return "x = 1";
-    });
-    expect(await app.lintVault()).toBe(0);
-    expect(app.docs.openText("Open.md")).toBe("Typing");
-    expect((await backend.readNote("Disk.md")).text).toBe("External edit");
-    expect(app.ui.notice?.text).toBe("Skipped 2 notes");
-  });
-
   test("closing a tab saves and forgets its document", async () => {
     const { backend, app } = await started();
     app.open("Ideas.md");
@@ -534,10 +399,10 @@ describe("Orchid controller", () => {
   test("a link from another app opens its note, switching to its vault if another is open", async () => {
     const { backend, app } = await started();
     await app.listenForLinks(Promise.resolve());
-    backend.requestOpen({ vault: "/mock/V", path: "ideas.md" });
+    backend.requestOpen({ vault: "/mock/V", path: "ideas.md", clip: null });
     await vi.waitFor(() => expect(app.workspace.activePath).toBe("Ideas.md"));
     expect(backend.opens).toBe(1);
-    backend.requestOpen({ vault: "/mock/Other", path: "Home.md" });
+    backend.requestOpen({ vault: "/mock/Other", path: "Home.md", clip: null });
     await vi.waitFor(() => expect(app.workspace.activePath).toBe("Home.md"));
     expect(app.vault.info?.name).toBe("Other");
   });
@@ -545,7 +410,7 @@ describe("Orchid controller", () => {
   test("a link that launched Orchid waits for the launch vault; one that can't be opened says why", async () => {
     const backend = new MockBackend({ "a.md": "" });
     await backend.openVault("/mock/V");
-    backend.requestOpen({ vault: "/mock/V", path: "a.md" });
+    backend.requestOpen({ vault: "/mock/V", path: "a.md", clip: null });
     const app = new Orchid(backend, { storage: memoryStorage() });
     const start = app.start();
     await app.listenForLinks(start);
@@ -554,6 +419,46 @@ describe("Orchid controller", () => {
     backend.requestOpen({ kind: "notFound", message: "/x/gone.md" });
     await vi.waitFor(() => expect(app.ui.notice?.text).toBe("Couldn't open the link: Not found: /x/gone.md"));
     expect(app.workspace.activePath).toBe("a.md");
+  });
+
+  test("notes the clipper wrote or added to open as they are, then are finished", async () => {
+    const loose = "# Clip\n\nA rule(old) .\n```js\nf( x )\n```\n";
+    const { backend, app } = await started({ "Clip.md": loose, "Log.md": loose });
+    const finish = vi.spyOn(backend, "websiteClipFinish").mockReturnValue(new Promise(() => {})); // pictures still coming
+    const write = vi.spyOn(backend, "writeNote");
+    // Both came before the window was ready for them.
+    backend.requestOpen({ vault: "/mock/V", path: "Clip.md", clip: "whole" });
+    backend.requestOpen({ vault: "/mock/V", path: "Log.md", clip: "part" });
+    await app.listenForLinks(Promise.resolve());
+    await vi.waitFor(() => expect(app.workspace.activePath).toBe("Log.md"));
+    expect(write).not.toHaveBeenCalled();
+    expect(finish.mock.calls).toEqual([["Clip.md"], ["Log.md"]]);
+  });
+
+  test("a page clipped by its address opens as it was saved", async () => {
+    const { backend, app } = await started();
+    vi.spyOn(backend, "websiteClipUrl").mockImplementation((folder) => backend.websiteClipSave(folder, "Page", "One(two)"));
+    await app.clipUrl("Clippings", "https://e.com");
+    expect((await backend.readNote("Clippings/Page.md")).text).toBe("One(two)");
+    expect(app.workspace.activePath).toBe("Clippings/Page.md");
+  });
+
+  test("running a source file runs it as it is written", async () => {
+    const { backend, app } = await started({ "a.py": "x=1\n" });
+    const format = vi.spyOn(backend, "formatCode");
+    await app.runFile("a.py");
+    expect(format).not.toHaveBeenCalled();
+    expect((await backend.readNote("a.py")).text).toBe("x=1\n");
+  });
+
+  test("a PDF another window saved is shown anew here", async () => {
+    const { backend, app } = await started({ "a.pdf": "%PDF" });
+    await app.listenForPdfs();
+    const fileChanged = vi.fn();
+    const stop = trackPdf("a.pdf", { fileChanged } as unknown as PdfHandle);
+    for (const hear of backend.pdfWritten) hear("a.pdf");
+    await vi.waitFor(() => expect(fileChanged).toHaveBeenCalledOnce());
+    stop();
   });
 
   test("menu commands run the matching actions", async () => {
@@ -657,7 +562,7 @@ describe("Orchid controller", () => {
     expect(ids()).not.toContain("copy-file-path");
     expect(ids()).not.toContain("reopen-closed-tab");
     app.open("Ideas.md");
-    for (const id of ["stop-cell", "clear-outputs", "restart-sessions", "setup-environment"]) expect(ids()).not.toContain(id);
+    for (const id of ["stop-cell", "clear-outputs", "restart-sessions"]) expect(ids()).not.toContain(id);
     expect(ids().indexOf("show-in-files")).toBeLessThan(ids().indexOf("new-note"));
     await app.runCommand("show-in-files");
     expect(app.ui.showInFiles).toBe("Ideas.md");
@@ -683,29 +588,6 @@ describe("Orchid controller", () => {
     expect([...backend.bytesOf("papers/x 1.pdf")]).toEqual([37, 80, 255]);
   });
 
-  test("Match system shows the theme picked for macOS's look, and picking one changes that look's", async () => {
-    const storage = memoryStorage();
-    const { app } = await openApp({ "a.md": "A" }, { storage });
-    app.setSystemDark(false);
-    app.setTheme("hues");
-    app.setMatchSystem(true);
-    expect(app.theme).toBe("hues");
-    app.setSystemDark(true);
-    expect(app.theme).toBe("hues-dark");
-    app.setTheme("neovim");
-    app.setSystemDark(false);
-    expect(app.theme).toBe("hues");
-    app.setSystemDark(true);
-    expect(app.theme).toBe("neovim");
-    // Read before the app loads (public/prepaint.js).
-    const look = () => JSON.parse(storage.getItem("orchid:startup-theme")!);
-    expect(look()).toEqual({ shown: { id: "neovim", dark: true }, system: { light: { id: "hues", dark: false }, dark: { id: "neovim", dark: true } } });
-    app.setMatchSystem(false);
-    expect(look()).toEqual({ shown: { id: "neovim", dark: true }, system: null });
-    app.setSystemDark(false);
-    expect(app.theme).toBe("neovim");
-  });
-
   test("the palette offers only the commands for the file showing", async () => {
     const { app } = await started({ "Ideas.md": "", "Calc.notebook": "", "main.py": "", "paper.pdf": "" });
     const offered = () => app.paletteCommands().map((c) => c.id);
@@ -729,24 +611,6 @@ describe("Orchid controller", () => {
     for (const id of [...views, "find-replace", "lint-note"]) expect(offered()).not.toContain(id);
     app.open("Ideas.md");
     expect(offered()).not.toContain("clear-annotations");
-  });
-
-  test("chapters and assignments configure the title, never the whole collection", async () => {
-    const { app } = await started({ "Books/A/Chapter 1/main.py": "" });
-    app.chooseFolderEnvironment("Books");
-    expect(app.ui.overlay).toBeNull();
-    app.chooseFolderEnvironment("Books/A/Chapter 1");
-    expect(app.ui.overlay).toEqual({ kind: "folder-environment", folder: "Books/A" });
-    app.chooseFolderEnvironment("Courses/B/Labs/Week 2");
-    expect(app.ui.overlay).toEqual({ kind: "folder-environment", folder: "Courses/B" });
-  });
-
-  test("set up environment opens for the open file's folder", async () => {
-    const { app } = await started({ "Projects/game/main.py": "" });
-    app.open("Projects/game/main.py");
-    expect(app.paletteCommands().map((c) => c.id)).toContain("setup-environment");
-    await app.runCommand("setup-environment");
-    expect(app.ui.overlay).toEqual({ kind: "folder-environment", folder: "Projects/game" });
   });
 
   test("a tabular file keeps its table and raw views", async () => {

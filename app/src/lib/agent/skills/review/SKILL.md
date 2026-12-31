@@ -1,14 +1,14 @@
 ---
 name: review
-description: Read-only review of any Markdown note or textbook for math, spelling, formatting, link and layout errors, with clickable line links in chat.
+description: Read-only review of any Markdown note or book for math, spelling, formatting, link and layout errors, with clickable line links in chat.
 ---
 
 ## 1. Scope (strictly read-only)
 
-Review the active, attached or named file without modifying it. Never run `fix_textbook_note`, `repair_textbook_passages`, file writes, or code execution—even for trivial typos—unless the user asks for fixes, in this message or a later one ("proofread this: fix the spelling"): then make just those edits and say what you changed instead of listing findings.
+Review the active, attached or named file without modifying it. Never run file writes or code execution—even for trivial typos—unless the user asks for fixes, in this message or a later one ("proofread this: fix the spelling"): then make just those edits and say what you changed instead of listing findings.
 
-- **Markdown textbook** (`Books/`, `Textbooks/`, `*.book.md` or `*.textbook.md`, never `.notebook`/`.ipynb`): call `audit_textbook_note(path, summary_only: true)` and collect all `reviewQueue` pages via `queue_offset` until null. Verify flagged passages against the companion PDF with `read_pdf_pages(path: pdf_path, from: page)` when available, and sample at least one dense equation or prose passage even when the queue is empty.
-- **Ordinary Markdown note** (or a requested section/line range): read the exact lines of the note directly (and call `note_links(path)` if link health is relevant).
+- **Markdown book converted from a PDF**: read the lines asked about, or work through it chapter by chapter, and compare doubtful passages with the PDF beside it or in `.pdf/`, when there is one, using `read_pdf_pages(path, from: page)`. Say which chapters you checked.
+- **Markdown note** (or a requested section/line range): read the exact lines of the note directly (and call `note_links(path)` if link health is relevant).
 - **LaTeX / Typst file** (`.tex` / `.typ`): run `typeset_errors(path)` alongside reading the file.
 - If no file is open or named, ask which file to review.
 

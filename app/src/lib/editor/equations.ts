@@ -1,9 +1,11 @@
 // The note's equation numbers (see math/numbering): the TeX each formula is
 // typeset from, kept in a field that most typing (prose away from math) only
-// maps, rather than walking the note again.
+// maps, rather than walking the note again. With them, the commands the note
+// defines (see math/definitions).
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, StateField, type Transaction } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
+import { definitionsOf, hasDefinitions, withDefinitions } from "../math/definitions";
 import { type Formula, hasNumbering, numberFormulasWithKey } from "../math/numbering";
 import { fenceAt } from "./codeBlocks";
 import { LITERAL, within } from "./notProse";
@@ -12,23 +14,36 @@ import { blockMathTex } from "./syntax";
 /** Where math never is: nothing inside is looked at. */
 const NO_MATH = new Set([...LITERAL, "InlineCode", "Comment", "Table"]);
 
-/** The formula a math node shows: `$x$` inline, `$$x$$` (a block, or inside
+/** The formula a math node shows: `$x$` or `\(x\)` inline, `$$x$$` (a block, or inside
  *  a line of text) display. */
 export function formulaOf(node: SyntaxNode, src: (from: number, to: number) => string): Formula {
   if (node.name === "BlockMath") {
     return { from: node.from, tex: blockMathTex(node, src), display: true };
   }
   const width = node.firstChild!.to - node.firstChild!.from;
-  return { from: node.from, tex: src(node.from + width, node.to - width), display: width === 2 };
+  return { from: node.from, tex: src(node.from + width, node.to - width), display: src(node.from, node.from + 2) === "$$" };
 }
 
 interface Numbering {
   /** The tree it was worked out from (or mapped onto). */
   tree: Tree;
-  /** Only the formulas with numbering tokens (`\label`, `\ref`, numbered envs), in note order. */
+  /** Only the formulas with numbering tokens (`\label`, `\ref`, numbered envs) or definitions, in note order. */
   relevant: readonly Formula[];
   tex: Map<number, string>;
+  /** The commands the note defines, if any. */
+  macros: Record<string, string> | null;
   key: string;
+}
+
+/** Whether `tex` changes how other formulas are drawn, or is changed by them. */
+const matters = (tex: string) => hasNumbering(tex) || hasDefinitions(tex);
+
+function workOut(tree: Tree, relevant: readonly Formula[]): Numbering {
+  const { tex, key } = numberFormulasWithKey(relevant.filter((f) => hasNumbering(f.tex)));
+  const defining = relevant.filter((f) => hasDefinitions(f.tex));
+  if (!defining.length) return { tree, relevant, tex, macros: null, key };
+  const macros = definitionsOf(defining);
+  return { tree, relevant, tex, macros, key: `${key}|${JSON.stringify(macros)}` };
 }
 
 function number(state: EditorState): Numbering {
@@ -39,13 +54,12 @@ function number(state: EditorState): Numbering {
     enter: (n) => {
       if (n.name === "InlineMath" || n.name === "BlockMath") {
         const f = formulaOf(n.node, src);
-        if (hasNumbering(f.tex)) relevant.push(f);
+        if (matters(f.tex)) relevant.push(f);
       } else if (!NO_MATH.has(n.name)) return;
       return false;
     },
   });
-  const { tex, key } = numberFormulasWithKey(relevant);
-  return { tree, relevant, tex, key };
+  return workOut(tree, relevant);
 }
 
 const SHAPES_MATH = /[$\\`~%<|\n]/;
@@ -155,6 +169,14 @@ function mapTex(tex: Map<number, string>, changes: Transaction["changes"]): Map<
   return mapped;
 }
 
+/** The same numbering after `changes` that leave it as it is. */
+const moved = (value: Numbering, changes: Transaction["changes"], tree: Tree): Numbering => ({
+  ...value,
+  tree,
+  relevant: mapRelevant(value.relevant, changes),
+  tex: mapTex(value.tex, changes),
+});
+
 /** Fast path for edits strictly inside the interior of one existing math node:
  *  avoids walking the entire syntax tree and slicing every formula in the note. */
 function updateInsideMath(value: Numbering, tr: Transaction, tree: Tree): Numbering | null {
@@ -195,15 +217,10 @@ function updateInsideMath(value: Numbering, tr: Transaction, tree: Tree): Number
   }
   const beforeF = formulaOf(nodeBefore, (a, b) => tr.startState.sliceDoc(a, b));
   const afterF = formulaOf(afterNode, (a, b) => tr.state.sliceDoc(a, b));
-  const hadNum = hasNumbering(beforeF.tex);
-  const hasNum = hasNumbering(afterF.tex);
+  const hadNum = matters(beforeF.tex);
+  const hasNum = matters(afterF.tex);
   if (!hadNum && !hasNum) {
-    return {
-      tree,
-      relevant: mapRelevant(value.relevant, tr.changes),
-      tex: mapTex(value.tex, tr.changes),
-      key: value.key,
-    };
+    return moved(value, tr.changes, tree);
   }
   const nextRelevant: Formula[] = [];
   let insertedAfter = false;
@@ -221,8 +238,7 @@ function updateInsideMath(value: Numbering, tr: Transaction, tree: Tree): Number
     }
   }
   if (hasNum && !insertedAfter) nextRelevant.push(afterF);
-  const { tex, key } = numberFormulasWithKey(nextRelevant);
-  return { tree, relevant: nextRelevant, tex, key };
+  return workOut(tree, nextRelevant);
 }
 
 /** Extend numbering incrementally when background parsing advances `tree.length`
@@ -242,9 +258,9 @@ function extendNumbering(value: Numbering, state: EditorState, tree: Tree): Numb
         if (lastKept && f.from === lastKept.from) {
           if (f.tex !== lastKept.tex || f.display !== lastKept.display) {
             replacedLast = true;
-            if (hasNumbering(f.tex)) added.push(f);
+            if (matters(f.tex)) added.push(f);
           }
-        } else if (f.from >= prevLen && hasNumbering(f.tex)) {
+        } else if (f.from >= prevLen && matters(f.tex)) {
           added.push(f);
         }
       } else if (!NO_MATH.has(n.name)) return;
@@ -252,12 +268,11 @@ function extendNumbering(value: Numbering, state: EditorState, tree: Tree): Numb
     },
   });
   if (added.length === 0 && !replacedLast) {
-    return { tree, relevant: value.relevant, tex: value.tex, key: value.key };
+    return { ...value, tree };
   }
   const base = replacedLast ? value.relevant.slice(0, -1) : value.relevant;
   const nextRelevant = base.length ? [...base, ...added] : added;
-  const { tex, key } = numberFormulasWithKey(nextRelevant);
-  return { tree, relevant: nextRelevant, tex, key };
+  return workOut(tree, nextRelevant);
 }
 
 function changesWithin(changes: Transaction["changes"], limit: number): boolean {
@@ -283,22 +298,12 @@ export const equationNumbering = StateField.define<Numbering>({
       // prefix while leaving tail equations untouched. Keep mapped numbering
       // stable so `livePreview` doesn't trigger a full `blockPreview` rebuild.
       if (tree.length < mappedLen && changesWithin(tr.changes, tree.length) && keepsNumbering(tr)) {
-        return {
-          tree,
-          relevant: mapRelevant(value.relevant, tr.changes),
-          tex: mapTex(value.tex, tr.changes),
-          key: value.key,
-        };
+        return moved(value, tr.changes, tree);
       }
       return number(tr.state);
     }
     if (keepsNumbering(tr)) {
-      return {
-        tree,
-        relevant: mapRelevant(value.relevant, tr.changes),
-        tex: mapTex(value.tex, tr.changes),
-        key: value.key,
-      };
+      return moved(value, tr.changes, tree);
     }
     return updateInsideMath(value, tr, tree) ?? number(tr.state);
   },
@@ -317,9 +322,11 @@ function numberingOf(state: EditorState): Numbering {
   return found;
 }
 
-/** The TeX `formula` is typeset from, numbered as the note numbers it. */
+/** The TeX `formula` is typeset from, numbered as the note numbers it and with the note's commands. */
 export function numberedTex(state: EditorState, formula: Formula): string {
-  return numberingOf(state).tex.get(formula.from) ?? formula.tex;
+  const { tex, macros } = numberingOf(state);
+  const own = tex.get(formula.from) ?? formula.tex;
+  return macros ? withDefinitions(own, macros) : own;
 }
 
 /** What the note's numbering gives, to tell whether an edit changed it. */

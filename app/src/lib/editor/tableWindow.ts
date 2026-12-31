@@ -45,6 +45,11 @@ export class TableWindow {
     return this.mounted.get(index)?.cells[col] ?? null;
   }
 
+  /** Every row, to print. */
+  drawAll() {
+    this.draw(0, this.count);
+  }
+
   measure(top: number, bottom: number, scale: number) {
     const height = this.mounted.get(this.first)?.getBoundingClientRect().height ?? 0;
     if (!height) return;

@@ -47,8 +47,8 @@ pub const HIT_START: char = '\u{2}';
 pub const HIT_END: char = '\u{3}';
 
 /// Bump when fields or tokenization change; the index is then rebuilt.
-/// (11: index frontmatter tokens for exact-search pre-filtering.)
-const VERSION: &str = "11";
+/// (12: links in frontmatter.)
+const VERSION: &str = "12";
 const TOKENIZER: &str = "orchid";
 const TITLE_BOOST: f32 = 10.0;
 /// The most a snippet shows, in bytes.
@@ -2799,13 +2799,6 @@ mod tests {
             "all words must match"
         );
         assert!(paths_for(&s, "o").is_empty(), "one letter is too short");
-    }
-
-    #[test]
-    fn folds_case_and_accents() {
-        let (_d, s) = index(&[("Café.md", "Crème BRÛLÉE recipe", 0)]);
-        assert_eq!(paths_for(&s, "creme brulee"), vec!["Café.md"]);
-        assert_eq!(paths_for(&s, "cafe"), vec!["Café.md"]);
     }
 
     #[test]

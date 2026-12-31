@@ -1,13 +1,13 @@
 //! Share formatter startup across independent files, keeping syntax and
 //! comments isolated between cells.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Formatter, Inner, Tool, blank_lines, c, end_as, process, rust};
+use super::{Formatter, Inner, Tool, blank_lines, c, end_as, go, process, rust};
 
-fn private_tempdir() -> Option<tempfile::TempDir> {
+pub(super) fn private_tempdir() -> Option<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -15,6 +15,28 @@ fn private_tempdir() -> Option<tempfile::TempDir> {
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     builder.tempdir().ok()
+}
+
+/// `each` of 0..`count`, in order, a part of them on each of a few threads:
+/// making and reading hundreds of small files is mostly waiting.
+pub(super) fn on_threads<T: Send>(count: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let part = count.div_ceil(4).max(16);
+    if count <= part {
+        return (0..count).map(each).collect();
+    }
+    let each = &each;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..count)
+            .step_by(part)
+            .map(|from| {
+                scope.spawn(move || (from..count.min(from + part)).map(each).collect::<Vec<T>>())
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("a file's thread panicked"))
+            .collect()
+    })
 }
 
 /// Whether Deno formats `ext` as JavaScript, which takes the house style.
@@ -29,6 +51,8 @@ fn finish_batched((tool, ext): Formatter, input: &str, mut out: String) -> Optio
             return None;
         }
         out = body;
+    } else if tool == Tool::Gofmt {
+        out = blank_lines::normalize(ext, go::out_of_file(input, out)?);
     } else if tool != Tool::Deno || is_script(ext) {
         out = blank_lines::normalize(ext, out);
     }
@@ -36,29 +60,22 @@ fn finish_batched((tool, ext): Formatter, input: &str, mut out: String) -> Optio
     Some(out)
 }
 
-/// Parse the trailing numeric filename stem before `.{ext}:` (for `gofmt`/`rustfmt`)
-/// or after `Error formatting:` (for `deno fmt`), keeping only indices in `valid`.
-fn parse_ext_indices(stderr: &str, marker: &str, valid: impl Fn(usize) -> bool) -> HashSet<usize> {
-    let mut bad = HashSet::new();
-    for line in stderr.lines() {
-        let Some(pos) = line.find(marker) else {
-            continue;
-        };
-        let digits = line[..pos]
-            .rsplit(|c: char| !c.is_ascii_digit())
-            .next()
-            .unwrap_or("");
-        if let Ok(i) = digits.parse::<usize>()
-            && valid(i)
-        {
-            bad.insert(i);
-        }
-    }
-    bad
-}
-
-pub(super) fn gofmt_error_indices(stderr: &str, count: usize) -> HashSet<usize> {
-    parse_ext_indices(stderr, ".go:", |i| i < count)
+/// Which of a batch's files (`3.go`) gofmt or Air names in `stderr` as ones it
+/// couldn't format.
+pub(super) fn file_error_indices(stderr: &str, count: usize, ext: &str) -> HashSet<usize> {
+    let marker = format!(".{ext}:");
+    stderr
+        .lines()
+        .filter_map(|line| line.split_once(&marker))
+        .filter_map(|(before, _)| {
+            before
+                .rsplit(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        })
+        .filter(|&i| i < count)
+        .collect()
 }
 
 pub(super) fn deno_error_indices(stderr: &str, count: usize, ext: &str) -> HashSet<usize> {
@@ -72,9 +89,51 @@ pub(super) fn deno_error_indices(stderr: &str, count: usize, ext: &str) -> HashS
         .collect()
 }
 
-fn rustfmt_error_indices(stderr: &str, active: &[usize]) -> HashSet<usize> {
-    let valid: HashSet<usize> = active.iter().copied().collect();
-    parse_ext_indices(stderr, ".rs:", |k| valid.contains(&k))
+/// What rustfmt said is wrong with each file of a batch it failed on, worded
+/// as for a cell on its own; None for one whose failure isn't its code's (its
+/// line left too long, say). None if it said something of no file.
+pub(super) fn rustfmt_errors(stderr: &str) -> Option<HashMap<usize, Option<String>>> {
+    let stderr = process::uncoloured(stderr);
+    if stderr.contains("panicked at") {
+        return None;
+    }
+    let mut errors = HashMap::new();
+    let mut lines = stderr.lines().peekable();
+    while let Some(head) = lines.next() {
+        let error = head.starts_with("error") || head.starts_with("Error");
+        if !error && !head.starts_with("warning") {
+            continue;
+        }
+        let mut place = None;
+        while let Some(line) = lines.next_if(|l| {
+            !["error", "Error", "warning"]
+                .iter()
+                .any(|h| l.starts_with(h))
+        }) {
+            if place.is_none() {
+                place = line.trim_start().strip_prefix("--> ");
+            }
+        }
+        let place = place
+            .and_then(|p| p.rsplit_once(".rs:"))
+            .and_then(|(path, at)| {
+                let name = path.rsplit(['/', '\\']).next()?;
+                Some((name.parse::<usize>().ok()?, at))
+            });
+        match place {
+            Some((k, at)) => {
+                errors.entry(k).or_insert_with(|| {
+                    (head.starts_with("error: ") || head.starts_with("error[E")).then(|| {
+                        let why = process::failure(&format!("{head}\n--> <stdin>:{at}"));
+                        rust::above_the_function(&why)
+                    })
+                });
+            }
+            None if error => return None,
+            None => {}
+        }
+    }
+    Some(errors)
 }
 
 pub(super) fn deno_feature(extension: &str) -> Option<&'static str> {
@@ -85,72 +144,173 @@ pub(super) fn deno_feature(extension: &str) -> Option<&'static str> {
     }
 }
 
-type RustChunk = Vec<(usize, String, Vec<String>)>;
+/// The most cells one rustfmt formats. Starting one costs as much as
+/// formatting a few hundred, so more at once only compete.
+const RUST_CHUNK: usize = 128;
 
+/// A chunk's cells formatted, each with its place in the batch; None for one
+/// to format on its own.
+type RustResults = Vec<(usize, Option<Result<Option<String>, String>>)>;
+
+/// Format `cells` with one rustfmt, which leaves those that don't parse and
+/// says why. Only a string or comment that never ends stops it: it is run
+/// again for the cells after.
 async fn run_rustfmt_chunk(
     inner: Arc<Inner>,
-    chunk: RustChunk,
-    program: PathBuf,
-    base_args: Vec<String>,
+    cells: Vec<(usize, String)>,
+    call: Arc<rust::Rustfmt>,
     path_env: std::ffi::OsString,
-) -> (RustChunk, Vec<usize>, Option<Vec<(usize, String)>>) {
+) -> RustResults {
+    let alone = |cells: &[(usize, String)]| cells.iter().map(|(i, _)| (*i, None)).collect();
     let _permit = inner.processes.acquire().await.ok();
-    let files: Vec<String> = chunk.iter().map(|(_, w, _)| w.clone()).collect();
-    let dir = tokio::task::spawn_blocking(move || {
+    let indent = call.indent.clone().unwrap_or_else(|| "    ".into());
+    let cells = Arc::new(cells);
+    let (codes, level) = (cells.clone(), indent.clone());
+    let written = tokio::task::spawn_blocking(move || {
         let dir = private_tempdir()?;
-        for (k, wrapped) in files.iter().enumerate() {
+        let held = on_threads(codes.len(), |k| {
+            let (wrapped, lines) = rust::in_main(&codes[k].1, &level);
             std::fs::write(dir.path().join(format!("{k}.rs")), wrapped).ok()?;
-        }
-        Some(dir)
+            Some(lines.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        });
+        Some((dir, held.into_iter().collect::<Option<Vec<_>>>()?))
     })
-    .await
-    .ok()
-    .flatten();
-    let Some(dir) = dir else {
-        return (chunk, Vec::new(), None);
+    .await;
+    let Ok(Some((dir, held))) = written else {
+        return alone(&cells);
     };
 
-    let mut active: Vec<usize> = (0..chunk.len()).collect();
-    let mut failed_local: Vec<usize> = Vec::new();
-    let ok = loop {
-        let mut args = base_args.clone();
-        args.extend(active.iter().map(|k| format!("{k}.rs")));
-        match process::run_stderr(&program, &args, dir.path(), &path_env).await {
-            Ok((true, _)) => break true,
-            Ok((false, stderr)) => {
-                let bad = rustfmt_error_indices(&stderr, &active);
-                if bad.is_empty() {
-                    break false;
-                }
-                active.retain(|k| {
-                    if bad.contains(k) {
-                        failed_local.push(*k);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if active.is_empty() {
-                    break true;
-                }
-            }
-            Err(_) => break false,
+    let mut errors = HashMap::new();
+    let mut from = 0;
+    while from < cells.len() {
+        let mut args = call.args.clone();
+        args.extend((from..cells.len()).map(|k| format!("{k}.rs")));
+        let Ok((code, stderr)) =
+            process::run_stderr(&call.program, &args, dir.path(), &path_env).await
+        else {
+            return alone(&cells);
+        };
+        if code == Some(0) {
+            break;
         }
-    };
-    if !ok {
-        return (chunk, Vec::new(), None);
+        let Some(found) = rustfmt_errors(&stderr) else {
+            return alone(&cells);
+        };
+        let Some(last) = found.keys().copied().max().filter(|&k| k >= from) else {
+            return alone(&cells);
+        };
+        errors.extend(found);
+        match code {
+            Some(1) => break,
+            Some(101) => from = last + 1,
+            _ => return alone(&cells),
+        }
     }
 
-    let outputs = tokio::task::spawn_blocking(move || {
-        active
-            .into_iter()
-            .map(|k| std::fs::read_to_string(dir.path().join(format!("{k}.rs"))).map(|s| (k, s)))
-            .collect::<std::io::Result<Vec<_>>>()
+    let (codes, house) = (cells.clone(), !call.configured);
+    tokio::task::spawn_blocking(move || {
+        on_threads(codes.len(), |k| {
+            let (i, code) = &codes[k];
+            if let Some(error) = errors.get(&k) {
+                return (*i, error.clone().map(Err));
+            }
+            let Ok(mut out) = std::fs::read_to_string(dir.path().join(format!("{k}.rs"))) else {
+                return (*i, None);
+            };
+            if house {
+                out = blank_lines::normalize("rs", out);
+            }
+            let held: Vec<&str> = held[k].iter().map(String::as_str).collect();
+            let mut out = rust::unwrap_body(&out, &indent)
+                .and_then(|body| rust::put_back(body, &held))
+                .unwrap_or_else(|| code.clone());
+            end_as(&mut out, code);
+            (*i, Some(Ok(Some(out))))
+        })
+    })
+    .await
+    .unwrap_or_else(|_| alone(&cells))
+}
+
+/// Those of `cells` (each with its place in the batch) that one run of
+/// `program` formats as files. None if it failed over none in particular.
+async fn format_files(
+    program: &Path,
+    formatter: Formatter,
+    cells: Vec<(usize, String)>,
+    path_env: &OsStr,
+) -> Option<Vec<(usize, String)>> {
+    let (tool, ext) = formatter;
+    let mut args: Vec<String> = match tool {
+        Tool::ClangFormat => vec!["-i".into(), c::CELL_STYLE.into()],
+        Tool::Gofmt => vec!["-w".into()],
+        Tool::Air => vec!["format".into()],
+        _ => {
+            let mut args = vec![
+                "fmt".into(),
+                "--no-config".into(),
+                "--no-editorconfig".into(),
+            ];
+            args.extend(deno_feature(ext).map(String::from));
+            args
+        }
+    };
+    args.extend((0..cells.len()).map(|k| format!("{k}.{ext}")));
+    let (cells, dir) = tokio::task::spawn_blocking(move || {
+        let dir = private_tempdir()?;
+        let written = on_threads(cells.len(), |k| {
+            let code = &cells[k].1;
+            let path = dir.path().join(format!("{k}.{ext}"));
+            match tool {
+                Tool::ClangFormat => std::fs::write(path, c::in_function(code, "  ")),
+                Tool::Gofmt => std::fs::write(path, go::as_file(code)),
+                _ => std::fs::write(path, code),
+            }
+        });
+        written.iter().all(Result::is_ok).then_some((cells, dir))
+    })
+    .await
+    .ok()??;
+    let (code, stderr) = process::run_stderr(program, &args, dir.path(), path_env)
+        .await
+        .ok()?;
+    let bad = if code == Some(0) {
+        HashSet::new()
+    } else {
+        let bad = match tool {
+            Tool::Deno => deno_error_indices(&stderr, cells.len(), ext),
+            Tool::Gofmt | Tool::Air => file_error_indices(&stderr, cells.len(), ext),
+            _ => HashSet::new(),
+        };
+        if bad.is_empty() {
+            return None;
+        }
+        bad
+    };
+    tokio::task::spawn_blocking(move || {
+        on_threads(cells.len(), |k| {
+            let (i, code) = &cells[k];
+            if bad.contains(&k) {
+                return None;
+            }
+            let out = std::fs::read_to_string(dir.path().join(format!("{k}.{ext}"))).ok()?;
+            Some((*i, finish_batched(formatter, code, out)?))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     })
     .await
     .ok()
-    .and_then(Result::ok);
-    (chunk, failed_local, outputs)
+}
+
+type Results = Vec<Option<Result<Option<String>, String>>>;
+
+fn settled(results: Results) -> Vec<Result<Option<String>, String>> {
+    results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("The formatter failed".into())))
+        .collect()
 }
 
 impl Inner {
@@ -165,24 +325,23 @@ impl Inner {
     }
 
     /// Format a batch of cells in place via temp files, leaving empty, magic,
-    /// and C/C++ kernel-command cells untouched. Falls back to stdin for
-    /// project configs or unexpected tool failures; for `deno fmt` and `gofmt`,
-    /// per-file syntax errors keep every valid file formatted and retry only
-    /// the broken cell(s).
+    /// and C/C++ kernel-command cells untouched. Those the tool can't format
+    /// there (they don't parse, or don't come back out of what they were put
+    /// in) are formatted on their own, holding none of the rest back. None
+    /// for a project's config, or with no such tool.
     pub(super) async fn file_batch(
         self: &Arc<Self>,
         formatter: Formatter,
         codes: &[String],
-        folder: PathBuf,
+        file: Option<&Path>,
         wait: bool,
         path_env: &OsStr,
     ) -> Option<Vec<Result<Option<String>, String>>> {
-        let (tool, ext) = formatter;
+        let (tool, _) = formatter;
         let clang = tool == Tool::ClangFormat;
 
-        let mut results: Vec<Option<Result<Option<String>, String>>> =
-            (0..codes.len()).map(|_| None).collect();
-        let mut pending: Vec<usize> = Vec::with_capacity(codes.len());
+        let mut results: Results = (0..codes.len()).map(|_| None).collect();
+        let mut pending: Vec<(usize, String)> = Vec::with_capacity(codes.len());
         for (i, code) in codes.iter().enumerate() {
             if code.trim().is_empty()
                 || crate::notebook::has_magic(code)
@@ -190,112 +349,68 @@ impl Inner {
             {
                 results[i] = Some(Ok(Some(code.clone())));
             } else {
-                pending.push(i);
+                pending.push((i, code.clone()));
             }
-        }
-        if pending.is_empty() {
-            return Some(results.into_iter().map(Option::unwrap).collect());
         }
 
-        let program = self.batch_program(tool, &folder, wait, path_env).await?;
-        let mut args: Vec<String> = match tool {
-            Tool::ClangFormat => vec!["-i".into(), c::CELL_STYLE.into()],
-            Tool::Gofmt => vec!["-w".into()],
-            Tool::Air => vec!["format".into()],
-            _ => {
-                let mut args = vec![
-                    "fmt".into(),
-                    "--no-config".into(),
-                    "--no-editorconfig".into(),
-                ];
-                args.extend(deno_feature(ext).map(String::from));
-                args
+        if !pending.is_empty() {
+            let (folder, _) = self.place(file);
+            let program = self.batch_program(tool, &folder, wait, path_env).await?;
+            let mut jobs = tokio::task::JoinSet::new();
+            // clang-format takes its files one by one; the rest share theirs
+            // out over the cores themselves.
+            let size = if clang { 64 } else { 1024 };
+            for chunk in pending.chunks(size) {
+                let (inner, program) = (self.clone(), program.clone());
+                let (chunk, path_env) = (chunk.to_vec(), path_env.to_os_string());
+                jobs.spawn(async move {
+                    let _permit = inner.processes.acquire().await.ok()?;
+                    format_files(&program, formatter, chunk, &path_env).await
+                });
             }
-        };
-        let options = args.len();
-
-        for chunk in pending.chunks(128) {
-            let _permit = self.processes.acquire().await.ok()?;
-            args.truncate(options);
-            args.extend((0..chunk.len()).map(|k| format!("{k}.{ext}")));
-            let inputs: Vec<String> = chunk
-                .iter()
-                .map(|&i| {
-                    if clang {
-                        c::in_function(&codes[i], "  ")
-                    } else {
-                        codes[i].clone()
-                    }
-                })
-                .collect();
-            let dir = tokio::task::spawn_blocking(move || {
-                let dir = private_tempdir()?;
-                for (k, content) in inputs.iter().enumerate() {
-                    std::fs::write(dir.path().join(format!("{k}.{ext}")), content).ok()?;
+            while let Some(done) = jobs.join_next().await {
+                for (i, out) in done.ok().flatten().unwrap_or_default() {
+                    results[i] = Some(Ok(Some(out)));
                 }
-                Some(dir)
-            })
-            .await
-            .ok()??;
-            let (ok, stderr) = process::run_stderr(&program, &args, dir.path(), path_env)
-                .await
-                .ok()?;
-            let bad = if ok {
-                HashSet::new()
-            } else {
-                let bad = match tool {
-                    Tool::Deno => deno_error_indices(&stderr, chunk.len(), ext),
-                    Tool::Gofmt => gofmt_error_indices(&stderr, chunk.len()),
-                    _ => HashSet::new(),
-                };
-                if bad.is_empty() {
-                    return None;
-                }
-                bad
-            };
-            let count = chunk.len();
-            let bad_read = bad.clone();
-            let outputs = tokio::task::spawn_blocking(move || {
-                (0..count)
-                    .map(|k| {
-                        if bad_read.contains(&k) {
-                            Ok(None)
-                        } else {
-                            std::fs::read_to_string(dir.path().join(format!("{k}.{ext}"))).map(Some)
-                        }
-                    })
-                    .collect::<std::io::Result<Vec<_>>>()
-            })
-            .await
-            .ok()?
-            .ok()?;
-            drop(_permit);
-            for (k, (&i, out_opt)) in chunk.iter().zip(outputs).enumerate() {
-                if bad.contains(&k) {
-                    let file = folder.join(format!("cell.{ext}"));
-                    results[i] = Some(
-                        self.format(
-                            Some(formatter),
-                            &codes[i],
-                            Some(&file),
-                            true,
-                            wait,
-                            path_env,
-                        )
-                        .await,
-                    );
-                    continue;
-                }
-                let formatted = finish_batched(formatter, &codes[i], out_opt?)?;
-                results[i] = Some(Ok(Some(formatted)));
             }
         }
-        Some(
-            results
-                .into_iter()
-                .map(|r| r.unwrap_or_else(|| Err("The formatter failed".into())))
-                .collect(),
-        )
+
+        let alone: Vec<usize> = (0..codes.len()).filter(|&i| results[i].is_none()).collect();
+        self.format_alone(formatter, codes, &alone, file, wait, path_env, &mut results)
+            .await;
+        Some(settled(results))
+    }
+
+    /// Format the cells at `alone` each on its own, a few at a time.
+    #[allow(clippy::too_many_arguments)]
+    async fn format_alone(
+        self: &Arc<Self>,
+        formatter: Formatter,
+        codes: &[String],
+        alone: &[usize],
+        file: Option<&Path>,
+        wait: bool,
+        path_env: &OsStr,
+        results: &mut Results,
+    ) {
+        if alone.is_empty() {
+            return;
+        }
+        let blocks: Vec<_> = alone
+            .iter()
+            .map(|&i| (Some(formatter), codes[i].clone()))
+            .collect();
+        let done = self
+            .format_each(
+                blocks.into_iter(),
+                file.map(Path::to_path_buf),
+                wait,
+                path_env.to_os_string(),
+            )
+            .await;
+        for (&i, result) in alone.iter().zip(done) {
+            results[i] = Some(result);
+        }
     }
 
     async fn batch_program(
@@ -332,9 +447,9 @@ impl Inner {
         self.find_cached(name, path_env)
     }
 
-    /// Format a batch of Rust cells by passing syntactically valid cells to
-    /// `rustfmt` in multi-file chunks (sharing startup across dozens of cells),
-    /// falling back to per-cell formatting only for cells that fail to parse.
+    /// Format a batch of Rust cells, dozens to a `rustfmt`
+    /// (`run_rustfmt_chunk`), and on their own only packages and those it
+    /// couldn't.
     pub(super) async fn rust_file_batch(
         self: &Arc<Self>,
         codes: &[String],
@@ -344,100 +459,52 @@ impl Inner {
     ) -> Vec<Result<Option<String>, String>> {
         let (folder, _) = self.place(file);
         let call = match self.rustfmt(&folder, true, path_env).await {
-            Ok(call) => call,
+            Ok(call) => Arc::new(call),
             Err(e) => return vec![Err(e); codes.len()],
         };
-        let indent = call.indent.unwrap_or_else(|| "    ".into());
-        let house = !call.configured;
 
-        let mut results: Vec<Option<Result<Option<String>, String>>> =
-            (0..codes.len()).map(|_| None).collect();
-        let mut clean: Vec<(usize, String, Vec<String>)> = Vec::new();
+        let mut results: Results = (0..codes.len()).map(|_| None).collect();
+        let mut cells: Vec<(usize, String)> = Vec::new();
         let mut fallback: Vec<usize> = Vec::new();
-
         for (i, code) in codes.iter().enumerate() {
-            if code.trim().is_empty() || crate::notebook::has_magic(code) {
-                results[i] = Some(Ok(Some(code.clone())));
-                continue;
-            }
-            let (wrapped, held) = rust::in_main(code, &indent);
-            let ok_syntax = orchid_cells::syntax_tree("rs", &wrapped)
-                .is_some_and(|tree| !tree.root_node().has_error());
-            if ok_syntax {
-                let held_owned = held.into_iter().map(str::to_owned).collect();
-                clean.push((i, wrapped, held_owned));
-            } else {
+            if crate::notebook::package_body(code).is_some() {
                 fallback.push(i);
+            } else if code.trim().is_empty() || crate::notebook::has_magic(code) {
+                results[i] = Some(Ok(Some(code.clone())));
+            } else {
+                cells.push((i, code.clone()));
             }
         }
 
-        if !clean.is_empty() {
-            let max_chunks = clean.len().div_ceil(32);
-            let n_chunks = super::at_once().min(max_chunks).max(1);
-            let chunk_size = clean.len().div_ceil(n_chunks);
-            let mut jobs = tokio::task::JoinSet::new();
-            let mut rest = clean;
-            while !rest.is_empty() {
-                let take = chunk_size.min(rest.len());
-                let chunk: RustChunk = rest.drain(..take).collect();
-                jobs.spawn(run_rustfmt_chunk(
-                    self.clone(),
-                    chunk,
-                    call.program.clone(),
-                    call.args.clone(),
-                    path_env.to_os_string(),
-                ));
-            }
-
-            while let Some(joined) = jobs.join_next().await {
-                let Ok((chunk, failed_local, outputs)) = joined else {
-                    continue;
-                };
-                let Some(outputs) = outputs else {
-                    fallback.extend(chunk.into_iter().map(|(i, _, _)| i));
-                    continue;
-                };
-                for k in failed_local {
-                    fallback.push(chunk[k].0);
-                }
-                for (k, raw_out) in outputs {
-                    let (i, _, ref held) = chunk[k];
-                    let finished = if house {
-                        blank_lines::normalize("rs", raw_out)
-                    } else {
-                        raw_out
-                    };
-                    let held_refs: Vec<&str> = held.iter().map(String::as_str).collect();
-                    let mut out = rust::unwrap_body(&finished, &indent)
-                        .and_then(|body| rust::put_back(body, &held_refs))
-                        .unwrap_or_else(|| codes[i].clone());
-                    end_as(&mut out, &codes[i]);
-                    results[i] = Some(Ok(Some(out)));
+        let chunks = cells.len().div_ceil(RUST_CHUNK).max(1);
+        let mut jobs = tokio::task::JoinSet::new();
+        for chunk in cells.chunks(cells.len().div_ceil(chunks).max(1)) {
+            jobs.spawn(run_rustfmt_chunk(
+                self.clone(),
+                chunk.to_vec(),
+                call.clone(),
+                path_env.to_os_string(),
+            ));
+        }
+        while let Some(joined) = jobs.join_next().await {
+            for (i, result) in joined.unwrap_or_default() {
+                match result {
+                    Some(result) => results[i] = Some(result),
+                    None => fallback.push(i),
                 }
             }
         }
 
-        if !fallback.is_empty() {
-            let blocks = fallback
-                .iter()
-                .map(|&i| (Some((Tool::Rustfmt, "rs")), codes[i].clone()))
-                .collect::<Vec<_>>();
-            let done = self
-                .format_each(
-                    blocks.into_iter(),
-                    file.map(Path::to_path_buf),
-                    wait,
-                    path_env.to_os_string(),
-                )
-                .await;
-            for (i, res) in fallback.into_iter().zip(done) {
-                results[i] = Some(res);
-            }
-        }
-
-        results
-            .into_iter()
-            .map(|r| r.unwrap_or_else(|| Err("The formatter failed".into())))
-            .collect()
+        self.format_alone(
+            (Tool::Rustfmt, "rs"),
+            codes,
+            &fallback,
+            file,
+            wait,
+            path_env,
+            &mut results,
+        )
+        .await;
+        settled(results)
     }
 }

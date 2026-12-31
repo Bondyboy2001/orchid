@@ -15,6 +15,12 @@ type Textglide = Pick<typeof import("textglide"), "attachTextglide">;
  *  128 MB default; a page bigger on screen is drawn at fewer and stretched. */
 export const MAX_CANVAS_PIXELS = 8_388_608;
 
+/** The same for a page in the viewer (~64 MB), so one fitted to the pane is
+ *  drawn once, whole: A4 across a Mac's screen is 13 million pixels. Over the
+ *  limit by much, pdf.js draws the part in view again and again as it
+ *  scrolls, over a blurry page, which flashed (see vite.ts). */
+export const MAX_PAGE_PIXELS = 16_777_216;
+
 /** The smallest q (CSS px) covering whole device pixels at `ratio`, if
  *  it's a fraction p/q of small whole numbers (a window zoom: 83% on Retina
  *  is 5/3); else 1. As vite.ts's patch's `pixelFraction`. */
@@ -56,7 +62,10 @@ type UrlOrData =
     };
 
 /** Where a PDF comes from, and how pdf.js loads it. */
-type Source = UrlOrData & Partial<PdfHost["loading"]> & { disableFontFace?: boolean };
+type Source = UrlOrData & Partial<PdfHost["loading"]> & { disableFontFace?: boolean; fontExtraProperties?: boolean };
+
+/** How the PDF view opens a file: letters drawn as shapes, and the fonts' names kept, which copying formulas as LaTeX reads. */
+export const VIEWED = { disableFontFace: true, fontExtraProperties: true } as const;
 
 /** pdf.js's decoders for the pictures scanned pages are made of: JBIG2 and
  *  fax in one, JPEG 2000 in the other. Without them the pages are blank. */
@@ -79,9 +88,9 @@ class Decoders {
  *  with the GPU (pdf.js's `enableHWA`). */
 export function openPdf(lib: Lib, source: Source) {
   if ("range" in source) {
-    const { range, disableFontFace } = source;
+    const { range, disableFontFace, fontExtraProperties } = source;
     if (range.initialData.byteLength >= range.length) {
-      return lib.getDocument({ data: range.initialData, disableFontFace, worker: sharedWorker(lib), enableHWA: true, BinaryDataFactory: Decoders });
+      return lib.getDocument({ data: range.initialData, disableFontFace, fontExtraProperties, worker: sharedWorker(lib), enableHWA: true, BinaryDataFactory: Decoders });
     }
     const { range: _range, ...rest } = source;
     let aborted = false;
@@ -111,6 +120,57 @@ export function openPdf(lib: Lib, source: Source) {
     return lib.getDocument({ ...rest, range: transport, worker: sharedWorker(lib), enableHWA: true, BinaryDataFactory: Decoders });
   }
   return lib.getDocument({ ...source, worker: sharedWorker(lib), enableHWA: true, BinaryDataFactory: Decoders });
+}
+
+/** A PDF opened by parts of its file: `failure` rejects once a part can't be read. */
+interface RangedPdf {
+  length: number;
+  task: ReturnType<typeof openPdf>;
+  failure: Promise<never>;
+}
+
+/** Open the PDF `openRange` reads. */
+export async function openRanged(lib: Lib, openRange: NonNullable<PdfHost["openRange"]>, loading: PdfHost["loading"]): Promise<RangedPdf> {
+  const opened = await openRange(loading.rangeChunkSize);
+  let fail: (err: unknown) => void;
+  const failure = new Promise<never>((_resolve, reject) => (fail = reject));
+  failure.catch(() => {});
+  const task = openPdf(lib, { range: { ...opened, onError: (err) => fail(err) }, ...loading, ...VIEWED });
+  return { length: opened.length, task, failure };
+}
+
+/** How long a PDF opened ahead waits for its view. */
+const AHEAD_MS = 2000;
+let ahead: { key: string; generation: number; pdf: Promise<RangedPdf>; timer: ReturnType<typeof setTimeout> } | null = null;
+
+function dropAhead() {
+  if (!ahead) return;
+  clearTimeout(ahead.timer);
+  void ahead.pdf.then((p) => p.task.destroy()).catch(() => {});
+  ahead = null;
+}
+
+/** Start opening a PDF whose view is about to be made (its file is being
+ *  clicked). `generation`: its last write, as `PdfHost.generation`. */
+export function openAhead(key: string, generation: number, openRange: NonNullable<PdfHost["openRange"]>, loading: PdfHost["loading"]) {
+  dropAhead();
+  const pdf = loadPdfjs().then(({ lib }) => openRanged(lib, openRange, loading));
+  // Heard by whoever takes it, both as it opens and as pdf.js reads it.
+  pdf.then((p) => p.task.promise).catch(() => {});
+  ahead = { key, generation, pdf, timer: setTimeout(dropAhead, AHEAD_MS) };
+}
+
+/** The PDF opened ahead for `key`, unless it has been written since. */
+export function takeAhead(key: string, generation: number): Promise<RangedPdf> | null {
+  if (ahead?.key !== key) return null;
+  if (ahead.generation !== generation) {
+    dropAhead();
+    return null;
+  }
+  clearTimeout(ahead.timer);
+  const { pdf } = ahead;
+  ahead = null;
+  return pdf;
 }
 
 let loading: Promise<{ lib: Lib; viewer: Viewer; textglide: Textglide }> | null = null;

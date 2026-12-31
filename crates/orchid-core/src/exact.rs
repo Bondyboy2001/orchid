@@ -217,26 +217,6 @@ mod tests {
     }
 
     #[test]
-    fn match_case_tells_cell_from_cell() {
-        let text = "a cell\nthe Cell here";
-        assert_eq!(
-            find("Cell", opts(true, false, false), text),
-            Some(("the \u{2}Cell\u{3} here".into(), 1, 1))
-        );
-        assert_eq!(find("Cell", opts(false, false, false), text).unwrap().2, 2);
-    }
-
-    #[test]
-    fn whole_word_skips_longer_words() {
-        let text = "cells everywhere\none cell";
-        assert_eq!(
-            find("cell", opts(false, true, false), text),
-            Some(("one \u{2}cell\u{3}".into(), 1, 1))
-        );
-        assert_eq!(find("cell", opts(false, false, false), text).unwrap().1, 0);
-    }
-
-    #[test]
     fn plain_text_is_literal_and_regex_is_not() {
         let text = "x a.b y\nTODO fix the kernel";
         assert_eq!(

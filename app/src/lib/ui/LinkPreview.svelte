@@ -20,7 +20,6 @@
   import { dialogBox, notifyLayers } from "../primitives/layers";
 
   const SHOW_DELAY = 320;
-  const IMMEDIATE_DELAY = 80;
   const CARD_WIDTH = 380;
   const CARD_MAX_HEIGHT = 360;
   const SIZE_KEY = "orchid:linkPreviewSize";
@@ -111,7 +110,7 @@
     place = placePreview(req.rect, CARD_WIDTH, CARD_MAX_HEIGHT, window.innerWidth, window.innerHeight);
   }
 
-  // React to hover changes from the editor: releasing Option or leaving cancels
+  // React to hover changes from the editor: releasing ⌘ or leaving cancels
   // a pending open, and closes image peeks immediately (they have no close
   // button). Once open, link cards stay until closed via ×, Escape, or clicking
   // outside.
@@ -127,10 +126,8 @@
     untrack(() => {
       clearTimeout(showTimer);
       const token = ++seq;
-      const delay = req.immediate ? IMMEDIATE_DELAY : shown ? 120 : SHOW_DELAY;
-      showTimer = window.setTimeout(() => {
-        void loadPreview(req, token);
-      }, delay);
+      if (req.immediate) void loadPreview(req, token);
+      else showTimer = window.setTimeout(() => void loadPreview(req, token), shown ? 120 : SHOW_DELAY);
     });
   });
 
@@ -285,7 +282,7 @@
     background: none;
     color: var(--fg);
     font: inherit;
-    font-size: calc(12.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     text-align: left;
   }
   button.head {
@@ -310,9 +307,6 @@
   .action:last-child {
     margin-right: 4px;
   }
-  .action:hover {
-    color: var(--fg);
-  }
   .title {
     font-weight: 600;
     white-space: nowrap;
@@ -331,12 +325,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 140px;
-    font-size: calc(11.5px * var(--ui-scale));
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .folder {
     margin-left: auto;
     color: var(--fg-faint);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: calc(var(--type-xs) * var(--ui-scale));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -348,7 +342,7 @@
     overflow-y: auto;
     padding: 10px 14px 12px;
     font-family: var(--font-text);
-    font-size: calc(13.5px * var(--ui-scale));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     line-height: 1.55;
   }
   .preview-img {

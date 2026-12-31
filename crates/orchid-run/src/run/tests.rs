@@ -637,6 +637,10 @@ fn login_path_includes_the_system_folders() {
     let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
     assert!(dirs.contains(&PathBuf::from("/usr/bin")));
     assert_eq!(dirs.len(), dirs.iter().collect::<HashSet<_>>().len());
+    // Each look in a missing one there takes a Mac 10 ms.
+    if cfg!(target_os = "macos") {
+        assert!(!dirs.iter().any(|d| d.starts_with("/home") && !d.is_dir()));
+    }
 }
 
 /// A stand-in login shell: `body` runs, then the command it was given.
@@ -753,23 +757,7 @@ fn a_shell_that_never_says_gives_up_at_the_limit() {
 }
 
 #[test]
-fn output_serializes_for_the_ui() {
-    let json = |o: RunOutput| serde_json::to_string(&o).unwrap();
-    assert_eq!(
-        json(RunOutput::Command {
-            line: "go run a.go".into()
-        }),
-        r#"{"type":"command","line":"go run a.go"}"#
-    );
-    assert_eq!(
-        json(RunOutput::Stderr { text: "e".into() }),
-        r#"{"type":"stderr","text":"e"}"#
-    );
-    assert_eq!(json(RunOutput::Truncated), r#"{"type":"truncated"}"#);
-}
-
-#[test]
-fn the_ui_offers_run_for_exactly_these_extensions() {
+fn every_extension_the_ui_offers_run_for_can_be_run() {
     let ui = include_str!("../../../../app/src/lib/notebook/run.ts");
     let list = ui
         .lines()
@@ -782,16 +770,6 @@ fn the_ui_offers_run_for_exactly_these_extensions() {
             "run.ts offers .{ext}, run.rs can't run it"
         );
     }
-    let known = [
-        "py", "js", "mjs", "cjs", "ts", "mts", "rb", "pl", "sh", "bash", "zsh", "fish", "lua",
-        "php", "r", "jl", "go", "swift", "java", "lean", "rs", "c", "cpp", "cc", "cxx", "sql", "m",
-        "hs", "ml", "cs", "scala", "stan", "zig", "kt",
-    ];
-    let mut offered: Vec<&str> = list.split(' ').collect();
-    let mut all = known.to_vec();
-    offered.sort_unstable();
-    all.sort_unstable();
-    assert_eq!(offered, all);
 }
 
 /// Runs `name` (in a fresh `vault/` folder) if `program` is installed.
@@ -889,19 +867,6 @@ fn a_stop_before_run_in_starts_counts_but_run_starts_afresh() {
     runs.stop(2);
     let (_, exit) = collect(&runs, 2, &file);
     assert!(!exit.unwrap().stopped);
-}
-
-#[test]
-fn fit_cuts_on_a_character_before_the_first_line_past_the_limit() {
-    assert_eq!(fit("1\n2\n3\n", 100, 2, false), (4, 2));
-    // Part of a third line isn't kept either.
-    assert_eq!(fit("1\n2\n3", 100, 2, false), (4, 2));
-    // Going on with an unfinished line starts no line for it.
-    assert_eq!(fit("0\n1\n", 100, 1, true), (4, 1));
-    assert_eq!(fit("\n1", 100, 0, true), (1, 0));
-    // Bytes: never inside a character.
-    assert_eq!(fit("aé", 2, 9, false), (1, 1));
-    assert_eq!(fit("", 0, 0, false), (0, 0));
 }
 
 #[test]

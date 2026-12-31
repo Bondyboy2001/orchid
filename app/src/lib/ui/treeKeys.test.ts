@@ -39,24 +39,8 @@ describe("treeStep", () => {
     expect(treeStep("ArrowRight", ROWS, 5)).toBeNull();
   });
 
-  it("closes an open folder on ArrowLeft", () => {
-    expect(treeStep("ArrowLeft", ROWS, 2)).toEqual({ toggle: 2 });
-    expect(treeStep("ArrowLeft", ROWS, 0)).toEqual({ toggle: 0 });
-  });
-
-  it("goes up to the folder a row is in on ArrowLeft", () => {
-    expect(treeStep("ArrowLeft", ROWS, 3)).toEqual({ focus: 2 });
-    expect(treeStep("ArrowLeft", ROWS, 4)).toEqual({ focus: 0 });
-    expect(treeStep("ArrowLeft", ROWS, 1)).toEqual({ focus: 0 });
-  });
-
   it("does nothing on ArrowLeft at the top level", () => {
     expect(treeStep("ArrowLeft", ROWS, 6)).toBeNull();
-  });
-
-  it("opens the row on Enter, file or folder", () => {
-    expect(treeStep("Enter", ROWS, 3)).toEqual({ open: 3 });
-    expect(treeStep("Enter", ROWS, 1)).toEqual({ open: 1 });
   });
 
   it("ignores other keys and rows that aren't there", () => {

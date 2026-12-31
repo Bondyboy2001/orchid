@@ -27,7 +27,6 @@ import type { CellOutput } from "@orchid/shared/gen/CellOutput";
 import type { CmdError } from "@orchid/shared/gen/CmdError";
 import type { CsvEdit } from "@orchid/shared/gen/CsvEdit";
 import type { DeadLink } from "@orchid/shared/gen/DeadLink";
-import type { FolderEnv } from "@orchid/shared/gen/FolderEnv";
 import type { ExportedOutputs } from "@orchid/shared/gen/ExportedOutputs";
 import type { Heading } from "@orchid/shared/gen/Heading";
 import type { HeadingMatch } from "@orchid/shared/gen/HeadingMatch";
@@ -90,7 +89,7 @@ export interface LeanReading {
 export type ExactSearch = { matchCase: boolean; wholeWord: boolean; regex: boolean };
 
 export type {
-  AgentExit, AnsiPart, BatchCellResult, CopilotToolCall, CopilotToolsCommand, CellExit, CellOutput, CmdError, CsvEdit, DeadLink, ExportedOutputs, FolderEnv, Heading, HeadingMatch, Imported, JupyterNotebook, KernelArgument, KernelCompletions, LinkHealth, LspExit, LspServer, MatchCount, MergeWriteOutcome, NoteContent, NoteVersion, OpenRequest, RenameReport, Replaced, ReplaceReport, ResolvedLink, Reverted, RunExit, RunOutput, Scene, SearchHit, SwitchMatch, Symbols, TableMeta, TableRow, TableWindow, TagCount, TurnFile,
+  AgentExit, AnsiPart, BatchCellResult, CopilotToolCall, CopilotToolsCommand, CellExit, CellOutput, CmdError, CsvEdit, DeadLink, ExportedOutputs, Heading, HeadingMatch, Imported, JupyterNotebook, KernelArgument, KernelCompletions, LinkHealth, LspExit, LspServer, MatchCount, MergeWriteOutcome, NoteContent, NoteVersion, OpenRequest, RenameReport, Replaced, ReplaceReport, ResolvedLink, Reverted, RunExit, RunOutput, Scene, SearchHit, SwitchMatch, Symbols, TableMeta, TableRow, TableWindow, TagCount, TurnFile,
   TerminalTheme, ToolCheck, Trashed, TreeEntry, Typeset, TypesetError, VaultEvent, VaultInfo, WriteOutcome,
   CssSnippet, DiagnosticsReport, LiveWebAsk, LiveWebClip, LiveWebFind, LiveWebFound, LiveWebSaved, LiveWebState, PdfContext, ScreenPoint, VaultStateFiles, WebBounds, WebHole, WindowPlace,
   PageBox, PagePlace, PdfAnnotationEntry, PdfOutlineEntry, PdfPageSize, PdfPagesResult, PdfTextRun, SourcePlace,
@@ -137,21 +136,6 @@ export function isBackendError(e: unknown, kind: ErrorKind): e is BackendError {
 /** Where a piece of a vault's remembered state is kept: its `.orchid/`
  *  folder, or this machine's data folder. */
 export type StateScope = "vault" | "machine";
-
-/** What the textbook cleanup would do to a book (`textbook_preview`). */
-export interface TextbookPreview {
-  pdf?: { path: string };
-  candidate: string;
-  stable: boolean;
-  preservation: { bodyRetention: number; captionChecks: number; removedOutputs?: number };
-  chapters: { title: string; line: number; originalLine: number; structural: number; quality: number }[];
-  changes: { line: number; before: string; after: string }[];
-  findings: { line?: number; page?: number; priority?: string; message: string }[];
-  evidence?: [string, string, number][];
-  sections: { title: string; profiles: string[] }[];
-  math?: { total: number; unavailable?: string };
-  unavailable?: string;
-}
 
 /** Live websites, each a native webview laid over its tab, by the id `open` gives. */
 export interface LiveWeb {
@@ -211,9 +195,7 @@ export interface Backend {
    *  when `dir` is itself a hidden folder. */
   listHidden?(dir: string): Promise<TreeEntry[]>;
   readNoteLines?(path: string, line: number, limit?: number): Promise<string>;
-  reformatOutputs?(note: string, changes: { at: number; language: string; code: string; out: string }[]): Promise<void>;
   readNote(path: string): Promise<NoteContent>;
-  noteHashes?(paths: string[]): Promise<(string | null)[]>;
   bibliographyKeys?(path: string): Promise<string[]>;
   writeNote(path: string, text: string, baseHash: string): Promise<WriteOutcome>;
   /** Like `writeNote`, attempting an atomic 3-way merge in Rust against `baseText` on conflict. */
@@ -224,18 +206,16 @@ export interface Backend {
   unlinkedMentions(path: string, limit?: number): Promise<SearchHit[]>;
   createNote(path: string, text: string): Promise<string>;
   createFolder(path: string): Promise<void>;
-  /** The settings of the folder's `language` environment, whether or not
-   *  there is one yet. */
-  folderEnvSettings(path: string, language: string): Promise<FolderEnv>;
-  setupFolderEnv(path: string, language: string, version: string, packages: string): Promise<void>;
   /** Save bytes (a pasted or dropped file) as a new file at `path`, creating
    *  missing folders. A taken name becomes `name 1.ext`, `name 2.ext`, …
    *  (never overwritten). Resolves with the path used. */
   createAttachment(path: string, bytes: Uint8Array): Promise<string>;
   /** Replace the bytes of the existing file at `path` (a PDF saved with
    *  new highlights). If its first `kept` bytes are the file's as it was
-   *  opened (a PDF saved incrementally), only the rest need be sent. */
-  replaceFile(path: string, bytes: Uint8Array, kept?: number): Promise<void>;
+   *  opened (a PDF saved incrementally), only the rest need be sent. Whether
+   *  the PDF now also has highlights something else (another machine, through
+   *  a sync) had added to it since. */
+  replaceFile(path: string, bytes: Uint8Array, kept?: number): Promise<boolean>;
   /** Copy a file or folder from outside the vault (absolute `src`, e.g. a
    *  Finder drop) into folder `destDir` ("" = vault root), numbered like
    *  `createAttachment` if the name is taken. A folder comes with its
@@ -325,6 +305,8 @@ export interface Backend {
   deadLinks(): Promise<DeadLink[]>;
   /** Subscribe to batched vault changes; resolves with an unsubscribe function. */
   onVaultEvent(listener: (events: VaultEvent[]) => void): Promise<() => void>;
+  /** Another Orchid window saved the PDF at the path given. */
+  onPdfWritten(listener: (path: string) => void): Promise<() => void>;
   /** URL an `<img>` can load for a vault-relative file. */
   assetUrl(path: string): string;
   /** URL a frame can load a vault HTML page from, with its relative links
@@ -376,6 +358,8 @@ export interface Backend {
   /** The HTML page `path`, as saved, printed to raw PDF bytes by headless
    *  Chrome, as the vault's CV script prints it. */
   printPage(path: string): Promise<Uint8Array>;
+  /** A whole page's HTML (a note's, `notePage`) printed the same way. */
+  printHtml(html: string): Promise<Uint8Array>;
   /** Fence names that run as cells (Orchid's alias table). */
   cellLanguages(): Promise<string[]>;
   /** Run a code block of `note` in its session for the language (fresh if
@@ -434,14 +418,12 @@ export interface Backend {
    *  `formatCode` formats a cell: `Ok` with the code (null for a language
    *  Orchid can't format), or `Err` with why it couldn't be. */
   formatCells(path: string, language: string, codes: string[], wait?: boolean): Promise<Formatted[]>;
-  /** Independent cells from one folder. Null requests normal per-note formatting. */
-  formatFolderBatch?(path: string, language: string, codes: string[]): Promise<Formatted[] | null>;
   /** The formatters' config files (`ruff.toml`, `.clang-format`, …) found
    *  from `path`'s folder up, as they are now: it reads differently once one
    *  is added, edited or removed, so what was formatted before is again. */
   formatConfig(path: string): Promise<string>;
   /** A notebook's outputs as `saveOutputs` last kept them, if any. */
-  loadOutputs(note: string, snapshot?: boolean): Promise<string | null>;
+  loadOutputs(note: string): Promise<string | null>;
   /** Commit a cell patch. A null result requests a full snapshot after a stale revision. */
   saveOutputs(note: string, json: string): Promise<string | null>;
   parseJupyter(json: string): Promise<JupyterNotebook>;
@@ -550,6 +532,9 @@ export interface Backend {
   /** Post-process Orchid Clipper Markdown (localize images, format code blocks)
    *  and save the note into `folder`; returns its vault path. */
   websiteClipSave(folder: string, title: string, markdown: string): Promise<string>;
+  /** Localize the images and format the code blocks of the note at `path`, which
+   *  a link from another app wrote; what's typed in it meanwhile stays. */
+  websiteClipFinish(path: string): Promise<void>;
   /** The user asked to quit or closed the window; the UI saves, then calls `exitApp` or `cancelQuit`. */
   onQuitRequested(listener: () => void): Promise<() => void>;
   exitApp(): Promise<void>;
@@ -561,8 +546,6 @@ export interface Backend {
   /** Save the figures `keys` of Aster's page cache as new files at `path`,
    *  numbered; the path each saved one went to. */
   pasteAsterFigures(path: string, keys: string[]): Promise<Record<string, string>>;
-  /** Clean up `text`, the textbook at `path`, without changing the file. */
-  textbookPreview(path: string, text: string, removeOutputs: boolean): Promise<TextbookPreview>;
   /** Open another window showing `path` ("": an empty tab); resolves to its label. */
   openWindow(path: string, place?: WindowPlace): Promise<string>;
   /** Put window `label`'s top-left corner at `at`: it follows a tab being dragged out. */

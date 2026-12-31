@@ -48,3 +48,20 @@ test("wide content inside Lean English callouts scrolls horizontally", async ({ 
   expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
   expect(metrics.after).toBeGreaterThan(metrics.before);
 });
+
+test("with no Lean installed a file still completes, and In English says what it needs", async ({ page }) => {
+  await openDemo(page);
+  await page.evaluate(() => {
+    const mock = window.__orchidMock!;
+    mock.leanInEnglish = () => Promise.reject(new Error("“lean” isn't installed (looked in your shell's PATH)."));
+    return mock.createNote("sum.lean", "theorem add_twice : 1 = 1 := by\n  rfl\n");
+  });
+  await tree(page).getByRole("button", { name: "sum.lean", exact: true }).click();
+  await page.locator(".cm-content").first().press("ControlOrMeta+ArrowDown");
+  await page.keyboard.type("example := add_t");
+  await expect(page.locator(".cm-tooltip-autocomplete li")).toHaveText(["add_twice"]);
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".cm-content").first()).toContainText("example := add_twice");
+  await page.getByRole("button", { name: "In English" }).click();
+  await expect(page.getByRole("region", { name: "In English" })).toHaveText("Reading a file in English needs Lean, which isn't installed.");
+});

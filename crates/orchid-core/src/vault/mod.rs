@@ -19,7 +19,8 @@ use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
 pub use ops::{
-    IfExists, Imported, MergeWriteOutcome, RenameReport, WriteOutcome, write_under_root,
+    FileReplaced, IfExists, Imported, MergeWriteOutcome, RenameReport, WriteOutcome,
+    write_under_root,
 };
 pub use replace::{ReplaceReport, Replaced};
 pub use trash::Trashed;
@@ -189,6 +190,13 @@ pub(crate) struct Inner {
     /// Told of every note change (see `Vault::observe_notes`).
     observer: RwLock<Option<Arc<dyn NoteObserver>>>,
     removed_images: Mutex<HashMap<String, sync::DiskEntry>>,
+    /// The PDFs as this app wrote them (device, inode, size, time), and which
+    /// writer (window) did: one that isn't that window's was last written by
+    /// something else (see `replace_file_from`).
+    written_pdfs: Mutex<HashMap<(u64, u64, u64, i64), String>>,
+    /// What each writer last added to each PDF, by its path: what it has
+    /// erased since is told from what others added.
+    last_writes: Mutex<HashMap<(String, String), crate::pdf_merge::LastWrite>>,
     /// Highest trash entry timestamp (ms) created so far, avoiding O(N²)
     /// same-millisecond `mkdir` collisions when trashing many attachments.
     last_trash_ms: AtomicU64,
@@ -624,12 +632,15 @@ impl Inner {
         Ok(path)
     }
 
+    /// The path on disk of what's to be deleted (or, `restoring`, put back):
+    /// anything in the vault, hidden or not, but what Orchid or version
+    /// control keeps.
     pub(super) fn trash_path(&self, rel: &str, restoring: bool) -> Result<String> {
         if !paths::is_ignored(rel) {
             return self.disk_path(rel, restoring);
         }
         let path = self.disk_path_inner(rel, restoring, true)?;
-        if !is_hidden_user_file(&path) || (!restoring && !self.root.join(&path).is_file()) {
+        if path.split('/').any(paths::is_reserved) {
             return Err(Error::InvalidPath(path));
         }
         Ok(path)
@@ -915,6 +926,8 @@ impl Vault {
             cancel: AtomicBool::new(false),
             observer: RwLock::new(None),
             removed_images: Mutex::new(HashMap::new()),
+            written_pdfs: Mutex::new(HashMap::new()),
+            last_writes: Mutex::new(HashMap::new()),
             last_trash_ms: AtomicU64::new(0),
         });
         // The resolver/fuzzy rebuild is the first index's first step, off
@@ -1002,6 +1015,15 @@ impl Vault {
         Ok(self.inner.root.join(path))
     }
 
+    /// `disk_file`, also allowing PDFs kept in a hidden `.pdf/` folder.
+    pub fn pdf_file(&self, path: &str) -> Result<PathBuf> {
+        if paths::is_in_hidden_pdf_dir(path) {
+            self.disk_file_any(path)
+        } else {
+            self.disk_file(path)
+        }
+    }
+
     /// List hidden entries directly inside `dir` (`""` = vault root). When
     /// `dir` is itself a hidden folder (any component starting with `.`), all
     /// direct file and folder children are returned. Symlinks and Orchid's
@@ -1050,18 +1072,6 @@ impl Vault {
             entries.push(TreeEntry { path: rel, kind });
         }
         Ok(entries)
-    }
-
-    /// Stream-hash a note without UTF-8 validation, full-file allocation, or SQLite reads.
-    pub fn hash(&self, path: &str) -> Result<String> {
-        let path = self.inner.disk_path(path, false)?;
-        let abs = self.inner.root.join(&path);
-        let file = std::fs::File::open(&abs).map_err(missing_or_io(&path, &abs))?;
-        let mut hasher = blake3::Hasher::new();
-        hasher
-            .update_reader(file)
-            .map_err(missing_or_io(&path, &abs))?;
-        Ok(hasher.finalize().to_hex().to_string())
     }
 
     pub fn read(&self, path: &str) -> Result<NoteContent> {

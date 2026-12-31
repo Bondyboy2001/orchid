@@ -121,33 +121,27 @@ fn tag_rules() {
 }
 
 #[test]
-fn heading_text_keeps_code_math_and_line_breaks() {
-    let n = parse("# Use `x` and $y$ **now**\n\nTwo\nlines\n---\n");
-    let texts: Vec<_> = n.headings.iter().map(|h| h.text.as_str()).collect();
-    assert_eq!(texts, vec!["Use x and $y$ now", "Two lines"]);
-    // Code in a heading is still not scanned for links and tags.
-    let n = parse("# `[[not]] #nope`");
-    assert!(n.links.is_empty() && n.tags.is_empty());
-}
-
-#[test]
-fn headings_drop_a_trailing_block_id() {
-    let n = parse("# Title ^h1\n\nPara text ^p-1\n\nmid ^not here\n\na^b\n\n## Two\n");
-    let hs: Vec<_> = n
-        .headings
-        .iter()
-        .map(|h| (h.level, h.text.as_str(), h.line))
-        .collect();
-    assert_eq!(hs, vec![(1, "Title", 0), (2, "Two", 8)]);
-}
-
-#[test]
 fn frontmatter_feeds_aliases_tags_and_line_numbers() {
     let n = parse("---\naliases: [Al]\ntags: [fm]\n---\nline four [[X]] #body");
     assert_eq!(n.aliases, vec!["Al"]);
     assert_eq!(tags(&n), vec!["fm", "body"]);
     assert_eq!((n.links[0].line, n.links[0].col), (4, 10));
     assert_eq!(n.body_start, 33);
+}
+
+#[test]
+fn links_in_frontmatter_count() {
+    let text = "---\nlink: [a.pdf](.pdf/a%20b.pdf)\nup: \"[[Home]]\"\n---\n[[X]]";
+    let n = parse(text);
+    assert_eq!(
+        targets(&n),
+        vec![
+            (".pdf/a b.pdf", LinkKind::Markdown),
+            ("Home", LinkKind::Wiki),
+            ("X", LinkKind::Wiki)
+        ]
+    );
+    assert_eq!(&text[n.links[0].target_span.clone()], ".pdf/a%20b.pdf");
 }
 
 #[test]
@@ -168,15 +162,6 @@ fn crlf_line_endings_keep_line_numbers() {
     let n = parse("---\r\ntags: [a]\r\n---\r\none\r\ntwo [[X]] #t\r\n");
     assert_eq!((n.links[0].line, n.links[0].col), (4, 4));
     assert_eq!(tags(&n), vec!["a", "t"]);
-}
-
-#[test]
-fn a_big_note_yields_every_link_and_tag() {
-    // How long it takes is `adversarial_inputs_parse_in_linear_time`'s to guard.
-    let line = "Some text with [[Link]] and #tag and `code [[no]]` here.\n";
-    let n = parse(&line.repeat(10_000)); // ~580 KB
-    assert_eq!(n.links.len(), 10_000);
-    assert_eq!(n.tags.len(), 10_000);
 }
 
 #[test]

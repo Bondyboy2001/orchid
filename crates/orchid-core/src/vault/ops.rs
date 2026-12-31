@@ -108,6 +108,21 @@ fn parent_dir(abs: &Path) -> Result<&Path> {
         .ok_or_else(|| Error::InvalidPath(abs.display().to_string()))
 }
 
+/// What `replace_file_from` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileReplaced {
+    /// Nothing: the file no longer starts as it did. Send it whole.
+    No,
+    Written,
+    /// Written, with what something else had added to the PDF meanwhile.
+    Merged,
+}
+
+/// A PDF as it is on disk now, wherever it's moved.
+fn pdf_id(entry: &sync::DiskEntry) -> (u64, u64, u64, i64) {
+    (entry.dev, entry.ino, entry.size, entry.mtime_ns)
+}
+
 /// Write via a temp file in the same folder + rename, so readers never see a
 /// half-written note.
 fn atomic_write_with(
@@ -514,6 +529,50 @@ impl Inner {
         Ok(())
     }
 
+    /// Write `bytes` over the PDF at `path`, with what was added to it on disk
+    /// (it is `now` as something other than `writer` wrote it); false, and
+    /// nothing is written, if there is nothing of the kind.
+    fn merge_added(
+        &self,
+        path: &str,
+        abs: &Path,
+        now: &sync::DiskEntry,
+        bytes: &[u8],
+        writer: &str,
+    ) -> Result<bool> {
+        if !crate::is_pdf(path) || self.wrote_pdf(now, writer) {
+            return Ok(false);
+        }
+        let there = fs::read(abs).map_err(io_err(abs))?;
+        let key = (writer.to_owned(), path.to_owned());
+        let last = self.last_writes.lock().get(&key).cloned();
+        let Some(merged) =
+            crate::pdf_merge::merge_since(bytes, &there, last.as_ref()).filter(|m| m != bytes)
+        else {
+            return Ok(false);
+        };
+        atomic_write(abs, &merged)?;
+        self.sync_replaced_attachment(path, sync::hash_of(&merged))?;
+        Ok(true)
+    }
+
+    /// Whether the PDF is as `writer` itself last wrote it.
+    fn wrote_pdf(&self, now: &sync::DiskEntry, writer: &str) -> bool {
+        let written = self.written_pdfs.lock();
+        written.get(&pdf_id(now)).is_some_and(|w| w == writer)
+    }
+
+    /// The PDF at `path` is now as `writer` wrote it.
+    fn note_pdf_written(&self, path: &str, writer: &str) {
+        if crate::is_pdf(path)
+            && let Some(entry) = sync::stat(&self.root, path)
+        {
+            self.written_pdfs
+                .lock()
+                .insert(pdf_id(&entry), writer.to_owned());
+        }
+    }
+
     /// Update the index for an already-indexed attachment we just wrote,
     /// using the `hash` computed while writing so large PDFs aren't read back
     /// from disk and hashed a second time. Falls back to `sync` for notes or
@@ -798,35 +857,52 @@ impl Vault {
 
     /// Replace the bytes of the existing file at `path` (a PDF saved with new
     /// highlights, say). Unlike `write` there is no conflict check: it's for
-    /// files Orchid edits whole, not notes.
-    pub fn replace_file(&self, path: &str, bytes: &[u8]) -> Result<()> {
+    /// files Orchid edits whole, not notes. With `keep_added`, a PDF something
+    /// else has written since `writer` (a window) did keeps what that added.
+    pub fn replace_file(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        keep_added: bool,
+        writer: &str,
+    ) -> Result<FileReplaced> {
         let path = self.inner.disk_path(path, false)?;
         let abs = self.inner.root.join(&path);
         let _g = self.inner.lock_mutate();
         existing_file(&path, &abs)?;
+        if keep_added
+            && let Some(now) = sync::stat(&self.inner.root, &path)
+            && self.inner.merge_added(&path, &abs, &now, bytes, writer)?
+        {
+            return Ok(FileReplaced::Merged);
+        }
         atomic_write(&abs, bytes)?;
+        self.inner.note_pdf_written(&path, writer);
         let hash = sync::hash_of(bytes);
         self.inner.sync_replaced_attachment(&path, hash)?;
-        Ok(())
+        Ok(FileReplaced::Written)
     }
 
     /// `replace_file` for new bytes that keep the file's start (a PDF saved
     /// incrementally): only what follows byte `from` is sent, as `rest`. Its
     /// first `check` bytes must be what the file has there, or nothing is
-    /// written and it returns false (the file changed: send it whole).
+    /// written (`FileReplaced::No`). A PDF another machine, app or window added
+    /// to since `writer` (this window) read or wrote it keeps what they added
+    /// (`FileReplaced::Merged`).
     pub fn replace_file_from(
         &self,
         path: &str,
         from: u64,
         check: usize,
         rest: &[u8],
-    ) -> Result<bool> {
+        writer: &str,
+    ) -> Result<FileReplaced> {
         let path = self.inner.disk_path(path, false)?;
         let abs = self.inner.root.join(&path);
         let _g = self.inner.lock_mutate();
         existing_file(&path, &abs)?;
         let Some(expected) = rest.get(..check) else {
-            return Ok(false);
+            return Ok(FileReplaced::No);
         };
         let mut src = fs::File::open(&abs).map_err(io_err(&abs))?;
         if check > 0 {
@@ -834,8 +910,8 @@ impl Vault {
             src.seek(SeekFrom::Start(from)).map_err(io_err(&abs))?;
             match src.read_exact(&mut there) {
                 Ok(()) if there.as_slice() == expected => {}
-                Ok(()) => return Ok(false),
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+                Ok(()) => return Ok(FileReplaced::No),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(FileReplaced::No),
                 Err(e) => return Err(io_err(&abs)(e)),
             }
             src.seek(SeekFrom::Start(0)).map_err(io_err(&abs))?;
@@ -843,6 +919,36 @@ impl Vault {
         let before = crate::is_pdf(&path)
             .then(|| sync::stat(&self.inner.root, &path))
             .flatten();
+        let note_last = || {
+            if crate::is_pdf(&path) {
+                self.inner.last_writes.lock().insert(
+                    (writer.to_owned(), path.clone()),
+                    crate::pdf_merge::LastWrite {
+                        kept: from as usize + check,
+                        added: rest[check..].to_vec(),
+                    },
+                );
+            }
+        };
+        // What follows the bytes the window opened, unless it wrote it itself,
+        // came from elsewhere while the PDF was open.
+        if let Some(now) = &before
+            && now.size > from + check as u64
+            && !self.inner.wrote_pdf(now, writer)
+        {
+            let mut bytes = Vec::with_capacity(from as usize + rest.len());
+            (&src)
+                .take(from)
+                .read_to_end(&mut bytes)
+                .map_err(io_err(&abs))?;
+            bytes.extend_from_slice(rest);
+            let merged = self.inner.merge_added(&path, &abs, now, &bytes, writer)?;
+            if merged {
+                note_last();
+                return Ok(FileReplaced::Merged);
+            }
+            src.seek(SeekFrom::Start(0)).map_err(io_err(&abs))?;
+        }
         let mut hasher = blake3::Hasher::new();
         atomic_write_with(&abs, |dst| {
             copy_prefix_hashing(&src, &mut *dst, from, &mut hasher)?;
@@ -850,6 +956,8 @@ impl Vault {
             dst.write_all(rest)
         })?;
         let hash: crate::index::Hash = hasher.finalize().into();
+        self.inner.note_pdf_written(&path, writer);
+        note_last();
         self.inner.sync_replaced_attachment(&path, hash)?;
         let after = before
             .as_ref()
@@ -869,7 +977,7 @@ impl Vault {
                 .search
                 .restamp_pdf(&path, stamp(&old), stamp(&new));
         }
-        Ok(true)
+        Ok(FileReplaced::Written)
     }
 
     /// Copy the file or folder at `src` (outside the vault, e.g. dropped
@@ -1091,7 +1199,7 @@ impl Vault {
     }
 
     /// Resolve a hidden companion PDF in `<note_dir>/.pdf/` (from frontmatter
-    /// `source:` or exact `<note_stem>.pdf`).
+    /// `link:` or `source:`, or exact `<note_stem>.pdf`).
     fn resolve_companion_pdf(
         &self,
         note_path: &str,
@@ -1331,6 +1439,9 @@ impl Vault {
                 DeleteMode::Trash => {
                     self.inner
                         .move_to_trash(&path, &abs, std::time::SystemTime::now())?;
+                }
+                DeleteMode::Permanent if abs.is_dir() => {
+                    fs::remove_dir_all(&abs).map_err(io_err(&abs))?
                 }
                 DeleteMode::Permanent => fs::remove_file(&abs).map_err(io_err(&abs))?,
             }

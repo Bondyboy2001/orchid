@@ -148,6 +148,7 @@ const CROSS_REFERENCES = [
   "**Figure 2.1:** A plot\nFigure 2.2. Another\n> [!figure] Figure 3 caption\n> [!table] **Table 1.1** Values\nTable A.1: x\nFigures 2.1, 2.2 and 3; Tables 1.1–1.2, Figure [2.1a] (left) and 2.2, Fig 2.1.",
   "> [!theorem] Theorem 2a Name\n**Definition 1.1.** A map\nLemma 4: x\nProposition 5.\nCorollary 6 \nExample 7:\nBy Theorem 2a, Definition 1.1, lemma 4 and Example 7. The theorem 9 is missing.",
   "$$\nx = 1 \\tag{1.2}\n\\label{eq:one}\n$$\n$$ y \\tag*{E.3} \\label{eq:two} $$\n$$\nz (\\text{E1.4})\n$$\nSee (1.2), Eq. (1.2), Equation (3), (E.3), \\eqref{eq:one} and $\\eqref{eq:two}$; `\\eqref{eq:no}`.",
+  "$$\nx \\tag{1.1}\n$$ (eq:x)\nSee (1.1).\n$$a$$ and Figure 1.1: x\n> $$\n> 5\\$$ \\tag{2}\n> \\\\$$, Table 1.2\n(2)",
   "$$\nunclosed \\tag{9.9}\n\\label{eq:open}",
   "```\nFigure 1.1: code\nSee Figure 1.1\n```\n~~~\nTable 1.1: x\n```\n~~~\n> ````\n> Figure 1.2: y\n> ````\nFigure 1.3: real",
   "See `Figure 1.1`, ``Figure ` 1.1``, $Figure 1.1$, [Figure 1.1](x.md), [Figure 1.1](#), [[Figure 1.1]] and Figure 1.1.\nFigure 1.1: here",
@@ -310,55 +311,4 @@ test("table_wasm handles escapes, inline code, wikilinks, Unicode, and columnWid
   expect(parsedWasm).toEqual(parsedJs);
   expect(columnWidths(parsedWasm)).toEqual(columnWidths(parsedJs));
   expect(columnWidths(parsedWasm)).not.toBeNull();
-});
-
-test("lint_passes_wasm matches JS lintNote across bullets, wide bullets, inline code, and blank lines", async () => {
-  const cases = [
-    "- • Cargo\n- • Rust\n  - ◦ nested\n1. •\xa0one\n\n> - •quoted",
-    "• one\n  ◦ sub\n• two",
-    "-  Chapter 7\n- Chapter 13\n",
-    "- a\n  -   b\n  - c\n",
-    "-   [ ] task\n",
-    ">-  quoted\n> on\n",
-    "-   a\n    - nested\n",
-    "-   a\n\n    more of a\n",
-    "-   a\n  - b\n",
-    "-   a\n\n  after\n",
-    "```\n- • x\n• y\n-  code\n`a `b\n```",
-    "$$\n• x\n`a `b\n$$",
-    "---\na: |\n  • x\n---\n# Title\ntext",
-    "to use `Vec::with_capacity `whenever",
-    "use` a` or, ` b `.",
-    "# The `a `type\n\n- [ ] a `'static `bound\n\n| `a ` |\n| --- |\n| `b `c |",
-    "the method `next`to use, if`T`implements it",
-    "two `Vec`s, `map`ped and non`Copy` and 用`foo`函数",
-    "joined by `, ` here and `` `a` `` and ` ` space",
-    "the \\`*` (not multiplication) by `Deref` in\n\n`a `b",
-    "🌿 café `foo `bar\n## Next\n• item 🌿\n",
-    // Orchid's own blocks and links, which CommonMark reads otherwise.
-    "<div>\n\n• point\n-  wide\n\nuse `a`then\n\n</div>",
-    "[[`a`b]] and [[N|`a`b]]\n\n%% `a`b %%\n\n`c`d",
-    "- a\n   -  b\n",
-    "-  a\n\n$$\nx\n$$",
-    "-  a\n  $$\n  x\n  $$",
-    "- $$\n  `a`b\n  $$\n-  c",
-    "[^1]: `a`b\ntext\n\n10. `c`d",
-    "> ```\n\n$$\n`a`b\n$$\n\n`c`d",
-    "- a\n2. b",
-    "> q\n10) c",
-    "text\n2. b\n[^1]: note",
-    "![[a.png]]\n[^1]: note\n![[b.png]]",
-    "- b\n![[a.png]]\n| a | b |\n|---|---|",
-  ];
-
-  vi.resetModules();
-  const tsLint = (await import("../editor/format")).lintNote;
-  const tsResults = cases.map((c) => tsLint(c));
-
-  const wasmMod = await import("./textWasm");
-  expect(await wasmMod.preloadTextWasm()).toBe(true);
-  const wasmLint = (await import("../editor/format")).lintNote;
-  cases.forEach((c, idx) => {
-    expect(wasmLint(c), c).toBe(tsResults[idx]);
-  });
 });

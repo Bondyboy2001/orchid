@@ -1,24 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { activeTab, fileAction, fileText, openDemo, tree } from "./helpers";
 
-test("Open web viewer opens a virtual tab without creating vault files", async ({ page }) => {
-  await openDemo(page);
-  const paths = () => page.evaluate(async () => (await window.__orchidMock!.tree()).map((e) => e.path));
-  const before = await paths();
-  await fileAction(page, "Open web viewer");
-  const field = page.getByRole("dialog", { name: "Open web viewer" }).getByRole("textbox", { name: "Link" });
-  await field.fill("example.com/demo");
-  await field.press("Enter");
-
-  const toolbar = page.getByRole("toolbar", { name: "Web viewer" });
-  await expect(toolbar).toBeVisible();
-  await expect(toolbar.getByRole("textbox", { name: "Web address" })).toHaveValue("https://example.com/demo");
-  expect(await paths()).toEqual(before);
-});
-
 test("Open web viewer toolbar offers Open in browser, Copy URL, Find, and Clip", async ({ page }) => {
   await openDemo(page);
-  await fileAction(page, "Open web viewer");
+  await page.getByLabel("New tab", { exact: true }).getByRole("button", { name: "Web viewer" }).click();
   const field = page.getByRole("dialog", { name: "Open web viewer" }).getByRole("textbox", { name: "Link" });
   await field.fill("example.com/demo");
   await field.press("Enter");

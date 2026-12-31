@@ -54,14 +54,14 @@
   <div class="hints">
     {#if saveIn !== null}
       <button type="button" class="hint primary" disabled={!url.trim()} onclick={() => save(saveIn)}>
-        <span>Create</span><kbd>↵</kbd>
+        <span>Create</span><span class="keys"><kbd class="key">↵</kbd></span>
       </button>
     {:else}
       <button type="button" class="hint primary" disabled={!url.trim()} onclick={() => submit(false)}>
-        <span>Open</span><kbd>↵</kbd>
+        <span>Open</span><span class="keys"><kbd class="key">↵</kbd></span>
       </button>
       <button type="button" class="hint" disabled={!url.trim()} onclick={() => submit(true)}>
-        <span>Clip to note</span><kbd>⇧↵</kbd>
+        <span>Clip to note</span><span class="keys"><kbd class="key">⇧</kbd><kbd class="key">↵</kbd></span>
       </button>
     {/if}
   </div>
@@ -72,18 +72,19 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 14px 10px;
+    padding: 0 10px 10px;
   }
   .hint {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
+    gap: var(--gap);
+    min-height: calc(var(--row) * var(--ui-scale));
+    padding: 0 8px;
     border: 0;
     border-radius: var(--radius-md);
     background: transparent;
     color: var(--fg-muted);
-    font: calc(12px * var(--ui-scale)) var(--font-ui);
+    font: inherit;
     cursor: pointer;
     transition: color 120ms;
   }
@@ -96,9 +97,5 @@
   .hint:disabled {
     opacity: 0.45;
     cursor: default;
-  }
-  kbd {
-    font: calc(11px * var(--ui-scale)) var(--font-ui);
-    color: var(--fg-faint);
   }
 </style>

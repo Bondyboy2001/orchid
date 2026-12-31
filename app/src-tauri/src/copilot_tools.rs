@@ -30,24 +30,17 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::shell::Shell;
 
-mod bench;
 mod mcp;
 mod vault_tools;
 
-pub use bench::run_benchmark_mcp;
 use mcp::{Request, agents_socket, listen};
 pub use mcp::{run_mcp, run_server};
-use vault_tools::{
-    run_audit_textbook_note, run_extract_pdf_figure, run_fix_textbook_note, run_note_links,
-    run_read_pdf_pages, run_repair_textbook_passages, run_search_vault,
-};
+use vault_tools::{run_note_links, run_read_pdf_pages, run_search_vault};
 
 /// The argument that makes the app's binary this server instead of the app.
 pub const FLAG: &str = "--copilot-tools";
 /// The same server for agents outside Orchid, on the running app's fixed socket.
 pub const MCP_FLAG: &str = "--mcp";
-/// Headless MCP server over a disposable temp vault for automated skill benchmarks.
-pub const BENCHMARK_MCP_FLAG: &str = "--benchmark-mcp";
 /// The event a window gets for each call.
 const EVENT: &str = "copilot-tool";
 /// How long a window has to answer: a run waits two minutes at most, so
@@ -216,34 +209,6 @@ const TOOLS: &[Tool] = &[
         answer: Answer::Vault(run_read_pdf_pages),
     },
     Tool {
-        name: "extract_pdf_figure",
-        title: "Extract PDF figure",
-        kind: "read",
-        description: "For a Markdown textbook only: render a PDF page, apply generous non-clipping padding and light outer whitespace trimming, losslessly optimize the PNG (grayscale/RGB/RGBA), save it under .attachments/<Book>/, and return the image for visual inspection so it can be inserted into the textbook note. Use preview_only: true to inspect a page before passing a loose normalized `crop` box [x0, y0, x1, y1]. Never crop tightly.",
-        input: || {
-            json!({
-                "type": "object",
-                "required": ["note_path", "page"],
-                "properties": {
-                    "note_path": { "type": "string", "description": "The Markdown book note path in the vault" },
-                    "pdf_path": { "type": "string", "description": "Optional companion PDF path in the vault (auto-discovers sibling or .pdf/ match if omitted)" },
-                    "page": { "type": "integer", "minimum": 1, "description": "1-based physical PDF page containing the figure" },
-                    "figure": { "type": "string", "description": "Optional figure label for the filename and alt text (e.g. '13.1')" },
-                    "crop": {
-                        "type": "array",
-                        "minItems": 4,
-                        "maxItems": 4,
-                        "items": { "type": "number", "minimum": 0, "maximum": 1 },
-                        "description": "Optional loose normalized box [x0, y0, x1, y1] in 0..=1. Extra safety padding is added automatically so labels and panels are never clipped."
-                    },
-                    "width": { "type": "integer", "minimum": 600, "maximum": 3000, "description": "Render width in pixels before trimming (default 1600)" },
-                    "preview_only": { "type": "boolean", "description": "Return the rendered PNG without saving an attachment yet (default false)" }
-                }
-            })
-        },
-        answer: Answer::Vault(run_extract_pdf_figure),
-    },
-    Tool {
         name: "run_all_blocks",
         title: "Run all code blocks",
         kind: "execute",
@@ -282,46 +247,6 @@ const TOOLS: &[Tool] = &[
         description: "How Orchid, the app itself, works: its features, commands and the user's current shortcuts. Give the topic for just that part.",
         input: help_input,
         answer: Answer::Window,
-    },
-    Tool {
-        name: "audit_textbook_note",
-        title: "Check textbook",
-        kind: "read",
-        description: "Read-only structural, math, code, figure, footnote, and PDF cross-reference audit for a Markdown book (never notebooks). Auto-discovers companion PDF; use summary_only + queue_offset to paginate.",
-        input: audit_textbook_input,
-        answer: Answer::Vault(run_audit_textbook_note),
-    },
-    Tool {
-        name: "fix_textbook_note",
-        title: "Clean up textbook",
-        kind: "edit",
-        description: "Apply deterministic mechanical cleanup, checked against its PDF, to a Markdown book (never notebooks). Saves the note unless dry_run is true; each switch below is one kind of fix.",
-        input: fix_textbook_input,
-        answer: Answer::Vault(run_fix_textbook_note),
-    },
-    Tool {
-        name: "repair_textbook_passages",
-        title: "Repair textbook passages",
-        kind: "edit",
-        description: "Verify or apply up to 20 disjoint PDF-confirmed edits at 1-based Markdown lines using the latest audit revision. Checks preservation and regressions; preview by default. Returns newRevision and lineDelta on save.",
-        input: || {
-            json!({
-                "type":"object","required":["path","revision","edits","plan","verification"],
-                "properties":{
-                    "path":{"type":"string"},"revision":{"type":"string"},"pdf_path":{"type":"string"},
-                    "dry_run":{"type":"boolean","default":true},
-                    "plan":{"type":"string","description":"Scope and source-based correction plan."},
-                    "verification":{"type":"string","description":"Specific PDF evidence and post-write check."},
-                    "preview_id":{"type":"string","description":"Required for a write. Use the previewId from the identical preview."},
-                    "edits":{"type":"array","minItems":1,"maxItems":20,"items":{
-                        "type":"object","required":["line","before","after","page","reason"],
-                        "properties":{"line":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1},
-                            "before":{"type":"string"},"after":{"type":"string"},"reason":{"type":"string"}}
-                    }}
-                }
-            })
-        },
-        answer: Answer::Vault(run_repair_textbook_passages),
     },
 ];
 
@@ -400,7 +325,6 @@ fn help_input() -> Value {
                     "websites",
                     "finding and organising",
                     "copilot",
-                    "textbooks",
                     "settings",
                 ],
             },
@@ -417,58 +341,6 @@ fn pdf_pages_input() -> Value {
             "to": { "type": "integer", "description": "Last page to read (1-based, inclusive; defaults to `from`, capped at 20 pages per call)" },
         },
         "required": ["path", "from"],
-    })
-}
-
-fn audit_textbook_input() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "description": "Vault-relative Markdown book path" },
-            "from_line": { "type": "integer", "description": "Optional 1-based start line (range audits omit PDF validators and reviewQueue)" },
-            "to_line": { "type": "integer", "description": "Optional 1-based end line" },
-            "queue_offset": { "type": "integer", "minimum": 0, "description": "Pagination offset from reviewQueue.nextOffset in whole-book summary audits" },
-            "queue_from_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based start line to filter cached whole-book reviewQueue while keeping PDF validators" },
-            "queue_to_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based end line to filter cached whole-book reviewQueue" },
-            "summary_only": { "type": "boolean", "description": "Return compact counts, bounded samples, and paginated reviewQueue (default false)" },
-            "pdf_path": { "type": "string", "description": "Optional companion PDF path (auto-discovers sibling or .pdf/ match if omitted)" },
-        },
-        "required": ["path"],
-    })
-}
-
-fn fix_textbook_input() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "description": "Vault-relative Markdown book path" },
-            "dry_run": { "type": "boolean", "description": "Preview without saving (default false)" },
-            "summary_only": { "type": "boolean", "description": "Return counts, preservation, and bounded samples (default false)" },
-            "hyphen_splits": { "type": "boolean", "description": "Join OCR hyphen splits (default true)" },
-            "equation_tags": { "type": "boolean", "description": "Convert trailing \\quad (N) tags to \\tag{N}\\label{...} (default true)" },
-            "wrap_callouts": { "type": "boolean", "description": "Wrap numbered statements, figures, and tables in callouts (default true)" },
-            "figure_spacing": { "type": "boolean", "description": "Blank lines around standalone local figures (default true)" },
-            "remove_contents": { "type": "boolean", "description": "Remove printed Table of Contents / List of Figures / Tables (default true)" },
-            "normalize_headings": { "type": "boolean", "description": "Normalize numbered headings like '# 1 | Title' to '# 1. Title' (default true)" },
-            "align_headings_to_pdf": { "type": "boolean", "description": "Align heading levels to PDF outline bookmarks (default true)" },
-            "lint_spacing": { "type": "boolean", "description": "Enforce Orchid Markdown blank-line and heading spacing (default true)" },
-            "unwrap_lines": { "type": "boolean", "description": "Unwrap hard-wrapped prose lines and mid-sentence splits (default true)" },
-            "remove_rules": { "type": "boolean", "description": "Remove leftover --- line breaks (default true)" },
-            "group_footnotes": { "type": "boolean", "description": "Convert matched superscripts and group under # Footnotes (default true)" },
-            "group_figures": { "type": "boolean", "description": "Group > [!figure] callouts under # Figures before # Footnotes (default true)" },
-            "link_eq_refs": { "type": "boolean", "description": "Link unambiguous Eq. (N) prose refs to Eq. $\\eqref{...}$ (default true)" },
-            "remove_outputs": { "type": "boolean", "description": "Remove confirmed generated Jupyter/Python output fences (default true)" },
-            "tag_code_blocks": { "type": "boolean", "description": "Tag clear code blocks, unwrap URL fences, and restore PDF-proven filenames/indentation/backticks (default true)" },
-            "fix_bold_math": { "type": "boolean", "description": "Match formula symbols, scripts, accents, math alphabets, and bold weight to PDF glyphs and normalize math commands (default true)" },
-            "bullet_paragraphs": { "type": "boolean", "description": "Prefix plain prose paragraphs with `- ` (default false)" },
-            "pdf_path": { "type": "string", "description": "Optional companion PDF path (auto-discovers sibling or .pdf/ match if omitted)" },
-            "strip_headers": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Exact trimmed repeated running headers to strip"
-            },
-        },
-        "required": ["path"],
     })
 }
 
@@ -659,10 +531,35 @@ mod tests {
             ));
         }
         ts.push_str("} as const;\n");
+        export_or_check("orchidTools.ts", &ts);
+    }
+
+    /// Each tool's schema as text, for an agent that would otherwise read it
+    /// from a file before its first call.
+    #[test]
+    fn export_bindings_orchid_tool_schemas() {
+        let lines: Vec<String> = TOOLS
+            .iter()
+            .map(|t| {
+                json!({ "name": t.name, "description": t.description, "parameters": (t.input)() })
+                    .to_string()
+            })
+            .collect();
+        let ts = format!(
+            "// Generated from app/src-tauri/src/copilot_tools.rs by `bun run bindings`. Do not edit.\n\
+             // The schemas of Orchid's tools, one a line.\n\
+             export const ORCHID_TOOL_SCHEMAS = {};\n",
+            serde_json::to_string(&lines.join("\n")).unwrap()
+        );
+        export_or_check("orchidToolSchemas.ts", &ts);
+    }
+
+    fn export_or_check(name: &str, ts: &str) {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/shared/src/gen/orchidTools.ts");
+            .join("../../packages/shared/src/gen")
+            .join(name);
         if cfg!(feature = "ts") {
-            std::fs::write(&file, &ts).unwrap();
+            std::fs::write(&file, ts).unwrap();
         }
         let written = std::fs::read_to_string(&file).unwrap();
         assert!(
@@ -671,84 +568,4 @@ mod tests {
             file.display()
         );
     }
-
-    #[test]
-    fn the_fix_tool_offers_every_switch_with_its_default() {
-        let tools = tools();
-        let fix = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == "fix_textbook_note")
-            .unwrap();
-        let properties = &fix["inputSchema"]["properties"];
-        for (name, default) in crate::textbook::FixOptions::SWITCHES {
-            let text = properties[*name]["description"].as_str().unwrap_or("");
-            assert!(text.ends_with(&format!("(default {default})")), "{name}");
-        }
-        assert!(properties["strip_headers"].is_object());
-    }
-}
-
-#[cfg(test)]
-#[test]
-#[ignore = "replay one textbook tool call in a disposable benchmark vault"]
-fn textbook_benchmark_call() {
-    let run = PathBuf::from(std::env::var_os("ORCHID_REVIEW_RUN").unwrap());
-    assert!(
-        run.canonicalize()
-            .unwrap()
-            .starts_with(std::env::temp_dir().canonicalize().unwrap())
-            || run.canonicalize().unwrap().starts_with("/private/tmp")
-    );
-    let root = run.join("vault");
-    assert_eq!(
-        root.canonicalize().unwrap(),
-        run.canonicalize().unwrap().join("vault")
-    );
-    let request: Value =
-        serde_json::from_slice(&std::fs::read(run.join("request.json")).unwrap()).unwrap();
-    let tool = request["tool"].as_str().unwrap();
-    assert!(matches!(
-        tool,
-        "audit_textbook_note" | "fix_textbook_note" | "repair_textbook_passages" | "read_pdf_pages"
-    ));
-    let cache = tempfile::tempdir().unwrap();
-    let vault = Vault::open(
-        &root,
-        cache.path(),
-        orchid_core::VaultOptions {
-            watch: false,
-            background: false,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let reply = handle_backend_tool_with_vault(&vault, tool, &request["args"]).unwrap();
-    if tool == "audit_textbook_note"
-        && std::env::var_os("ORCHID_BENCH_PAGES").is_some()
-        && request["args"]["summary_only"] == true
-        && !reply.is_error
-    {
-        let mut page: Value = serde_json::from_str(&reply.text).unwrap();
-        let mut pages = Vec::new();
-        while let Some(offset) = page["reviewQueue"]["nextOffset"].as_u64() {
-            let mut args = request["args"].clone();
-            args["queue_offset"] = json!(offset);
-            let next = handle_backend_tool_with_vault(&vault, tool, &args).unwrap();
-            assert!(!next.is_error);
-            let result: Value = serde_json::from_str(&next.text).unwrap();
-            assert_eq!(result["revision"], page["revision"]);
-            assert_eq!(result["reviewQueue"]["offset"], offset);
-            pages.push(result.clone());
-            page = result;
-        }
-        std::fs::write(run.join("pages.json"), serde_json::to_vec(&pages).unwrap()).unwrap();
-    }
-    let mut output = std::fs::File::create_new(run.join("response.json")).unwrap();
-    serde_json::to_writer(
-        &mut output,
-        &json!({"error":reply.is_error,"text":reply.text}),
-    )
-    .unwrap();
 }

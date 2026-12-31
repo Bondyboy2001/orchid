@@ -338,6 +338,25 @@ fn a_formatter_s_colours_are_taken_out_of_its_error() {
 }
 
 #[tokio::test]
+async fn a_package_cell_s_files_are_each_formatted() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Formatters::new(dir.path().join("formatters"));
+    let code = "%%package p\n\n-- lib.rs --\npub mod a;pub fn b()->i32{1}\n-- a.rs --\n\nfn broken( {\n\n\n--  data.txt  --\n a=1\n-- main.rs --\nfn main(){p::b();}";
+    let want = "%%package p\n-- lib.rs --\npub mod a;\n\npub fn b() -> i32 {\n    1\n}\n\n-- a.rs --\nfn broken( {\n\n--  data.txt  --\n a=1\n-- main.rs --\nfn main() {\n    p::b();\n}";
+    let Some(out) = format_in(&f, "rust", code, None, true).await else {
+        return;
+    };
+    assert_eq!(out.unwrap(), want);
+    assert_eq!(
+        format_in(&f, "rust", want, None, true)
+            .await
+            .unwrap()
+            .unwrap(),
+        want
+    );
+}
+
+#[tokio::test]
 async fn a_rust_cell_s_strings_over_lines_keep_their_text() {
     let (_dir, f) = formatters();
     let code = "let s = \"a\n    b\nc\";\nlet t = r#\"\n\n  d\"#;\nlet x=1;";
@@ -1541,7 +1560,7 @@ async fn deno_batches_keep_order_and_fall_back_for_errors_and_project_settings()
     codes[0] = "  ".into();
     codes[1] = "x();\nwhile(x){y()}\nz()\n".into();
     let batch =
-        f.0.file_batch((Tool::Deno, "ts"), &codes, folder.clone(), true, &path)
+        f.0.file_batch((Tool::Deno, "ts"), &codes, file.as_deref(), true, &path)
             .await
             .unwrap();
     assert_eq!(batch.len(), codes.len());
@@ -1568,7 +1587,7 @@ async fn deno_batches_keep_order_and_fall_back_for_errors_and_project_settings()
     assert_eq!(mixed[4], batch[4]);
     codes[3] = "%%writefile a.txt\nx= 1".into();
     let with_magic =
-        f.0.file_batch((Tool::Deno, "ts"), &codes, folder.clone(), true, &path)
+        f.0.file_batch((Tool::Deno, "ts"), &codes, file.as_deref(), true, &path)
             .await
             .unwrap();
     assert_eq!(with_magic[3], Ok(Some(codes[3].clone())));
@@ -1576,12 +1595,7 @@ async fn deno_batches_keep_order_and_fall_back_for_errors_and_project_settings()
     codes[3] = "const x=3".into();
     std::fs::write(folder.join("deno.json"), r#"{"fmt":{"semiColons":false}}"#).unwrap();
     assert!(
-        f.0.file_batch((Tool::Deno, "ts"), &codes, folder, true, &path)
-            .await
-            .is_none()
-    );
-    assert!(
-        f.folder_batch("ts", &codes, file.as_deref().unwrap(), &path)
+        f.0.file_batch((Tool::Deno, "ts"), &codes, file.as_deref(), true, &path)
             .await
             .is_none()
     );
@@ -1600,9 +1614,14 @@ async fn clang_batches_match_single_cells_and_preserve_kernel_commands() {
     codes[1] = "int a=0;\nwhile(a<3){\na++;\n}\nreturn a;\n".into();
     for ext in ["c", "cpp"] {
         let out = f
-            .folder_batch(ext, &codes, &dir.path().join("Book.md"), &path)
-            .await
-            .unwrap();
+            .format_cells(
+                ext,
+                codes.clone(),
+                Some(dir.path().join("Book.md")),
+                true,
+                path.clone(),
+            )
+            .await;
         for i in [0, 1] {
             assert_eq!(
                 out[i],
@@ -1615,7 +1634,7 @@ async fn clang_batches_match_single_cells_and_preserve_kernel_commands() {
         f.0.file_batch(
             (Tool::ClangFormat, "cpp"),
             &codes,
-            dir.path().to_owned(),
+            Some(&dir.path().join("n.md")),
             true,
             &path,
         )
@@ -1686,13 +1705,6 @@ async fn mixed_note_batches_match_individual_cells() {
                 .take(count)
                 .collect();
             let expected: Vec<_> = singles.into_iter().cycle().take(count).collect();
-            if matches!(kind, Tool::Deno | Tool::ClangFormat) {
-                let folder = f
-                    .folder_batch(label, &codes, &file, &path)
-                    .await
-                    .unwrap_or_else(|| panic!("declined folder batch for {label}"));
-                assert_eq!(folder, expected, "folder batch for {label}");
-            }
             let cells = f
                 .format_cells(label, codes, Some(file.clone()), true, path.clone())
                 .await;
@@ -1724,6 +1736,21 @@ async fn rust_cells_batch_matches_single_cell_formatting() {
         ":dep serde = \"1\"\nlet x=1+2;".to_string(),
         "fn broken( {".to_string(),
         "struct Pair{a:i32,b:i32}".to_string(),
+        "%%package p\nfn main(){let x=1;}".to_string(),
+        // Errors of each kind; those of no end stop rustfmt partway.
+        "let l=match l{Cons(head, __ tail)=>1,};".to_string(),
+        "let s=\"never closed;".to_string(),
+        "let  y=2;".to_string(),
+        "/* never closed".to_string(),
+        "foo(];\nlet  z=3;".to_string(),
+        "}\nmod nope;\nfn b(){".to_string(),
+        "mod nope;\nlet  a=1;".to_string(),
+        "let x='abc;\nlet y=0b12;".to_string(),
+        format!(
+            "let  s=\"{}\";   \n/* a   \n b */ let t=1;",
+            "a".repeat(120)
+        ),
+        "struct Q{a:i32}".to_string(),
     ];
     let mut expected = Vec::new();
     for code in &codes {
@@ -1731,20 +1758,6 @@ async fn rust_cells_batch_matches_single_cell_formatting() {
     }
     let got = f.format_cells("rust", codes, Some(file), true, path).await;
     assert_eq!(got, expected);
-}
-
-#[test]
-fn deno_error_indices_parses_failing_paths() {
-    let stderr = "Error formatting: /tmp/x/1.ts\n   SyntaxError: Expected\nError formatting: C:\\tmp\\3.ts\nError formatting: /tmp/99.ts\n";
-    let bad = batch::deno_error_indices(stderr, 4, "ts");
-    assert_eq!(bad, std::collections::HashSet::from([1, 3]));
-}
-
-#[test]
-fn gofmt_error_indices_parses_failing_paths() {
-    let stderr = "/tmp/x/1.go:2:14: expected ')', found '{'\nC:\\tmp\\3.go:1:1: expected package\n/tmp/99.go:1:1: bad\n";
-    let bad = batch::gofmt_error_indices(stderr, 4);
-    assert_eq!(bad, std::collections::HashSet::from([1, 3]));
 }
 
 #[tokio::test]
@@ -1803,4 +1816,243 @@ async fn deno_and_go_batches_format_valid_cells_and_isolate_errors() {
             ))
         );
     }
+}
+
+/// Many cells go to Ruff as files, not one by one to its server: the same,
+/// their errors too.
+#[tokio::test]
+async fn python_cells_as_files_match_single_cell_formatting() {
+    let (dir, f) = formatters();
+    let path = path_env();
+    if find_program("ruff", &path).is_none() {
+        return;
+    }
+    let folder = dir.path().join("a \"b\", # c");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("z_local.py"), "").unwrap();
+    let file = folder.join("study.notebook");
+    let kinds = [
+        "x=[1,2,3,]",
+        "import z_local\nimport os,sys\nimport a_external\ndef f():\n  return 1\nf( )",
+        "for x in range(3:\n    print( x )",
+        "import os\nx = = 2",
+        "s = 'é' + + ]",
+        "%timeit  sum( [1,2] )",
+        "%%writefile m.py\nimport sys\nimport os\ny=2",
+        "%%writefile m.py\n\n\ny = (",
+        "  \n",
+        "# only a comment",
+        "x = 'never closed",
+        "def g():\n    \"\"\"D.\n\n    >>> f( 1,2 )\n    \"\"\"\n",
+    ];
+    let codes: Vec<String> = (0..kinds.len() * 6)
+        .map(|n| kinds[n % kinds.len()].to_string())
+        .collect();
+    let mut expected = Vec::new();
+    for code in &kinds {
+        let one = f.format_cells(
+            "python",
+            vec![code.to_string()],
+            Some(file.clone()),
+            true,
+            path.clone(),
+        );
+        expected.extend(one.await);
+    }
+    let got = f
+        .format_cells("python", codes, Some(file), true, path)
+        .await;
+    for (n, cell) in got.iter().enumerate() {
+        assert_eq!(
+            cell,
+            &expected[n % kinds.len()],
+            "{}",
+            kinds[n % kinds.len()]
+        );
+    }
+}
+
+/// One cell a tool can't take holds none of the others back, and every cell
+/// comes out as it does on its own.
+#[tokio::test]
+async fn batches_with_odd_cells_match_single_cell_formatting() {
+    let (dir, f) = formatters();
+    let path = path_env();
+    let file = dir.path().join("n.md");
+    for (language, codes) in [
+        (
+            "go",
+            vec![
+                "import \"fmt\"\nfunc  f(){\nfmt.Println( `a\n  b` )\n}",
+                "// c\nvar  x=1\n\n",
+                "x:=1\nif x==1{\ny( )\n}",
+                "package  main\nfunc  g(){}",
+                "  type T struct{a int;bb string}",
+                "func (",
+                "type  U struct{\na int\nbbb string // d\n}\n",
+                "//go:build a&&b",
+                "// A\n//\n// B\nfunc  h(){}",
+                "\n\nvar  y=`package p`\n\n",
+                "x:=1\nx x",
+            ],
+        ),
+        (
+            "c",
+            vec![
+                "int  a=1;",
+                "}\nint f( {",
+                "// last\n#define X 1\n#define YY 2",
+                "f( a*b );",
+                "int g(){return 1;}\n",
+            ],
+        ),
+        (
+            "r",
+            vec!["x=1", "f <- function( {", "y=c(1,2)\n", "z<-3; w<-4"],
+        ),
+        (
+            "css",
+            vec!["a{color:red}", "a { color: red", ".b{margin:0}\n"],
+        ),
+    ] {
+        if find_program(program(language), &path).is_none() {
+            continue;
+        }
+        let mut expected = Vec::new();
+        for code in &codes {
+            expected.push(
+                f.format(language, code, Some(&file), true, true, &path)
+                    .await,
+            );
+        }
+        let codes = codes.into_iter().map(String::from).collect();
+        let got = f
+            .format_cells(language, codes, Some(file.clone()), true, path.clone())
+            .await;
+        assert_eq!(got, expected, "{language}");
+    }
+}
+
+/// Cells gofmt, clang-format and Deno each spoiled a little more every time.
+#[tokio::test]
+async fn odd_cells_come_out_whole_and_stay_put() {
+    let (_dir, f) = formatters();
+    for (language, code, want) in [
+        ("go", "//go:build a && !b", "//go:build a && !b"),
+        (
+            "go",
+            "type  T int\n//go:build a\n",
+            "type T int\n\n//go:build a\n",
+        ),
+        ("go", "//go:build a\nx:=1", "//go:build a\nx := 1"),
+        (
+            "go",
+            "// A\n//\n// B\nfunc  f(){}",
+            "// A\n//\n// B\nfunc f() {}",
+        ),
+        (
+            "go",
+            "// c\npackage  main\nvar  x=1",
+            "// c\npackage main\n\nvar x = 1",
+        ),
+        (
+            "go",
+            "func put16(x int) int { return x }\nfunc put8(x int) int { return x }",
+            "func put16(x int) int { return x }\n\nfunc put8(x int) int { return x }",
+        ),
+        (
+            "go",
+            "x := 1 // a\nif x == 1 { // bb\n\ty()\n}",
+            "x := 1 // a\n\nif x == 1 { // bb\n\ty()\n}",
+        ),
+        (
+            "c",
+            "#define A 1\n    /* one\n       two */\n#define B 2",
+            "#define A 1\n/* one\n   two */\n#define B 2",
+        ),
+        (
+            "sql",
+            "$$ select 1\n\n\n\nselect 2\n",
+            "$$ select 1\n\n\n\nselect 2\n",
+        ),
+        ("julia", "?sin", "?sin"),
+        ("julia", "]add  X", "]add  X"),
+    ] {
+        let Some(out) = cell(&f, language, code).await else {
+            continue;
+        };
+        assert_eq!(out, want, "{language}");
+        assert_eq!(cell(&f, language, &out).await.unwrap(), want, "{language}");
+    }
+}
+
+/// The line an error names is the cell's own, whatever the cell was put in.
+#[tokio::test]
+async fn go_errors_name_the_cells_line() {
+    let (_dir, f) = formatters();
+    if find_program("gofmt", &path_env()).is_none() {
+        return;
+    }
+    for (code, line) in [
+        ("var x = 1\nfunc f() {\n\ty = = 2\n}", 3),
+        ("\n\nfunc f() {\n\ty = = 2\n}", 4),
+        ("x := 1\ny = = 2", 2),
+        ("\nx := 1\ny = = 2", 3),
+        ("package p\n\nvar = 2", 3),
+    ] {
+        let why = format_in(&f, "go", code, None, true)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            why.starts_with(&format!("<standard input>:{line}:")),
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn yaml_errors_name_their_line() {
+    let (_dir, f) = formatters();
+    for (code, want) in [
+        ("b: [1, }", "cell:1:4: invalid YAML"),
+        ("a: 1\nb: [1, }", "cell:2:4: invalid YAML"),
+        ("a: 1\nc: \"x", "cell:2:6: expected `\"`"),
+    ] {
+        if let Some(out) = format_in(&f, "yaml", code, None, true).await {
+            assert_eq!(out, Err(format!("Failed to parse {want}")));
+        }
+    }
+}
+
+/// A formatter that loses code changes nothing, for one cell or many.
+#[cfg(unix)]
+#[tokio::test]
+async fn code_a_formatter_spoils_is_left_as_it_was() {
+    let (dir, f) = formatters();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    script(
+        &bin,
+        "gofmt",
+        r#"if [ "$1" = -w ]; then
+  shift
+  for file; do grep -v lost "$file" > "$file.new"; mv "$file.new" "$file"; done
+else
+  grep -v lost
+fi"#,
+    );
+    let path = std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+    let spoiled = Err(guard::SPOILED.to_string());
+    let bad = "var a = 1\nvar lost = 2";
+    let one = f.format("go", bad, None, true, true, &path).await;
+    assert_eq!(one, spoiled);
+    let codes = vec![bad.to_string(), "var b = 1".into()];
+    let many = f
+        .format_cells("go", codes.clone(), None, true, path.clone())
+        .await;
+    assert_eq!(many, [spoiled.clone(), Ok(Some("var b = 1".into()))]);
+    let blocks = codes.into_iter().map(|code| ("go".into(), code)).collect();
+    let each = f.format_each(blocks, None, true, path).await;
+    assert_eq!(each, [spoiled, Ok(Some("var b = 1".into()))]);
 }

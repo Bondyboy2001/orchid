@@ -1,8 +1,9 @@
 //! `orchid://open?path=<percent-encoded absolute path to a .md file>` and
 //! `orchid://new?file=<relpath>&vault=<name>&clipboard&content=<text>`:
 //! another app (Orchid OCR, Orchid Clipper) asks Orchid to open or create a
-//! note. The shell keeps the latest request (`Shell::request_open`) and tells
-//! the UI, which takes it with `take_open_request` once its vault is showing.
+//! note. The shell keeps the requests (`Shell::request_open`) and tells the UI,
+//! which takes them with `take_open_request` once its vault is showing, and
+//! finishes a note a link wrote (`Orchid.openLinked` in `app.svelte.ts`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ use percent_encoding::percent_decode_str;
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url};
 
 use crate::CoreResultExt as _;
-use crate::shell::Shell;
+use crate::shell::{Clip, Linked, Shell};
 use orchid_api::{CmdError, CmdResult};
 
 /// Sent (no payload) when a link asks for a note.
@@ -205,61 +206,45 @@ pub fn vault_for(note: &Path, open: Option<&Path>, known: &[PathBuf]) -> PathBuf
 }
 
 /// Links macOS asked Orchid to open (at launch or while running): keep the
-/// last `orchid://` one for the UI, tell it, and bring the window forward.
+/// last `orchid://` one for the UI, tell it, and bring the window forward. A
+/// note the link writes has its embedded pictures made files first, so it
+/// opens without megabytes of them.
 pub fn received<R: Runtime>(app: &AppHandle<R>, urls: Vec<Url>) {
     let Some(url) = urls.into_iter().rfind(|u| u.scheme() == "orchid") else {
         return;
     };
     let shell = app.state::<Shell>();
     let silent = has_flag(&url, "silent");
-    let result = if url.host_str() == Some("new") {
+    let linked = if url.host_str() == Some("new") {
         let open = shell.info().map(|v| PathBuf::from(v.root));
-        let clip = if has_flag(&url, "clipboard") {
-            read_clipboard()
+        let clipboard = has_flag(&url, "clipboard").then(read_clipboard).flatten();
+        let clip = if has_flag(&url, "append") || has_flag(&url, "prepend") {
+            Clip::Part
         } else {
-            None
+            Clip::Whole
         };
-        let has_embedded = clip
-            .as_deref()
-            .is_some_and(crate::clip_post::has_data_image_url)
-            || query_param(&url, "content")
-                .as_deref()
-                .is_some_and(crate::clip_post::has_data_image_url);
-        let created = create_note(&url, open.as_deref(), &shell.known_vaults(), clip);
-        if let Ok(note_path) = created {
-            if !has_embedded {
-                show(app, Ok(note_path.clone()), silent);
-            }
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let initial = if has_embedded {
-                    let md = crate::clip_post::save_embedded_images(&app, &note_path).await;
-                    show(&app, Ok(note_path.clone()), silent);
-                    md
-                } else {
-                    None
-                };
-                // A link that launched Orchid comes before the vault is open.
-                for _ in 0..50 {
-                    if app.state::<Shell>().info().is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-                crate::clip_post::polish_clipped_note(app, note_path, initial).await;
-            });
-            return;
-        }
-        created
+        create_note(&url, open.as_deref(), &shell.known_vaults(), clipboard).map(|note| Linked {
+            note,
+            clip: Some(clip),
+        })
     } else {
-        note_of(&url)
+        note_of(&url).map(|note| Linked { note, clip: None })
     };
-    show(app, result, silent);
+    let Ok(Linked { clip: Some(_), .. }) = &linked else {
+        return show(app, linked, silent);
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(Linked { note, .. }) = &linked {
+            crate::clip_post::save_embedded_images(&app, note).await;
+        }
+        show(&app, linked, silent);
+    });
 }
 
 /// Tells the UI to open a link's note, and brings the window forward.
-fn show<R: Runtime>(app: &AppHandle<R>, result: CmdResult<PathBuf>, silent: bool) {
-    app.state::<Shell>().request_open(result);
+fn show<R: Runtime>(app: &AppHandle<R>, linked: CmdResult<Linked>, silent: bool) {
+    app.state::<Shell>().request_open(linked);
     let _ = app.emit_to(crate::windows::MAIN, EVENT, ());
     if !silent && let Some(window) = app.get_window(crate::windows::MAIN) {
         let _ = window.unminimize();

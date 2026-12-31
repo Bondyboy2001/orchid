@@ -169,16 +169,27 @@ export function legacyModesTrim(): Plugin {
  *  every move of a drag and every scroll with text selected. In a notebook it
  *  now has none. @codemirror/view is pinned (6.44.2), and the build stops if
  *  the code patched isn't as it was. Only the build: the dev server just
- *  draws the hidden boxes. */
+ *  draws the hidden boxes.
+ *
+ *  Elsewhere, it took the edges of the whole highlight from the first line
+ *  drawn: with a quote, code block, callout or properties first, text further
+ *  down was highlighted from that line's indent, not its own start. The edges
+ *  are now always a plain line's (6px and 2px, CodeMirror's own `.cm-line`
+ *  padding; lineEnds.ts ends its highlights at the same place). */
 export function selectionLayerPatches(): Plugin {
   const from = "let markers = [], { main, ranges } = view.state.selection;";
   const to = `if (view.dom.classList.contains("cm-notebook")) return [];\n        ${from}`;
+  const edges = `let lineElt = content.querySelector(".cm-line"), lineStyle = lineElt && window.getComputedStyle(lineElt);
+    let leftSide = contentRect.left +
+        (lineStyle ? parseInt(lineStyle.paddingLeft) + Math.min(0, parseInt(lineStyle.textIndent)) : 0);
+    let rightSide = contentRect.right - (lineStyle ? parseInt(lineStyle.paddingRight) : 0);`;
+  const plainEdges = "let leftSide = contentRect.left + 6, rightSide = contentRect.right - 2;";
   return {
     name: "selection-layer-patches",
     apply: "build",
     transform(code, id) {
       if (!id.split("?")[0].endsWith("@codemirror/view/dist/index.js")) return;
-      return patch(code, [[from, to]], "selection-layer-patches");
+      return patch(code, [[from, to], [edges, plainEdges]], "selection-layer-patches");
     },
   };
 }

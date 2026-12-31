@@ -4,7 +4,6 @@
 import type { Heading } from "../ipc";
 import { lazy } from "../lazy";
 import { loadWasm } from "../primitives/wasm";
-import type { TextChange } from "../textChange";
 import textWasmUrl from "./text.wasm?url";
 import { registerVaultOrder } from "./vaultOrderRef";
 
@@ -29,8 +28,6 @@ interface TextWasmExports {
   table_wasm(len: number): number;
   table_column_widths_wasm(bodyLen: number, headerLen: number, headerCount: number): number;
   links_wasm(len: number): number;
-  note_changes_wasm(len: number): number;
-  lint_passes_wasm(len: number): number;
   number_formulas_wasm(len: number, count: number): number;
   references_wasm(len: number): number;
   footnotes_wasm(len: number): number;
@@ -73,26 +70,6 @@ function runOutlineWasm(mod: TextWasmExports, text: string): Heading[] {
   return out;
 }
 
-function decodeInsert(outBytes: Uint8Array, start: number, len: number): string {
-  if (len === 0) return "";
-  if (len === 1 && outBytes[start] === 10) return "\n";
-  if (len === 2 && outBytes[start] === 10 && outBytes[start + 1] === 10) return "\n\n";
-  return dec.decode(outBytes.subarray(start, start + len));
-}
-
-function runNoteChangesWasm(mod: TextWasmExports, text: string): TextChange[] | null {
-  const u32Count = mod.note_changes_wasm(encodeInput(mod, text));
-  if (u32Count < 0) return null;
-  if (u32Count === 0) return [];
-  const raw = new Uint32Array(mod.memory.buffer, mod.output_u32_ptr(), u32Count);
-  const outBytes = new Uint8Array(mod.memory.buffer, mod.output_bytes_ptr());
-  const out: TextChange[] = [];
-  for (let i = 0; i < u32Count; i += 4) {
-    out.push({ from: raw[i], to: raw[i + 1], insert: decodeInsert(outBytes, raw[i + 2], raw[i + 3]) });
-  }
-  return out;
-}
-
 function readyOrWarm(): TextWasmExports | null {
   if (wasm.value) return wasm.value;
   void preloadTextWasm();
@@ -104,14 +81,6 @@ function readyOrWarm(): TextWasmExports | null {
 export function tryOutlineMarkdownWasm(text: string): Heading[] | null {
   const mod = readyOrWarm();
   return mod ? runOutlineWasm(mod, text) : null;
-}
-
-/** Compute `noteChanges` via `text.wasm` if already loaded; otherwise warm
- *  it in the background and return `null` so callers use the Lezer fallback, as
- *  they do for a note CommonMark would read otherwise than the editor. */
-export function tryNoteChangesWasm(text: string): TextChange[] | null {
-  const mod = readyOrWarm();
-  return mod ? runNoteChangesWasm(mod, text) : null;
 }
 
 /** Start/end pairs in UTF-16 units. Consume synchronously before
@@ -518,36 +487,6 @@ export function tryTableRowsWasm(
     }
   }
   return { rows, widths };
-}
-
-/** Run typed-bullet, wide-bullet, inline-code, and blank-line lint passes via `text.wasm`.
- *  Returns `null` if WASM is not loaded yet or if CommonMark would
- *  read the note otherwise than the editor. */
-export function tryLintPassesWasm(text: string): { length: number; changes: TextChange[] }[] | null {
-  const mod = readyOrWarm();
-  if (!mod) return null;
-  const u32Count = mod.lint_passes_wasm(encodeInput(mod, text));
-  if (u32Count < 0) return null;
-  if (u32Count === 0) return [];
-  const raw = new Uint32Array(mod.memory.buffer, mod.output_u32_ptr(), u32Count);
-  const outBytes = new Uint8Array(mod.memory.buffer, mod.output_bytes_ptr());
-  const passes: { length: number; changes: TextChange[] }[] = [];
-  let pos = 0;
-  while (pos < u32Count) {
-    const length = raw[pos++]!;
-    const count = raw[pos++]!;
-    const changes = new Array<TextChange>(count);
-    for (let i = 0; i < count; i++) {
-      changes[i] = {
-        from: raw[pos]!,
-        to: raw[pos + 1]!,
-        insert: decodeInsert(outBytes, raw[pos + 2]!, raw[pos + 3]!),
-      };
-      pos += 4;
-    }
-    passes.push({ length, changes });
-  }
-  return passes;
 }
 
 function decodePackedHeadings(mod: TextWasmExports, u32Count: number): Heading[] {

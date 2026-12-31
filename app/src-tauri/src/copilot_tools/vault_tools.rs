@@ -4,9 +4,9 @@ use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 
 use orchid_core::{HIT_END, HIT_START, Vault};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Reply, ReplyImage};
+use super::Reply;
 use crate::commands::search::{linked_files, linking_notes};
 
 const SEARCH_DEFAULT_LIMIT: usize = 20;
@@ -16,7 +16,7 @@ const PDF_MAX_CHARS_PER_CALL: usize = 48_000;
 
 /// Normalize a vault-relative or absolute path inside `root` into a clean
 /// forward-slash vault-relative path, rejecting escapes outside the vault.
-pub(super) fn vault_relative(root: &Path, raw: &str) -> Result<String, ()> {
+fn vault_relative(root: &Path, raw: &str) -> Result<String, ()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(());
@@ -337,14 +337,13 @@ pub(super) fn run_read_pdf_pages(vault: &Vault, args: &Value) -> Reply {
         String::new()
     };
 
-    let file = match crate::textbook::resolve_vault_pdf(vault, &path) {
-        Ok(f) => f,
-        Err(msg) => return Reply::error(msg),
-    };
-    let Some((total_pages, pages)) = crate::pdf_search::read_pdf_pages(&file, from, to) else {
+    let Ok(file) = vault.pdf_file(&path) else {
         return Reply::error(format!("“{path}” couldn't be read"));
     };
-    let text = crate::pdf_search::format_pdf_pages(pages.iter().map(|(p, t)| (*p, t.as_str())));
+    let Some((total_pages, pages)) = orchid_pdf::read_pdf_pages(&file, from, to) else {
+        return Reply::error(format!("“{path}” couldn't be read"));
+    };
+    let text = orchid_pdf::format_pdf_pages(pages.iter().map(|(p, t)| (*p, t.as_str())));
     if text.is_empty() {
         return if total_pages > 0 {
             Reply::ok(format!(
@@ -372,190 +371,11 @@ pub(super) fn run_read_pdf_pages(vault: &Vault, args: &Value) -> Reply {
     Reply::ok(format!("Pages {from}–{to} of “{path}”{capped}:\n\n{body}"))
 }
 
-fn textbook_path(vault: &Vault, args: &Value) -> Result<String, Reply> {
-    let raw = args
-        .get("path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let path = Path::new(raw);
-    let relative = path.strip_prefix(vault.root()).unwrap_or(path);
-    let rel = relative.to_str().unwrap_or_default();
-    if !crate::textbook::markdown_book_path(rel)
-        || raw.contains("//")
-        || raw.split('/').any(|part| matches!(part, "." | ".."))
-    {
-        return Err(Reply::error(
-            "Select a Markdown book in Books/ or Textbooks/ or named *.book.md or *.textbook.md.",
-        ));
-    }
-    if let Some(pdf) = args.get("pdf_path").and_then(Value::as_str) {
-        let name = pdf.to_ascii_lowercase();
-        if name.contains(".notebook") || name.contains(".ipynb") {
-            return Err(Reply::error("Notebooks cannot be textbook references."));
-        }
-    }
-    Ok(rel.to_owned())
-}
-
-fn textbook_pdf_path(vault: &Vault, args: &Value) -> Result<Option<String>, Reply> {
-    match args.get("pdf_path").and_then(Value::as_str) {
-        Some(raw) if !raw.trim().is_empty() => vault_relative(vault.root(), raw)
-            .map(Some)
-            .map_err(|()| Reply::error(format!("“{raw}” isn't in the vault"))),
-        _ => Ok(None),
-    }
-}
-
-pub(super) fn run_audit_textbook_note(vault: &Vault, args: &Value) -> Reply {
-    let path = match textbook_path(vault, args) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    let pdf_path = match textbook_pdf_path(vault, args) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    let request = crate::textbook::snapshot::AuditRequest {
-        path: &path,
-        pdf_path: pdf_path.as_deref(),
-        from_line: json_positive_int(args.get("from_line")),
-        to_line: json_positive_int(args.get("to_line")),
-        summary_only: args["summary_only"] == true,
-        queue_offset: args["queue_offset"].as_u64().unwrap_or(0) as usize,
-        queue_from_line: json_positive_int(args.get("queue_from_line")),
-        queue_to_line: json_positive_int(args.get("queue_to_line")),
-    };
-    match crate::textbook::snapshot::audit(vault, &request) {
-        Ok(report) => Reply::ok(report.to_string()),
-        Err(err) => Reply::error(err),
-    }
-}
-
-pub(super) fn run_repair_textbook_passages(vault: &Vault, args: &Value) -> Reply {
-    let path = match textbook_path(vault, args) {
-        Ok(path) => path,
-        Err(err) => return err,
-    };
-    match crate::textbook::manual::repair(vault, &path, args) {
-        Ok(result) => Reply::ok(result.to_string()),
-        Err(err) => Reply::error(err),
-    }
-}
-
-pub(super) fn run_fix_textbook_note(vault: &Vault, args: &Value) -> Reply {
-    let path = match textbook_path(vault, args) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    let opts = crate::textbook::FixOptions::from_args(args);
-    let pdf_path = match textbook_pdf_path(vault, args) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    match crate::textbook::fix_note(vault.root(), &path, &opts, pdf_path.as_deref()) {
-        Ok(mut result) => {
-            if args["summary_only"] == true {
-                if let Some(quality) = result["quality"].as_object_mut() {
-                    quality.retain(|k, _| {
-                        matches!(
-                            k.as_str(),
-                            "stats"
-                                | "preservation"
-                                | "unavailable"
-                                | "pdfAvailable"
-                                | "rejected"
-                                | "listingContinuations"
-                        )
-                    });
-                    if let Some(rows) = quality
-                        .get("listingContinuations")
-                        .and_then(Value::as_array)
-                    {
-                        quality.insert(
-                            "listingContinuations".into(),
-                            json!({"total": rows.len(), "sample": &rows[..rows.len().min(4)]}),
-                        );
-                    }
-                }
-                for key in ["boldEvidence", "unmatchedCallouts", "strippedHeaderTexts"] {
-                    if let Some(rows) = result[key].as_array() {
-                        result[key] =
-                            json!({"total":rows.len(), "sample":&rows[..rows.len().min(4)]});
-                    }
-                }
-                return Reply::ok(result.to_string());
-            }
-            Reply::ok(serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string()))
-        }
-        Err(err) => Reply::error(err),
-    }
-}
-
-pub(super) fn run_extract_pdf_figure(vault: &Vault, args: &Value) -> Reply {
-    use base64::Engine as _;
-    let note_path = match args.get("note_path").and_then(Value::as_str) {
-        Some(raw) => match vault_relative(vault.root(), raw) {
-            Ok(p) => p,
-            Err(()) => return Reply::error("Expected a vault-relative `note_path`."),
-        },
-        None => return Reply::error("Expected `note_path`."),
-    };
-    let pdf_path = match textbook_pdf_path(vault, args) {
-        Ok(p) => p,
-        Err(reply) => return reply,
-    };
-    let Some(page) = json_positive_int(args.get("page")) else {
-        return Reply::error("Expected a 1-based integer `page`.");
-    };
-    let figure = args.get("figure").and_then(Value::as_str);
-    let width = match args.get("width") {
-        None | Some(Value::Null) => None,
-        other => match json_positive_int(other) {
-            Some(n) => Some(n),
-            None => return Reply::error("Expected a positive integer `width`."),
-        },
-    };
-    let preview_only = args
-        .get("preview_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    match crate::textbook::figures::extract_figure(
-        vault,
-        crate::textbook::figures::ExtractRequest {
-            note_path: &note_path,
-            pdf_path: pdf_path.as_deref(),
-            page,
-            figure,
-            crop: args.get("crop"),
-            width,
-            preview_only,
-        },
-    ) {
-        Ok(res) => {
-            let images = res
-                .preview_png
-                .into_iter()
-                .map(|bytes| ReplyImage {
-                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
-                    mime_type: "image/png".to_owned(),
-                })
-                .collect();
-            Reply {
-                text: serde_json::to_string_pretty(&res.metadata)
-                    .unwrap_or_else(|_| res.metadata.to_string()),
-                is_error: false,
-                images,
-            }
-        }
-        Err(err) => Reply::error(err),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::handle_backend_tool_with_vault;
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_snippet_keeps_code_as_written() {
@@ -633,76 +453,6 @@ mod tests {
         .unwrap();
         assert!(not_pdf.is_error);
         assert!(not_pdf.text.contains("isn't a PDF"));
-
-        std::fs::write(
-            vault.root().join("alpha.book.md"),
-            "# Chapter 1. Alpha\n\nSee [[beta]] for quantum notes.\n",
-        )
-        .unwrap();
-        for tool in [
-            "audit_textbook_note",
-            "fix_textbook_note",
-            "repair_textbook_passages",
-        ] {
-            for path in [
-                "alpha.md",
-                "Books/study.notebook",
-                "Books/study.Notebook.md",
-                "other/../alpha.book.md",
-            ] {
-                let reply =
-                    handle_backend_tool_with_vault(&vault, tool, &json!({"path": path})).unwrap();
-                assert!(reply.is_error, "{tool}: {path}");
-            }
-        }
-        let audit = handle_backend_tool_with_vault(
-            &vault,
-            "audit_textbook_note",
-            &json!({"path": "alpha.book.md"}),
-        )
-        .unwrap();
-        assert!(!audit.is_error);
-        let audit_json: Value = serde_json::from_str(&audit.text).unwrap();
-        assert!(audit_json.get("figures").is_some());
-        assert!(audit_json.get("equations").is_some());
-        assert!(audit_json.get("crossRefs").is_some());
-        assert!(audit_json.get("structure").is_some());
-        assert!(audit_json.get("chapters").is_some());
-        assert!(audit_json["revision"].is_string());
-        assert!(audit_json["reviewQueue"].is_array());
-        let stale =
-            run_repair_textbook_passages(&vault, &json!({"path":"alpha.book.md","revision":"old"}));
-        assert!(stale.is_error && stale.text.contains("Stale"));
-
-        let fix = handle_backend_tool_with_vault(
-            &vault,
-            "fix_textbook_note",
-            &json!({"path": "alpha.book.md", "dry_run": true}),
-        )
-        .unwrap();
-        assert!(!fix.is_error);
-        let fix_json: Value = serde_json::from_str(&fix.text).unwrap();
-        assert_eq!(fix_json["changed"], json!(false));
-        assert_eq!(fix_json["dryRun"], json!(true));
-        let brief = run_fix_textbook_note(
-            &vault,
-            &json!({"path":"alpha.book.md","dry_run":true,"summary_only":true}),
-        );
-        let brief: Value = serde_json::from_str(&brief.text).unwrap();
-        assert_eq!(
-            brief["quality"]["preservation"],
-            fix_json["quality"]["preservation"]
-        );
-        assert!(brief["quality"].get("native").is_none());
-        assert!(brief["boldEvidence"]["total"].is_number());
-
-        let audit_escaped = handle_backend_tool_with_vault(
-            &vault,
-            "audit_textbook_note",
-            &json!({"path": "../outside.md"}),
-        )
-        .unwrap();
-        assert!(audit_escaped.is_error);
 
         // UI-only tools return None so they still route to the WebView.
         assert!(handle_backend_tool_with_vault(&vault, "run_block", &json!({})).is_none());

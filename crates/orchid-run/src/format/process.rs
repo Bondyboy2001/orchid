@@ -139,14 +139,14 @@ pub(super) async fn pipe_spared(
     done
 }
 
-/// Run `program` with no stdin, returning `(success, stderr)` so batch
+/// Run `program` with no stdin, returning `(exit code, stderr)` so batch
 /// formatters like `deno fmt` can recover valid files after per-file errors.
 pub(super) async fn run_stderr(
     program: &Path,
     args: &[String],
     cwd: &Path,
     path_env: &OsStr,
-) -> std::io::Result<(bool, String)> {
+) -> std::io::Result<(Option<i32>, String)> {
     let out = tokio::time::timeout(
         TIMEOUT,
         tokio::process::Command::new(program)
@@ -163,7 +163,7 @@ pub(super) async fn run_stderr(
     .await
     .map_err(|_| std::io::Error::other(TOO_LONG))??;
     Ok((
-        out.status.success(),
+        out.status.code(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
 }
@@ -173,6 +173,9 @@ pub(super) async fn run_stderr(
 /// Ruff's, `Failed to parse cell:2:11: …`, so the note can name its line.
 pub(super) fn failure(err: &str) -> String {
     let err = &uncoloured(err);
+    if let Some(why) = yaml_failure(err) {
+        return why;
+    }
     let lines = || err.lines().map(str::trim);
     let first = lines()
         .find(|l| !l.is_empty())
@@ -194,9 +197,33 @@ pub(super) fn failure(err: &str) -> String {
     }
 }
 
+/// Deno's YAML errors: "parse error at line 3, column 4", or for a single
+/// line that line alone, and what was expected at the end.
+fn yaml_failure(err: &str) -> Option<String> {
+    let mut lines = err.lines();
+    let first = lines.next()?.strip_prefix("error: ")?;
+    let (line, column) = match first.strip_prefix("parse error at line ") {
+        Some(place) => {
+            let (line, column) = place.split_once(", column ")?;
+            (line.parse::<usize>().ok()?, column.parse::<usize>().ok()?)
+        }
+        None => {
+            let caret = lines.next()?;
+            if caret.trim() != "^" {
+                return None;
+            }
+            (1, caret.find('^')? + 1)
+        }
+    };
+    let why = lines
+        .find(|l| l.starts_with("expected ") && *l != "expected `...`")
+        .unwrap_or("invalid YAML");
+    Some(format!("Failed to parse cell:{line}:{column}: {why}"))
+}
+
 /// `text` without a terminal's colour codes: rustfmt colours its internal
 /// errors even into a pipe.
-fn uncoloured(text: &str) -> String {
+pub(super) fn uncoloured(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

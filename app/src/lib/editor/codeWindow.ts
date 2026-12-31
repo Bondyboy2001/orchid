@@ -14,7 +14,7 @@ import { type ChangeDesc, EditorSelection, type EditorState, type Extension, Map
 import { Decoration, type DecorationSet, EditorView, keymap, layer, RectangleMarker, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { wheelUnit } from "../pageZoom";
 import { codeBlocks, codeLineRange, fenceAt, fenceLineRange, findByFrom } from "./codeBlocks";
-import { base, type CodeWindow, firstShown, lastShown, maxTop, SHOWN, windowOnLine, windowsShowing } from "./codeGeometry";
+import { base, codeSide, type CodeWindow, firstShown, lastShown, lineElement, maxTop, SHOWN, windowOnLine, windowsShowing } from "./codeGeometry";
 import { isVerticalWheel, rawHorizontalDelta, SmoothCodeScroll, smoothTheme } from "./codeSmooth";
 import { breaksLines, changesFenceMarks, editedCode, editOutsideFences, editStaysInline } from "./inlineEdit";
 
@@ -771,11 +771,13 @@ const thumbs = layer({
     const shown = visibleWindows(view);
     if (!shown.length) return [];
     const origin = base(view);
-    const right = contentRightEdge(view) - origin.left;
+    const edge = contentRightEdge(view) - origin.left;
     const docTop = view.documentTop - origin.top;
     return shown.map((w) => {
       const { top, height, size } = thumbGeometry(view, w);
       const y = top + ((height - size) * w.top) / maxTop(w);
+      const line = lineElement(view, view.state.doc.line(firstShown(w)).from);
+      const right = edge - (line ? codeSide(line) * view.scaleX : 0);
       return new RectangleMarker("cm-code-window-thumb", right - 7, docTop + y, 4, size);
     });
   },

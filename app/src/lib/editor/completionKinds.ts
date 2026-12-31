@@ -79,7 +79,7 @@ export function withMatches(result: CompletionResult, typed: string): Completion
  *  a Python class's bases (`class Sub(Base`), catching exceptions (`except ...`),
  *  or writing a `def`'s return annotation (`def f() -> ...`). */
 const NO_BRACKETS_LINE =
-  /^\s*(?:(?:from|import|use|export)\s|class\s+[\p{L}_][\p{L}\p{N}_]*(?:\[[^\]]*\])?\s*\([^)]*$|except\*?(?:\s|\()[^:]*$|(?:async\s+)?def\s+[\p{L}_][\p{L}\p{N}_]*(?:\[[^\]]*\])?\([^)]*\)\s*->[^:]*$)/u;
+  /^\s*(?:(?:from|import|use|using|export)\s|class\s+[\p{L}_][\p{L}\p{N}_]*(?:\[[^\]]*\])?\s*\([^)]*$|except\*?(?:\s|\()[^:]*$|(?:async\s+)?def\s+[\p{L}_][\p{L}\p{N}_]*(?:\[[^\]]*\])?\([^)]*\)\s*->[^:]*$)/u;
 
 const DEF_OPEN = /^\s*(?:async\s+)?def\s+[\p{L}_][\p{L}\p{N}_]*(?:\[[^\]]*\])?\s*\(/u;
 const TYPE_CHECK_CALLEE = /(?:^|[^\p{L}\p{N}_.])(?:isinstance|issubclass)\s*$/u;

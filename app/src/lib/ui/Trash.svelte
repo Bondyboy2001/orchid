@@ -9,7 +9,7 @@
   import type { Orchid } from "../app.svelte";
   import type { Trashed, TreeEntry } from "../ipc/backend";
   import { byDay } from "../noteHistory";
-  import { displayName, iconName, isText } from "../paths";
+  import { displayName, fileName, iconName, isHiddenPath, isText } from "../paths";
   import { errorMessage } from "../primitives/errorMessage";
   import { keepVisible } from "./keepVisible";
   import { listKeys } from "../state/palette.svelte";
@@ -86,8 +86,9 @@
     }
     app.notify(`Restored “${displayName(path)}”`);
     app.closeOverlay();
+    if (isHiddenPath(path)) await app.vault.hiddenRestored(path).catch(() => {});
     if (t.kind === "folder") app.showInFiles(path);
-    else app.open(path);
+    else if (!fileName(path).startsWith(".")) app.open(path);
   }
 
   const FOLDER_PREVIEW_CAP = 500;
@@ -237,20 +238,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--gap);
     box-sizing: border-box;
     width: 100%;
-    padding: 6px 10px;
+    min-height: calc(var(--row) * var(--ui-scale));
+    padding: 0 var(--row-pad);
     border: 0;
     border-radius: var(--radius-md);
     background: none;
     color: var(--fg-muted);
     font: inherit;
-    font-size: 0.9em;
     cursor: pointer;
-  }
-  .empty-trash:hover:not(:disabled) {
-    color: var(--danger);
   }
   .empty-trash:disabled {
     opacity: 0.5;
@@ -259,7 +257,7 @@
   .capped {
     padding-left: 24px;
     color: var(--fg-muted);
-    font-size: 0.9em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     font-style: italic;
   }
 </style>

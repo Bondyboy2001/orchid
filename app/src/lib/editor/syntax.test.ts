@@ -21,6 +21,19 @@ function nodes(text: string) {
 }
 
 describe("obsidian markdown syntax", () => {
+  test("TeX's own brackets and environments are maths; escaped brackets are text", () => {
+    const maths = (text: string) => nodes(text).filter(([name]) => name.endsWith("lineMath") || name === "BlockMath");
+    expect(maths("If \\(x^2\\) and \\( n \\) are, \\([0, 8)\\)")).toEqual([["InlineMath", "\\(x^2\\)"], ["InlineMath", "\\( n \\)"], ["InlineMath", "\\([0, 8)\\)"]]);
+    expect(maths("Text:\n\\[\nx\n+ y\n\\].\n\\begin{align*}\na &= b \\\\\n+ c\n\\end{align*}")).toEqual([
+      ["BlockMath", "\\[\nx\n+ y\n\\]"], ["BlockMath", "\\begin{align*}\na &= b \\\\\n+ c\n\\end{align*}"],
+    ]);
+    expect(maths("\\[\nAx = b,\n\\]")).toEqual([["BlockMath", "\\[\nAx = b,\n\\]"]]);
+    for (const text of [
+      "file\\(s\\), P\\(x\\), \\(2017\\), \\(i.e. this\\), \\(see that x^2\\)", "[a](b_\\(c^2\\))", "\\(x^2", "\\(g_1\\(z\\) is\\)",
+      "\\[44\\] A. Author", "\\[T\\] Compute x^2", "\\[Hint: use x^2\\]", "\\[a, b\\]", "\\[[x^2](a.md)\\]", "\\[ x^2\n\n\\]", "\\begin{align}\nx",
+    ]) expect(maths(text), text).toEqual([]);
+  });
+
   test("wikilinks with alias and subpath", () => {
     expect(nodes("see [[Note#Head|shown]] ok")).toEqual([
       ["WikiLink", "[[Note#Head|shown]]"],
@@ -74,6 +87,16 @@ describe("obsidian markdown syntax", () => {
     ]);
   });
 
+  test("an escaped dollar inside inline math", () => {
+    const maths = (text: string) => nodes(text).filter(([name]) => name === "InlineMath").map(([, tex]) => tex);
+    expect(maths("up to $\\sim\\$1$ billion")).toEqual(["$\\sim\\$1$"]);
+    expect(maths("$\\$5$ or $x\\\\$ or $y$")).toEqual(["$\\$5$", "$x\\\\$", "$y$"]);
+    expect(maths("a leading $\\ h$ space")).toEqual(["$\\ h$"]);
+    expect(maths("costs \\$5 or \\$6, and $5 or 6")).toEqual([]);
+    // While a command is typed, before the closing dollar.
+    expect(maths("$x \\$ then")).toEqual(["$x \\$"]);
+  });
+
   test("$$display math$$ inside a line of text", () => {
     expect(nodes("Bayes: $$ \\Pr(A) = 1 $$ ok")).toEqual([
       ["InlineMath", "$$ \\Pr(A) = 1 $$"],
@@ -87,6 +110,12 @@ describe("obsidian markdown syntax", () => {
     expect(nodes("$$\na+b\n$$\nafter")[0]).toEqual(["BlockMath", "$$\na+b\n$$"]);
     expect(nodes("$$x$$")[0]).toEqual(["BlockMath", "$$x$$"]);
     expect(nodes("$$\nnever closed")[0]).toEqual(["BlockMath", "$$\nnever closed"]);
+    // The first `$$` closes it, whatever follows on the line: a `+` under it is a bullet, one inside is a sign.
+    expect(nodes("$$\na\n+ b\n$$ (1)\n\n$$\nc\n$$, so")).toEqual([
+      ["BlockMath", "$$\na\n+ b\n$$"], ["MathMark", "$$"], ["MathMark", "$$"], ["BlockMath", "$$\nc\n$$"], ["MathMark", "$$"], ["MathMark", "$$"],
+    ]);
+    expect(nodes("$$x$$ and\n\ny $5")[0]).toEqual(["InlineMath", "$$x$$"]);
+    expect(nodes("$$\n5\\$$ x\n\\\\$$")[0]).toEqual(["BlockMath", "$$\n5\\$$ x\n\\\\$$"]);
     expect(nodes("text\n$$\nx\n$$")[0]).toEqual(["BlockMath", "$$\nx\n$$"]); // interrupts a paragraph
   });
 
@@ -112,6 +141,13 @@ describe("obsidian markdown syntax", () => {
     expect(nodes("---\n---\nbody")).toEqual([["Frontmatter", "---\n---"]]);
     // Ends with a key line, which would otherwise be a setext heading.
     expect(nodes("---\na: 1\n---")).toEqual([["Frontmatter", "---\na: 1\n---"]]);
+  });
+
+  test("links in frontmatter, and no other Markdown", () => {
+    const tree = noteParser(base, [GFM, obsidian]).parse("---\nlink: [a.pdf](.pdf/a.pdf)\nup: '[[Home]]'\nsite: https://e.com\nx: *a* `b`\n---\nbody");
+    const inside: string[] = [];
+    for (let n = tree.topNode.firstChild!.firstChild; n; n = n.nextSibling) inside.push(n.name);
+    expect(inside).toEqual(["FrontmatterMark", "Link", "WikiLink", "URL", "FrontmatterMark"]);
   });
 
   test("frontmatter that starts with a comment, or a name with an accent", () => {

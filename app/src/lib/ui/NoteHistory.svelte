@@ -175,8 +175,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: calc(17px * var(--ui-scale));
-    font-weight: 600;
+    font-size: calc(var(--type-xl) * var(--ui-scale));
+    font-weight: 700;
   }
   .body {
     flex: 1;
@@ -221,7 +221,7 @@
     background: color-mix(in srgb, var(--fg) 5%, transparent);
     color: var(--fg-faint);
     font-family: var(--font-ui);
-    font-size: 0.85em;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
     user-select: none;
   }
 </style>

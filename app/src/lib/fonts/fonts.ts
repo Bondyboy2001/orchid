@@ -1,12 +1,14 @@
 import { MAC } from "../platform";
 
 // The fonts "Change interface font", "Change text font" and "Change code
-// font" offer, in the order shown. All but System, SF Mono, Avenir Next and
-// Anthropic's are bundled (`bundledFonts.ts`), so they work offline.
+// font" offer, in the order shown. All but System, SF Mono, Avenir Next, New
+// York, Charter and Anthropic's are bundled (`bundledFonts.ts`), so they work offline.
 
 // `mono` is each one's monospaced partner, which the terminal takes (it
 // needs every letter the same width).
 const JETBRAINS_MONO = { id: "jetbrains-mono", name: "JetBrains Mono", stack: '"JetBrains Mono Variable", "JetBrains Mono", monospace' } as const;
+
+const COURIER_PRIME = { id: "courier-prime", name: "Courier Prime", stack: '"Courier Prime", "Courier New", monospace' } as const;
 
 // Only macOS has it; elsewhere, the system's sans.
 const AVENIR_NEXT = { id: "avenir-next", name: "Avenir Next", stack: '"Avenir Next", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif' } as const;
@@ -18,6 +20,10 @@ export const FONTS = [
   { id: "computer-modern", name: "Computer Modern", stack: '"CMU Serif", "Latin Modern Roman", serif', mono: '"CMU Typewriter Text", "Latin Modern Mono", ui-monospace, monospace' },
   { id: "source-serif", name: "Source Serif", stack: '"Source Serif 4 Variable", "Source Serif 4", serif', mono: '"Source Code Pro Variable", ui-monospace, monospace' },
   { id: "literata", name: "Literata", stack: '"Literata Variable", Literata, serif', mono: '"IBM Plex Mono", ui-monospace, monospace' },
+  // Apple's book faces; elsewhere, Source Serif where it is installed.
+  { id: "new-york", name: "New York", stack: 'ui-serif, "New York", "Source Serif 4", serif', mono: 'ui-monospace, Menlo, monospace' },
+  { id: "charter", name: "Charter", stack: 'Charter, "Source Serif 4", serif', mono: 'ui-monospace, Menlo, monospace' },
+  { ...COURIER_PRIME, mono: COURIER_PRIME.stack },
   { id: "quattro", name: "iA Writer Quattro", stack: '"iA Writer Quattro", sans-serif', mono: '"iA Writer Mono", ui-monospace, monospace' },
   // Claude's own faces, read from the installed Claude app (`app.css`); without
   // it, the system's sans and Source Serif.
@@ -37,6 +43,7 @@ export const CODE_FONTS = [
   { id: "ibm-plex-mono", name: "IBM Plex Mono", stack: '"IBM Plex Mono", monospace' },
   { id: "ia-writer-mono", name: "iA Writer Mono", stack: '"iA Writer Mono", monospace' },
   { id: "sf-mono", name: "SF Mono", stack: 'ui-monospace, "SF Mono", Menlo, monospace' },
+  COURIER_PRIME,
   { id: "cmu-typewriter", name: "Computer Modern Typewriter", stack: '"CMU Typewriter Text", "Latin Modern Mono", monospace' },
 ] as const;
 

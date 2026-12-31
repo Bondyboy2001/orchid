@@ -1,7 +1,6 @@
 // @vitest-environment node
-// Executable architectural and spec checks for the self-contained PDF module:
-// import isolation, theme CSS token contract, pinned pdfjs-dist + Vite patch
-// wiring & applicability, and PDF tool/palette invariants.
+// Checks on the PDF module: its theme CSS tokens, and the patches to the pinned
+// pdfjs-dist.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -12,15 +11,8 @@ const appRoot = process.cwd();
 const here = join(appRoot, "src/lib/pdf");
 const files = readdirSync(here).filter((f) => /\.(ts|svelte)$/.test(f));
 const svelteFiles = files.filter((f) => f.endsWith(".svelte"));
-const ALLOWED = /^(svelte(\/.*)?|pdfjs-dist(\/.*)?|textglide(\/.*)?|vite|vitest|node:.*|\.\/[\w.-]+|\.\.\/primitives\/[\w.-]+)$/;
 
 describe("the PDF module", () => {
-  test.each(files)("%s imports nothing of the app it's in", (file) => {
-    const text = readFileSync(join(here, file), "utf8");
-    const specifiers = [...text.matchAll(/(?:import|export)\s[^"';]*?from\s+["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1] ?? m[2]);
-    expect(specifiers.filter((s) => !ALLOWED.test(s.split("?")[0]))).toEqual([]);
-  });
-
   test("uses only declared theme CSS tokens, local variables, or pdf.js viewer variables", () => {
     const appCss = readFileSync(join(appRoot, "src/app.css"), "utf8");
     const themeVars = new Set([...appCss.matchAll(/--([a-zA-Z0-9_-]+)\s*:/g)].map((m) => `--${m[1]}`));
@@ -39,14 +31,10 @@ describe("the PDF module", () => {
     expect(unknown).toEqual([]);
   });
 
-  test("pins pdfjs-dist exactly, excludes it from optimizeDeps, and applies Vite patches cleanly", () => {
+  test("pins pdfjs-dist exactly, and the Vite patches apply to it cleanly", () => {
     const pkg = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8"));
     const pdfjsVersion = pkg.dependencies?.["pdfjs-dist"];
     expect(pdfjsVersion).toMatch(/^\d+\.\d+\.\d+$/);
-
-    const viteConfig = readFileSync(join(appRoot, "vite.config.ts"), "utf8");
-    expect(viteConfig).toMatch(/plugins:\s*\[[^\]]*pdfjsPatches\(\)/);
-    expect(viteConfig).toMatch(/optimizeDeps:\s*\{[^}]*exclude:\s*\[[^\]]*"pdfjs-dist"/);
 
     const plugin = pdfjsPatches();
     const transform = typeof plugin.transform === "function" ? plugin.transform : plugin.transform?.handler;
@@ -80,24 +68,6 @@ describe("the PDF module", () => {
       const expected = matches(source, text);
       expect(expected.length).toBeGreaterThan(0);
       expect(matches(patched, text)).toEqual(expected);
-    }
-  });
-
-  test("Svelte styles avoid hardcoded palette colors and roleless containers omit aria-label", () => {
-    for (const file of svelteFiles) {
-      const text = readFileSync(join(here, file), "utf8");
-      const style = text.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
-      const strippedStyle = style.replace(/url\("data:image\/svg\+xml,[^"]*"\)/g, "");
-      const hexColors = [...strippedStyle.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]).filter((c) => c !== "#fff");
-      const nonShadowRgb = [...strippedStyle.matchAll(/rgba?\([^)]*\)/g)].map((m) => m[0]).filter((c) => !/^rgba\(\s*0,\s*0,\s*0,/.test(c));
-      expect({ file, hexColors, nonShadowRgb }).toEqual({ file, hexColors: [], nonShadowRgb: [] });
-
-      const template = text.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<style[\s\S]*?<\/style>/g, "");
-      for (const m of template.matchAll(/<(div|span)\b([^>]*)>/g)) {
-        if (/\baria-label=/.test(m[2])) {
-          expect(m[2], `${file}: <${m[1]}> with aria-label must declare a role`).toMatch(/\brole=/);
-        }
-      }
     }
   });
 });

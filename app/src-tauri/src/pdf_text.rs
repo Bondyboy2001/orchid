@@ -196,9 +196,8 @@ fn prepare_with_len(
     inline: bool,
     limit: usize,
 ) -> CmdResult<(PdfContext, usize)> {
-    let text = crate::pdf_search::format_pdf_pages(
-        pages.iter().enumerate().map(|(i, s)| (i + 1, s.as_str())),
-    );
+    let text =
+        orchid_pdf::format_pdf_pages(pages.iter().enumerate().map(|(i, s)| (i + 1, s.as_str())));
     let len_u16 = utf16_len(&text);
     let long = len_u16 > limit;
     if text.is_empty() || (inline && !long) {
@@ -246,7 +245,7 @@ pub async fn pdf_context<R: tauri::Runtime>(
         {
             return Ok(hit);
         }
-        let pages = crate::pdf_search::pdf_pages(&file)
+        let pages = orchid_pdf::pdf_pages(&file)
             .ok_or_else(|| CmdError::Io(format!("Couldn't read {path}")))?;
         let (ctx, utf16_len) =
             prepare_with_len(&shell.pdf_texts, vault.root(), &path, &pages, inline, limit)?;
@@ -423,10 +422,10 @@ mod tests {
     fn extracted_pages_round_trip_through_context_and_line_reads() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("two.pdf");
-        std::fs::write(&pdf, crate::pdf_search::tests::two_page_pdf()).unwrap();
-        let pages = crate::pdf_search::pdf_pages(&pdf).unwrap();
+        std::fs::write(&pdf, orchid_pdf::testing::two_page_pdf()).unwrap();
+        let pages = orchid_pdf::pdf_pages(&pdf).unwrap();
         let texts = PdfTexts::new(dir.path());
-        let expected = crate::pdf_search::extract_pdf_text(&pdf).unwrap();
+        let expected = orchid_pdf::extract_pdf_text(&pdf).unwrap();
         let PdfContext::Inline { text } =
             prepare(&texts, dir.path(), "two.pdf", &pages, true, 60_000).unwrap()
         else {

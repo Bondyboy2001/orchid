@@ -26,24 +26,23 @@ async function watch(page: Page, selector: string) {
   return () => page.evaluate(() => (window as unknown as { frames: () => Promise<([number, number] | null)[]> }).frames());
 }
 
-test("the open file stays in view, full width, as the sidebar slides shut and open", async ({ page }) => {
+test("the open file stays in view, full width, as the sidebar shuts and opens", async ({ page }) => {
   await openDemo(page);
   await openNote(page, "Welcome");
-  for (const _ of ["shut", "open"]) {
+  for (const now of ["shut", "open"]) {
     const frames = await watch(page, ".panes .cm-content");
     await page.keyboard.press("ControlOrMeta+b");
-    await expect(page.locator(".shell.slide-opening, .shell.slide-closing")).toHaveCount(1);
-    await expect(page.locator(".shell.slide-opening, .shell.slide-closing")).toHaveCount(0);
+    await expect(page.getByRole("complementary", { name: "Sidebar", exact: true })).toBeVisible({ visible: now === "open" });
     const drawn = await frames();
     expect(Math.min(...drawn.map((f) => f?.[1] ?? 0))).toBeGreaterThan(400);
-    // Moved over once, not a little at one end of the slide and the rest at the other.
+    // Moved over once, in one go.
     expect(new Set(drawn.map((f) => f?.join())).size).toBe(2);
   }
 });
 
 test("the window stays dimmed from the palette to the dialog it opens", async ({ page }) => {
   // A dialog's code comes from disk, the first time.
-  await page.route(/IconPicker|NoteHistory|FolderEnvironment|WebsiteUrlDialog|SourceKindPicker/, async (route) => {
+  await page.route(/IconPicker|NoteHistory|WebsiteUrlDialog|SourceKindPicker/, async (route) => {
     await new Promise((done) => setTimeout(done, 60));
     await route.continue();
   });

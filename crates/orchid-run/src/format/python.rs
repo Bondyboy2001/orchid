@@ -1,12 +1,14 @@
 //! Python: Ruff, its house style, and a note's cells formatted as one notebook.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::batch::{on_threads, private_tempdir};
 use super::blank_lines;
-use super::process::{TOO_LONG, cwd_for, pipe};
+use super::process::{TOO_LONG, cwd_for, pipe, run_stderr};
 use super::{Inner, TIMEOUT, end_as, run_cells};
 
 mod server;
@@ -15,6 +17,10 @@ pub(super) use server::RuffServer;
 
 /// The persistent `ruff server` quits once unused this long.
 const RUFF_IDLE: Duration = Duration::from_secs(300);
+
+/// From this many cells, starting Ruff to format them all as files is quicker
+/// than asking the server about one after another.
+const AS_FILES: usize = 40;
 
 /// Ruff, formatting Python cells as a notebook's, `stem`.ipynb, in its
 /// note's folder.
@@ -200,6 +206,15 @@ const HOUSE_STYLE: &[(&str, bool)] = &[
 /// a config's required imports).
 const SORT_IMPORTS: &str = "I001";
 
+/// Ruff's command to sort imports.
+const SORT: [&str; 5] = [
+    "check",
+    "--select",
+    SORT_IMPORTS,
+    "--fix-only",
+    "--exit-zero",
+];
+
 /// The house style as command-line arguments.
 fn house_style_args() -> impl Iterator<Item = String> {
     std::iter::once(format!("--line-length={LINE_LENGTH}")).chain(
@@ -225,15 +240,7 @@ fn house_style_settings(cwd: &Path) -> serde_json::Value {
 /// Ruff's arguments to sort `named`'s imports, in the house style unless
 /// `configured`.
 fn ruff_sort_args(named: &str, configured: bool) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "check",
-        "--select",
-        SORT_IMPORTS,
-        "--fix-only",
-        "--exit-zero",
-    ]
-    .map(String::from)
-    .into();
+    let mut args: Vec<String> = SORT.map(String::from).into();
     if !configured {
         args.extend(house_style_args());
     }
@@ -343,6 +350,84 @@ pub(super) fn cell_failure(e: &str, stem: &str) -> Option<(usize, String)> {
     Some((n.parse().ok()?, format!("{}{stem}.py:{rest}", &e[..at])))
 }
 
+/// Which file of a batch (`3.py`) each error in Ruff's `stderr` is in, worded
+/// as the server words it of the file `named`; None if one is of no file.
+fn file_errors(stderr: &str, named: &str) -> Option<HashMap<usize, String>> {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("error: "))
+        .map(|error| {
+            let (file, why) = error.strip_prefix("Failed to parse ")?.split_once(".py:")?;
+            let k = file.rsplit(['/', '\\']).next()?.parse().ok()?;
+            Some((k, format!("Failed to parse {named}:{why}")))
+        })
+        .collect()
+}
+
+/// Python `cells` in the house style, each a file of one Ruff's (they are
+/// formatted in parallel, and one that doesn't parse holds none back), or why
+/// one doesn't parse; their imports sorted first if they have any (`sort`).
+/// As in `cwd`, whose modules sort as its own. None if Ruff can't say.
+async fn formatted_as_files(
+    ruff: &Path,
+    cells: Vec<String>,
+    sort: bool,
+    named: &str,
+    cwd: &Path,
+    path_env: &OsStr,
+) -> Option<Vec<Result<String, String>>> {
+    let count = cells.len();
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let dir = tokio::task::spawn_blocking(move || {
+        let dir = private_tempdir()?;
+        let written = on_threads(count, |k| {
+            let code = &cells[k];
+            let end = if code.ends_with('\n') { "" } else { "\n" };
+            std::fs::write(dir.path().join(format!("{k}.py")), format!("{code}{end}"))
+        });
+        written.iter().all(Result::is_ok).then_some(dir)
+    })
+    .await
+    .ok()??;
+
+    let src = serde_json::json!([cwd, cwd.join("src")]);
+    let run = async |command: &[&str]| {
+        let args: Vec<String> = command
+            .iter()
+            .map(ToString::to_string)
+            .chain(house_style_args())
+            .chain([format!("--config=src={src}"), "--no-cache".into()])
+            .chain((0..count).map(|k| format!("{k}.py")))
+            .collect();
+        run_stderr(ruff, &args, dir.path(), path_env).await.ok()
+    };
+    if sort {
+        let (code, _) = run(&SORT).await?;
+        (code == Some(0)).then_some(())?;
+    }
+    let (code, stderr) = run(&["format"]).await?;
+    let errors = file_errors(&stderr, named)?;
+    (code == Some(0) || code == Some(2) && !errors.is_empty()).then_some(())?;
+
+    tokio::task::spawn_blocking(move || {
+        on_threads(count, |k| {
+            Some(match errors.get(&k) {
+                Some(why) => Err(why.clone()),
+                None => {
+                    let out = std::fs::read_to_string(dir.path().join(format!("{k}.py")));
+                    Ok(blank_lines::normalize("py", out.ok()?))
+                }
+            })
+        })
+        .into_iter()
+        .collect()
+    })
+    .await
+    .ok()?
+}
+
 impl Inner {
     /// A Python source file `named`, in `folder`, formatted: by `ruff
     /// server` in the house style, else from the command line.
@@ -418,12 +503,8 @@ impl Inner {
         let writefiles: Vec<Option<(&str, &str, usize)>> =
             codes.iter().map(|c| split_python_writefile(c)).collect();
         let body_of = |i: usize| writefiles[i].map_or(codes[i].as_str(), |(_, body, _)| body);
-        let finish = |i: usize, formatted: String| {
-            let formatted = if configured {
-                formatted
-            } else {
-                blank_lines::normalize("py", formatted)
-            };
+        // `formatted`, its blank lines right, as the cell it was.
+        let whole = |i: usize, formatted: String| {
             let body = formatted.trim_end_matches('\n');
             let mut result = if let Some((header, _, _)) = writefiles[i] {
                 format!("{header}\n\n{body}")
@@ -435,6 +516,14 @@ impl Inner {
             }
             result
         };
+        let finish = |i: usize, formatted: String| {
+            let formatted = if configured {
+                formatted
+            } else {
+                blank_lines::normalize("py", formatted)
+            };
+            whole(i, formatted)
+        };
         let finish_err = |i: usize, err: String| match writefiles[i] {
             Some((_, _, offset)) => shift_error_line(err, offset),
             None => err,
@@ -443,13 +532,31 @@ impl Inner {
         // the persistent `ruff server` (~0.1 ms/cell vs spawning `ruff` CLI).
         if !configured && !left.is_empty() {
             let cell_name = format!("{stem}.py");
-            let mut remaining = Vec::new();
-            for i in left {
-                let code = body_of(i);
-                if has_ipython_magic(code) {
-                    remaining.push(i);
-                    continue;
+            let (mut remaining, mut plain): (Vec<_>, Vec<_>) = left
+                .into_iter()
+                .partition(|&i| has_ipython_magic(body_of(i)));
+            // In a package, its modules' imports are told by where the file is.
+            if plain.len() >= AS_FILES && !cwd.join("__init__.py").exists() {
+                let groups: (Vec<_>, Vec<_>) =
+                    plain.iter().partition(|&&i| has_python_import(body_of(i)));
+                let (ruff, cell_name, cwd) = (&ruff, &cell_name, &cwd);
+                let format = async |group: &[usize], sort| {
+                    let cells = group.iter().map(|&i| body_of(i).to_string()).collect();
+                    formatted_as_files(ruff, cells, sort, cell_name, cwd, path_env).await
+                };
+                let done = tokio::join!(format(&groups.0, true), format(&groups.1, false));
+                for (group, done) in [(groups.0, done.0), (groups.1, done.1)] {
+                    let Some(done) = done else { continue };
+                    plain.retain(|i| group.binary_search(i).is_err());
+                    for (i, cell) in group.into_iter().zip(done) {
+                        out[i] = cell
+                            .map(|c| Some(whole(i, c)))
+                            .map_err(|why| finish_err(i, why));
+                    }
                 }
+            }
+            for i in plain {
+                let code = body_of(i);
                 match self
                     .ruff_server_format(&ruff, code, &cell_name, path_env, &cwd)
                     .await
@@ -459,6 +566,7 @@ impl Inner {
                     Err(()) => remaining.push(i),
                 }
             }
+            remaining.sort_unstable();
             left = remaining;
             if left.is_empty() {
                 return out;

@@ -33,10 +33,10 @@ fn rust_main(code: &str) -> Option<&'static str> {
 }
 
 /// Strip a leading `%%error` directive, returning the cell body to check/run.
-/// Returns `None` for `%%writefile` cells (which never compile as Rust).
+/// Returns `None` for `%%writefile` and `%%package` cells (which never compile as Rust).
 pub(super) fn rust_batch_body(code: &str) -> Option<&str> {
     match parse(code, false) {
-        Some(Magic::Write { .. }) => None,
+        Some(Magic::Write { .. } | Magic::Package { .. }) => None,
         Some(Magic::Error { body, .. }) => Some(body),
         None => Some(code),
     }

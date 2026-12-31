@@ -116,7 +116,7 @@
     background: var(--bg);
     color: var(--fg);
     font-family: var(--font-ui);
-    font-size: calc(16px * var(--ui-scale));
+    font-size: calc(var(--type-xl) * var(--ui-scale));
     text-align: center;
   }
   .review > *,
@@ -175,5 +175,6 @@
     align-items: center;
     gap: 8px;
     margin-top: 16px;
+    font-size: calc(var(--type-md) * var(--ui-scale));
   }
 </style>

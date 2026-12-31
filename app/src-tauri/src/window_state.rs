@@ -13,8 +13,8 @@ use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 const FILE: &str = ".window-state.json";
 const DEFAULT_WIDTH: f64 = 1280.0;
 const DEFAULT_HEIGHT: f64 = 820.0;
-/// The default theme's (File colours) white page as RGB, used before a saved theme color is known.
-const DEFAULT_BG: [u8; 3] = [255, 255, 255];
+/// The default theme's (Obsidian) page as RGB, used before a saved theme color is known.
+const DEFAULT_BG: [u8; 3] = [30, 30, 30];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedFrame {

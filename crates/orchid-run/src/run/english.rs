@@ -1343,10 +1343,12 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    /// None without a Lean that runs: elan's `lean` stays when its toolchain is gone.
     fn runs(dir: &Path) -> Option<Runs> {
         let runs = Runs::new(&dir.join("cache"), None);
-        find_program("lean", runs.search_path())?;
-        Some(runs)
+        let lean = find_program("lean", runs.search_path())?;
+        let version = std::process::Command::new(lean).arg("--version").output();
+        version.ok()?.status.success().then_some(runs)
     }
 
     fn read(runs: &Runs, dir: &Path, source: &str) -> Value {

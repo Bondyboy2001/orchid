@@ -107,7 +107,7 @@ class Converter {
       case "Blockquote":
         return [this.quote(node)];
       case "BlockMath": {
-        const closed = node.getChildren("MathMark").length > 1;
+        const closed = node.getChildren("MathMark").length !== 1;
         const tex = blockMathTex(node, (from, to) => this.slice(from, to));
         return [closed ? { t: "math", tex } : { t: "math", tex, open: true }];
       }
@@ -207,7 +207,7 @@ class Converter {
       case "InlineMath": {
         const mark = node.firstChild;
         const width = mark ? mark.to - mark.from : 1;
-        return [{ t: "math", tex: this.slice(node.from + width, node.to - width).trim(), display: width === 2 }];
+        return [{ t: "math", tex: this.slice(node.from + width, node.to - width).trim(), display: this.slice(node.from, node.from + 2) === "$$" }];
       }
       case "InlineCode": {
         const marks = node.getChildren("CodeMark");

@@ -274,7 +274,7 @@ export function superscriptNote(doc: Text, from: number) {
   return pair && new SuperscriptWidget(pair.label, pair.definition === from ? null : pair.text);
 }
 
-/** A footnote reference, drawn as its raised number; hovering shows the footnote. */
+/** A footnote reference, drawn as its raised number; ⌘-hovering shows the footnote. */
 export class FootnoteRefWidget extends WidgetType {
   constructor(
     readonly label: string,

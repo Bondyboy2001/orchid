@@ -63,7 +63,7 @@ test("sourceBuiltins updates incrementally on inline edits and falls back on quo
   stubLayout();
   const doc = "prin(1)\nlen(x)\n";
   const view = new EditorView({
-    state: parsed(EditorState.create({ doc, extensions: [python(), sourceBuiltins(() => true)] })),
+    state: parsed(EditorState.create({ doc, extensions: [python(), sourceBuiltins(() => "py")] })),
     parent: document.body,
   });
   try {

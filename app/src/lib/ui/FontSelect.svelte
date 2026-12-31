@@ -86,7 +86,6 @@
   .font {
     overflow: hidden;
     color: var(--fg);
-    font-size: 14px;
     white-space: nowrap;
     text-overflow: ellipsis;
   }

@@ -32,7 +32,7 @@ export function isFenceClosed(fence: SyntaxNode): boolean {
 /** Where each of a fenced block's code lines starts, by line number: past its
  *  container's prefix (a quote's `>`s, a list's indent). A blank line in a
  *  container has no code node, so its whole text is prefix. */
-function fenceStrips(doc: Text, fence: SyntaxNode, texts = fence.getChildren("CodeText")): Map<number, number> {
+export function fenceStrips(doc: Text, fence: SyntaxNode, texts = fence.getChildren("CodeText")): Map<number, number> {
   const strips = new Map<number, number>();
   for (const text of texts) {
     if (text.to <= text.from) continue;

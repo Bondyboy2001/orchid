@@ -15,7 +15,7 @@
   import { loadPdfjs, openPdf } from "../pdf/pdfjs";
   import { pinchZoom } from "../pdf/pinch";
   import type { Doc } from "../state/documents.svelte";
-  import { compileDebounceMs, markBoxes, planPages, scrollTarget, wordAtPoint } from "./typesetSync";
+  import { markBoxes, planPages, scrollTarget, wordAtPoint } from "./typesetSync";
 
   let {
     app,
@@ -53,8 +53,6 @@
   /** The scroller, and the sheet in it that holds the pages (a pinch stretches it). */
   let pagesEl: HTMLDivElement;
   let sheetEl: HTMLDivElement;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let lastCompileMs = 0;
   let gone = false;
   /** The latest jump asked for: an older answer arriving after it is dropped. */
   let jump = 0;
@@ -255,14 +253,11 @@
     const prevHave = have;
     const needPdf = !app.backend.typesetPageSizes;
     if (needPdf) void loadPdfjs();
-    const started = performance.now();
     let out: Typeset;
     try {
       out = await app.backend.typeset(path, doc.text(), have, needPdf);
     } catch (e) {
       out = { pages: null, pdf: null, errors: [{ message: errorMessage(e), line: null }] };
-    } finally {
-      lastCompileMs = performance.now() - started;
     }
     compiling = false;
     if (gone) return;
@@ -312,16 +307,12 @@
     drawing = false;
   }
 
-  // Start the first compile right away; coalesce rapid typing with a smooth
-  // adaptive delay based on the last compile duration.
+  // Each change compiles at once; those made during a compile, as it ends.
   $effect(() => {
     doc.revision;
     if (doc.status === "loading" || doc.status === "error") return;
-    clearTimeout(timer);
     // Untracked: only the text starts a compile, not its own pages arriving.
-    const delay = untrack(() => compileDebounceMs(lastCompileMs, drawn.length > 0));
-    if (delay === 0) untrack(() => void compile());
-    else timer = setTimeout(() => void compile(), delay);
+    untrack(() => void compile());
   });
 
   const drawnIndex = new WeakMap<Element, number>();
@@ -421,7 +412,6 @@
 
   $effect(() => () => {
     gone = true;
-    clearTimeout(timer);
     clearTimeout(settled);
     cancelAnimationFrame(evictRaf);
     for (const d of drawn) releasePage(d.el);

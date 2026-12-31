@@ -63,7 +63,7 @@
     {/each}
   </ul>
 {:else}
-  <p class="vault-empty">No saved vaults.</p>
+  <p class="vault-empty">No saved vaults</p>
 {/if}
 <div class="vault-actions">
   <button class="button" disabled={busy} onclick={addVault}>
@@ -126,14 +126,13 @@
     gap: 1px;
   }
   .vault-name {
-    font-size: 13.5px;
-    font-weight: 560;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .vault-path {
-    font-size: 12px;
+    font-size: var(--type-md);
     color: var(--fg-muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -146,12 +145,8 @@
   .vault-list li:focus-within .vault-remove {
     color: var(--fg-muted);
   }
-  .vault-remove:hover {
-    color: var(--danger);
-  }
   .vault-empty {
     margin: 12px 0 0;
-    font-size: 13.5px;
     color: var(--fg-muted);
   }
   .vault-actions {

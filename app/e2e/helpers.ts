@@ -101,3 +101,28 @@ export const topLine = (page: Page) =>
     }
     return null;
   });
+
+/** A one-page PDF of "iiii mmmm iiii" whose font has a wide i (900) and a
+ *  narrow m (300): nothing like the text layer's font. The m's are printed
+ *  from 3,900 to 5,100 of the line's 9,000. */
+export function oddWidthsPdf() {
+  const widths = Array.from({ length: 78 }, (_, i) => ({ 32: 300, 105: 900, 109: 300 })[i + 32] ?? 500).join(" ");
+  const text = "BT /F1 24 Tf 40 150 Td (iiii mmmm iiii) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    `<< /Type /Font /Subtype /TrueType /BaseFont /OddWidths /FirstChar 32 /LastChar 109 /Widths [${widths}] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding >>`,
+    "<< /Type /FontDescriptor /FontName /OddWidths /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const at = objects.map((body, i) => {
+    const start = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return start;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 7\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}`;
+  return [...Buffer.from(`${pdf}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`)];
+}

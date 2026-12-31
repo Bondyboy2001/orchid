@@ -55,8 +55,14 @@ export function wordAtPoint(x: number, y: number): string | null {
   const range = document.caretRangeFromPoint?.(x, y);
   const node = range?.startContainer;
   if (!range || node?.nodeType !== Node.TEXT_NODE) return null;
-  if (!node.parentElement?.closest(".textLayer")) return null;
-  return wordAt(node.textContent ?? "", range.startOffset);
+  // Its whole line: a line is in pieces where its letters needed placing (pdf/page.ts).
+  let line = node.parentElement;
+  if (!line?.closest(".textLayer")) return null;
+  while (line.parentElement?.matches(".textLayer span:not(.markedContent)")) line = line.parentElement;
+  const before = document.createRange();
+  before.setStart(line, 0);
+  before.setEnd(node, range.startOffset);
+  return wordAt(line.textContent ?? "", before.toString().length);
 }
 
 const LETTER = /[\p{L}\p{N}]/u;
@@ -125,11 +131,4 @@ export function planPages<T extends { key: string }>(drawn: readonly T[], keys: 
   const unused: T[] = [];
   for (const stack of spare.values()) for (const page of stack) unused.push(page);
   return { pages, unused };
-}
-
-/** How long (ms) to wait after an edit before starting the next compile.
- *  None before the first compile; then in step with how long the last took. */
-export function compileDebounceMs(lastCompileMs: number, hasPages: boolean): number {
-  if (!hasPages && lastCompileMs === 0) return 0;
-  return Math.min(120, Math.max(16, Math.round(lastCompileMs * 0.4)));
 }

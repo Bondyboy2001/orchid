@@ -11,18 +11,19 @@ import {
   pageStartCaret,
 } from "./caret.ts";
 import { getPageFrameBounds, rectBottom, rectRight, rotateRectToScreen } from "./geometry.ts";
-import { computePageHighlightGeometry } from "./highlight.ts";
+import { computePageHighlightGeometry, computePageTextBoxes } from "./highlight.ts";
 import { expandRectsToVectorInk, getVectorInkMask, inkMaskState } from "./inkProbe.ts";
 import { warmInkWasm } from "./inkWasm.ts";
 import { resolveExtendKey, scrollDeltaToReveal, type KeyboardContext } from "./keyboard.ts";
 import { PageRegistry, type MountedPage } from "./registry.ts";
-import { computeUtf16Ranges, extractSliceText, joinMultiPageText } from "./text.ts";
+import { computeUtf16Ranges, extractSliceText, joinMultiPageText, type ExtractTextOptions } from "./text.ts";
 import type {
   DocCaret,
   DocumentSelection,
   NormalizedRect,
   PageLayout,
   PageSelectionSlice,
+  PageTextWriter,
   PdfSelectionOptions,
   Point,
   RegisteredPageHandle,
@@ -47,24 +48,35 @@ type GestureState = {
   shift: boolean;
   capturedPointer: boolean;
   startedOnLink: boolean;
+  /** From the finger to the caret it moves. A finger holds a handle beside the text, not on it. */
+  grip?: Point;
 };
 
 type DocumentEdge = "start" | "end";
 
-type CachedRectSlice = {
-  key: string;
+type SliceGeometry = {
   rects: NormalizedRect[];
   obstacles: NormalizedRect[];
 };
 
+type CachedRectSlice = SliceGeometry & {
+  key: string;
+  /** When to measure again, because the page did not look painted yet. `Infinity` when there is nothing to wait for. */
+  retryAt: number;
+};
+
 const INTERACTIVE_SELECTOR =
-  "input, textarea, select, button, label, summary, [role=button], [contenteditable], .annotationEditorLayer";
+  "input, textarea, select, button, label, summary, [role=button], .annotationEditorLayer";
 const LINK_SELECTOR = "a, .linkAnnotation";
 
 const DRAG_THRESHOLD_PX = 3;
 const TAP_MAX_MOVE_PX = 10;
 const TAP_MAX_MS = 500;
+/** As long as macOS and Windows wait for the second click of a double click. */
+const CLICK_STREAK_MS = 500;
 const TOUCH_SETTLE_MS = 300;
+/** How far from its caret a finger may take a handle of iOS. */
+const HANDLE_REACH_PX = 48;
 const REVEAL_MARGIN_PX = 24;
 const MAX_PARALLEL_LOADS = 4;
 
@@ -75,6 +87,12 @@ export type PdfSelectionController = {
   unregisterPage: (page: number) => void;
   /** Read the current document selection, or null when collapsed/empty. */
   getSelection: () => DocumentSelection | null;
+  /** Whether pages of the selection are still being read: `getSelection()` may grow, or lack their text. */
+  isLoading: () => boolean;
+  /** Goes up when another selection is made or this one is cleared, not as this one grows with the pages read for it. */
+  changes: () => number;
+  /** Boxes of the selected letters by page, 0..1 in unrotated page coordinates, for a host that saves them. */
+  getTextBoxes: () => Map<number, NormalizedRect[]>;
   /** Programmatically set selection between two document carets. */
   setSelection: (anchor: DocCaret, focus: DocCaret) => void;
   /** Select all known text, or the whole document when `pageCount` and `loadPageLayout` are set. */
@@ -94,11 +112,115 @@ function isMacPlatform(doc: Document): boolean {
   return /Mac|iPhone|iPad|iPod/u.test(nav?.platform ?? nav?.userAgent ?? "");
 }
 
+/** The viewer that copies on a page. `disown` makes it stop when another one gets the newest selection, and every new selection is an entry of its own. */
+const copying = new WeakMap<Document, { disown: () => void; change: number }>();
+
+/** Not `instanceof`: in a frame, elements belong to another window. */
+const isElement = (target: EventTarget | null): target is Element => (target as Node | null)?.nodeType === 1;
+
+/** What has the focus, from the outside in: a web component only shows itself, and `contains` doesn't look into one. */
+function focusPath(container: Element): Element[] {
+  const path: Element[] = [];
+  // From the outside nobody sees into a closed component, but the viewer may stand in it
+  const roots = new Set([container.ownerDocument, container.getRootNode() as Document | ShadowRoot]);
+  for (const root of roots) for (let el = root.activeElement; el; el = el.shadowRoot?.activeElement ?? null) path.push(el);
+  return path;
+}
+
 function isEditableNode(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
+  if (!isElement(target)) return false;
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return (target as HTMLElement).isContentEditable === true || Boolean(target.closest("[contenteditable]"));
+  // An SVG doesn't say it itself. A part that is set to "false" inside an editor is not editable
+  const host = target.closest("[contenteditable]") as HTMLElement | null;
+  return (target as HTMLElement).isContentEditable === true || host?.isContentEditable === true;
+}
+
+/** What a slice asks the page for. It is emptied when its document goes, so a selection kept by the host holds no DOM. */
+type SliceSource = {
+  geometry: ((layout: PageLayout, start: DocCaret, end: DocCaret) => SliceGeometry) | null;
+  writer: PageTextWriter | undefined;
+  text: Required<Pick<ExtractTextOptions, "dehyphenate" | "normalizeUnicode">>;
+  /** The pages that were read so far. */
+  pages: (() => readonly PageLayout[]) | null;
+};
+
+const textOptions = ({ text, pages }: SliceSource): ExtractTextOptions => (pages ? { ...text, pages: pages() } : text);
+
+// These two stand outside of the controller, because a getter keeps everything alive that is in scope where it is written
+
+function createSlice(source: SliceSource, layout: PageLayout, start: DocCaret, end: DocCaret, geometry: SliceGeometry | null, unwritten: Set<number>): PageSelectionSlice {
+  const { page } = layout;
+  const range = { startRun: start.runIndex, startOffset: start.offset, endRun: end.runIndex, endOffset: end.offset };
+  let plain: string | null = null;
+  let raw: string | null = null;
+  const extract = () => extractSliceText(layout, range.startRun, range.startOffset, range.endRun, range.endOffset, textOptions(source));
+
+  let written: string | null | undefined = source.writer ? undefined : null;
+  if (source.writer) unwritten.add(page);
+  const ensureWritten = () => {
+    if (written === undefined) {
+      try {
+        written = source.writer ? source.writer.write(layout, range, textOptions(source)) : null;
+      } catch {
+        written = null;
+      }
+      if (written !== undefined) unwritten.delete(page);
+    }
+    return written ?? (plain ??= extract().text);
+  };
+
+  let utf16: { ranges: Utf16Interval[]; envelope?: Utf16Interval } | null = null;
+  const ensureUtf16 = () => (utf16 ??= computeUtf16Ranges(layout, range.startRun, range.startOffset, range.endRun, range.endOffset));
+  const ensureGeometry = () =>
+    (geometry ??=
+      source.geometry?.(layout, start, end) ??
+      computePageHighlightGeometry(layout, range.startRun, range.startOffset, range.endRun, range.endOffset, layout.viewportSize));
+
+  return {
+    page,
+    start,
+    end,
+    get rects() {
+      return ensureGeometry().rects;
+    },
+    get obstacles() {
+      return ensureGeometry().obstacles;
+    },
+    get text() {
+      return ensureWritten();
+    },
+    get rawText() {
+      return (raw ??= extract().rawText);
+    },
+    get utf16Ranges() {
+      return ensureUtf16().ranges;
+    },
+    get utf16Range() {
+      return ensureUtf16().envelope;
+    },
+  };
+}
+
+function createSelection(
+  selection: Omit<DocumentSelection, "text" | "rawText">,
+  unwritten: ReadonlySet<number>,
+  source: SliceSource,
+): DocumentSelection {
+  let text: string | null = null;
+  let raw: string | null = null;
+  return {
+    ...selection,
+    get text() {
+      if (text !== null) return text;
+      const joined = joinMultiPageText(selection.pages.map((s) => s.text), textOptions(source));
+      if (!unwritten.size) text = joined;
+      return joined;
+    },
+    get rawText() {
+      return (raw ??= selection.pages.map((s) => s.rawText).join("\n"));
+    },
+  };
 }
 
 /**
@@ -111,6 +233,7 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     container = scroller,
     shouldIgnoreTarget,
     loadPageLayout,
+    textWriter,
     maxCachedPages = 48,
     dehyphenate = true,
     normalizeUnicode = true,
@@ -146,17 +269,28 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   let ownsCopy = false;
   let destroyed = false;
   let preloadGen = 0;
+  /** The `preloadGen` of the last load of a selection's pages, until it ends (with some unread when they can't be). */
+  let pagesLoading = -1;
+  let changes = 0;
+  /** While the edge pages just loaded are being added to the selection they were loaded for. */
+  let growing = false;
   let lastCommittedSig = "";
   /** Bumped by every selection change; cancels a pending load of the document's edge pages. */
   let edgeGen = 0;
+  /** The `edgeGen` of the last load of edge pages. While it is the current one, that load is under way. */
+  let edgesLoading = -1;
   /** Bumped by reset(), so a layout still loading from the previous document is dropped. */
   let documentEpoch = 0;
   /** Column kept across consecutive Shift+Up/Down presses. */
   let goalX: number | null = null;
   /** What we last wrote to the browser Selection. Carets, not nodes, so unmounted DOM is not retained. */
   let syncedCarets: { anchor: DocCaret; focus: DocCaret } | null = null;
-  let touchTap: { pointerId: number; start: Point; time: number; sig: string } | null = null;
+  let touchTap: { pointerId: number; start: Point; time: number; sig: string; from: DocumentSelection } | null = null;
+  /** Until when iOS may still tell of a drag that has ended. */
+  let handleEcho = 0;
   let settleTimer: number | null = null;
+  /** Reads a page again that was not painted yet when it was selected. */
+  let inkTimer: number | null = null;
   const scrollRemainder: AutoscrollRemainder = { x: 0, y: 0 };
   /** Pages registered while hidden (0x0), waiting for a size. */
   const pendingMounts = new Map<number, () => void>();
@@ -164,7 +298,28 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   const pinnedRange = () =>
     current ? { startPage: current.start.page, endPage: current.end.page } : null;
 
+  /** Once for all pages that go together, such as those of a viewer that is closed. */
+  let trimming = false;
+  const trimSoon = () => {
+    if (trimming) return;
+    trimming = true;
+    queueMicrotask(() => {
+      trimming = false;
+      registry.trim(pinnedRange());
+    });
+  };
+
+  /** Only Safari's engine on iOS knows the first of these, and only from version 26 on the second. */
+  const isIOS = Boolean(view.CSS?.supports?.("-webkit-touch-callout", "none"));
+  const fadesHighlight = isIOS && view.CSS.supports("anchor-name", "--a");
+
+  const disown = () => setOwning(false);
   const setOwning = (owning: boolean) => {
+    if (owning) {
+      const last = copying.get(doc);
+      if (last?.disown !== disown || last.change !== edgeGen) copying.set(doc, { disown, change: edgeGen });
+      if (last?.disown !== disown) last?.disown();
+    } else if (copying.get(doc)?.disown === disown) copying.delete(doc);
     ownsCopy = owning;
     if (owning) container.setAttribute("data-textglide-owning", "true");
     else container.removeAttribute("data-textglide-owning");
@@ -189,8 +344,8 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     const baseKey = `${layout.version}:${start.runIndex}:${start.offset}:${end.runIndex}:${end.offset}:${Math.round(pageSize.width)}x${Math.round(pageSize.height)}:${canvasSig}`;
 
     const cached = rectSliceCache.get(layout.page);
-    const ink = inkMaskState(canvas);
-    if (cached && !ink.provisional && cached.key === `${baseKey}:${ink.revision}`) return cached;
+    const now = performance.now();
+    if (cached && now < cached.retryAt && cached.key === `${baseKey}:${inkMaskState(canvas).revision}`) return cached;
 
     const geom = computePageHighlightGeometry(
       layout,
@@ -208,10 +363,30 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
         : geom.rects;
 
     // The probe may have just built or refreshed the mask, so read its revision again
-    const slice = { key: `${baseKey}:${inkMaskState(canvas).revision}`, rects, obstacles: geom.obstacles };
+    const { revision, retryAt } = inkMaskState(canvas);
+    const slice: CachedRectSlice = {
+      key: `${baseKey}:${revision}`,
+      rects,
+      obstacles: geom.obstacles,
+      // A mask that is still due was not used at all, as on a page lying on its side, and never will be
+      retryAt: retryAt > now ? retryAt : Infinity,
+    };
     // A slice from a superseded layout must not displace the mounted page's entry
     if (mp || !entry) rectSliceCache.set(layout.page, slice);
     return slice;
+  };
+
+  const createSource = (): SliceSource => ({
+    geometry: computeSliceGeometry,
+    writer: textWriter,
+    text: { dehyphenate, normalizeUnicode },
+    pages: () => registry.allLayouts(),
+  });
+  let source = createSource();
+  const emptySource = () => {
+    source.geometry = null;
+    source.pages = null;
+    source.writer = undefined;
   };
 
   /**
@@ -228,10 +403,12 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (caretEquals(anchor, focus)) return null;
     const { start, end } = orderCarets(anchor, focus);
     const slices: PageSelectionSlice[] = [];
+    const layouts: PageLayout[] = [];
+    /** Slices whose text the writer has not finished. */
+    const unwritten = new Set<number>();
     const incompletePages: number[] = [];
 
     for (let pageNum = start.page; pageNum <= end.page; pageNum++) {
-      // Closures below must not capture `mp`: they outlive the page's DOM
       const mp = registry.mounted.get(pageNum);
       const layout = mp?.layout ?? registry.getLayout(pageNum);
       if (!layout) {
@@ -245,87 +422,59 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       if (!pageStart || !pageEnd || compareCarets(pageStart, pageEnd) >= 0) continue;
 
       // Mounted pages evaluate eagerly for same-frame SVG painting; unmounted pages stay lazy!
-      let geometry: CachedRectSlice | null = null;
+      let geometry: SliceGeometry | null = null;
       if (mp) {
         geometry = computeSliceGeometry(layout, pageStart, pageEnd);
         if (!geometry.rects.length) continue;
       }
 
-      let cachedText: { text: string; rawText: string } | null = null;
-      const ensureText = () =>
-        (cachedText ??= extractSliceText(
-          layout,
-          pageStart.runIndex,
-          pageStart.offset,
-          pageEnd.runIndex,
-          pageEnd.offset,
-          { dehyphenate, normalizeUnicode },
-        ));
-
-      let cachedUtf16: { ranges: Utf16Interval[]; envelope?: Utf16Interval } | null = null;
-      const ensureUtf16 = () =>
-        (cachedUtf16 ??= computeUtf16Ranges(
-          layout,
-          pageStart.runIndex,
-          pageStart.offset,
-          pageEnd.runIndex,
-          pageEnd.offset,
-        ));
-
-      const slice: PageSelectionSlice = {
-        page: pageNum,
-        start: pageStart,
-        end: pageEnd,
-        get rects() {
-          return (geometry ??= computeSliceGeometry(layout, pageStart, pageEnd)).rects;
-        },
-        get obstacles() {
-          return (geometry ??= computeSliceGeometry(layout, pageStart, pageEnd)).obstacles;
-        },
-        get text() {
-          return ensureText().text;
-        },
-        get rawText() {
-          return ensureText().rawText;
-        },
-        get utf16Ranges() {
-          return ensureUtf16().ranges;
-        },
-        get utf16Range() {
-          return ensureUtf16().envelope;
-        },
-      };
-
-      slices.push(slice);
+      slices.push(createSlice(source, layout, pageStart, pageEnd, geometry, unwritten));
+      layouts.push(layout);
     }
 
     if (!slices.length) return null;
+    // Whatever a writer does, throwing at once included, the text stays there to copy
+    void (async () => textWriter?.prepare(layouts))().catch(() => {});
 
-    let cachedDocText: string | null = null;
-    let cachedDocRaw: string | null = null;
-
-    return {
-      anchor,
-      focus,
-      start,
-      end,
-      granularity,
-      pages: slices,
-      incompletePages,
-      isDragging,
-      get text() {
-        return (cachedDocText ??= joinMultiPageText(
-          slices.map((s) => s.text),
-          dehyphenate,
-        ));
-      },
-      get rawText() {
-        return (cachedDocRaw ??= slices.map((s) => s.rawText).join("\n"));
-      },
-    };
+    return createSelection(
+      { anchor, focus, start, end, granularity, pages: slices, incompletePages, isDragging },
+      unwritten,
+      source,
+    );
   };
 
   /** Batch ALL layout reads BEFORE SVG writes (zero layout thrashing!). */
+  /** Where a caret shows on its page, in shares of the page. */
+  const caretBox = (mp: MountedPage, caret: DocCaret, frame = getPageFrameBounds(mp.textLayer, mp.pageElement)) => {
+    const box = caretRect(mp.layout, caret, mp.dom, frame);
+    return box && rotateRectToScreen(box, mp.layout.mainRotation);
+  };
+
+  /** The middle of a caret in the window. */
+  const caretClient = (caret: DocCaret): Point | null => {
+    const mp = registry.mounted.get(caret.page);
+    if (!mp) return null;
+    const frame = getPageFrameBounds(mp.textLayer, mp.pageElement);
+    const box = caretBox(mp, caret, frame);
+    return box && { x: frame.left + (box.x + box.width / 2) * frame.width, y: frame.top + (box.y + box.height / 2) * frame.height };
+  };
+
+  /**
+   * iOS paints its highlight and its handles natively, and no `::selection` changes them. From iOS 26 on they lie in the
+   * layer of the selected text: the stylesheet fades that one, and we show the handles. When the selection spans pages,
+   * or before iOS 26, they lie over everything, and the outline would be a second highlight, so it is ours that goes.
+   */
+  const paintHandles = (selection: DocumentSelection | null, pages: Array<{ mp: MountedPage; width: number; height: number }>) => {
+    if (!isIOS) return;
+    const ours = selection && fadesHighlight && selection.start.page === selection.end.page ? selection : null;
+    container.toggleAttribute("data-textglide-system", Boolean(selection && !ours));
+    for (const { mp, width, height } of pages) {
+      const here = ours?.start.page === mp.page ? ours : null;
+      const [start, end] = here ? [caretBox(mp, here.start), caretBox(mp, here.end)] : [null, null];
+      mp.overlay?.paintHandles(start && end ? [start, end] : null, { width, height }, view.visualViewport?.scale);
+    }
+  };
+
   const paintOverlays = (selection: DocumentSelection | null): DOMRect => {
     const byPage = new Map<number, PageSelectionSlice>();
     if (selection) {
@@ -344,6 +493,7 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       sliceKey?: string;
     }> = [];
 
+    let retryAt = Infinity;
     for (const mp of registry.mounted.values()) {
       const rect = getPageFrameBounds(mp.textLayer, mp.pageElement);
       const slice = byPage.get(mp.page);
@@ -351,6 +501,7 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       const scale = Number.isFinite(scaleAttr) && scaleAttr > 0 ? scaleAttr : Math.max(0.5, rect.width / 612);
       const lineEm = mp.layout.medianEm * rect.height;
       const cached = rectSliceCache.get(mp.page);
+      if (slice && cached) retryAt = Math.min(retryAt, cached.retryAt);
       jobs.push({
         mp,
         rects: slice ? slice.rects : null,
@@ -371,19 +522,116 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
         job.sliceKey,
       );
     }
+    paintHandles(selection, jobs);
 
+    cancelInk();
+    if (retryAt < Infinity) inkTimer = view.setTimeout(refreshInk, retryAt - performance.now());
     return scrollerRect;
   };
 
-  const readNativeCarets = (native: Selection): { anchor: DocCaret; focus: DocCaret } | null => {
-    const at = (node: Node | null, offset: number): DocCaret | null => {
-      const base = node && registry.textNodeToCaretBase.get(node as Text);
-      return base ? { ...base, offset } : null;
-    };
-    const anchor = at(native.anchorNode, native.anchorOffset);
-    const focus = at(native.focusNode, native.focusOffset);
-    return anchor && focus ? { anchor, focus } : null;
+  const cancelInk = () => {
+    if (inkTimer !== null) view.clearTimeout(inkTimer);
+    inkTimer = null;
   };
+
+  /** Nothing tells when a canvas is painted, and the pointer may be at rest by then. */
+  const refreshInk = () => {
+    if (!current) return;
+    const before = current;
+    const next = buildDocumentSelection(before.anchor, before.focus, before.granularity, before.isDragging);
+    // Pages that are not mounted have no canvas, and measuring them takes time
+    const rects = (sel: DocumentSelection) =>
+      JSON.stringify(sel.pages.map((slice) => registry.mounted.has(slice.page) && slice.rects));
+    const isNew = next !== null && rects(next) !== rects(before);
+    if (isNew) {
+      current = next;
+      lastCommittedSig = selectionSignature(next);
+    }
+    paintOverlays(current);
+    if (isNew) onChange?.(next);
+  };
+
+  /** The first text of ours in `node`, or the last one. */
+  const edgeText = (node: Node, last: boolean): Text | null => {
+    if (registry.textNodeToCaretBase.has(node as Text)) return node as Text;
+    const children = [...node.childNodes];
+    if (last) children.reverse();
+    for (const child of children) {
+      const text = edgeText(child, last);
+      if (text) return text;
+    }
+    return null;
+  };
+
+  /** The nearest text of ours in front of a place in a text layer, or behind it. */
+  const textBeside = (node: Node, offset: number, before: boolean): Text | null => {
+    const layer = [...registry.mounted.values()].find((mp) => mp.textLayer.contains(node))?.textLayer;
+    for (let at: Node | null = layer ? node : null, i = offset; at; ) {
+      const children = [...at.childNodes];
+      const near = before ? children.slice(0, i).reverse() : children.slice(i);
+      for (const child of near) {
+        const text = edgeText(child, before);
+        if (text) return text;
+      }
+      const parent: Node | null = at === layer ? null : at.parentNode;
+      if (parent) i = [...parent.childNodes].indexOf(at as ChildNode) + (before ? 0 : 1);
+      at = parent;
+    }
+    return null;
+  };
+
+  const readNativeCarets = (native: Selection): { anchor: DocCaret; focus: DocCaret } | null => {
+    const { anchorNode, focusNode } = native;
+    if (!anchorNode || !focusNode || !native.rangeCount) return null;
+    const range = native.getRangeAt(0);
+    const at = (node: Node, offset: number): DocCaret | null => {
+      const base = registry.textNodeToCaretBase.get(node as Text);
+      if (base) return { ...base, offset };
+      if (node.nodeType === 3 && (node as Text).data.trim()) return null;
+      // A handle can stop in one of the spaces that PDF.js has in spans of their own, or on iOS behind a line break
+      const isEnd = range.endContainer === node && range.endOffset === offset;
+      const text = textBeside(node, offset, isEnd);
+      return text && { ...registry.textNodeToCaretBase.get(text)!, offset: isEnd ? text.length : 0 };
+    };
+    if (!registry.textNodeToCaretBase.has(anchorNode as Text) && !registry.textNodeToCaretBase.has(focusNode as Text)) {
+      // Two places between texts are what a re-render left of a selection, and nobody moved them
+      if ((anchorNode.nodeType !== 3 && focusNode.nodeType !== 3) || !native.toString().trim()) return null;
+    }
+    const anchor = at(anchorNode, native.anchorOffset);
+    const focus = at(focusNode, native.focusOffset);
+    return anchor && focus && { anchor, focus };
+  };
+
+  /**
+   * Whether the user selected something that isn't ours: outside of the viewer, or a comment that lies on a page.
+   * What a re-render leaves of our own selection ends in elements, because its text nodes are gone.
+   */
+  const isForeign = (native: Selection): boolean => {
+    if (native.isCollapsed || !native.rangeCount) return false;
+    if (!container.contains(native.getRangeAt(0).commonAncestorContainer)) return true;
+    const pages = [...registry.mounted.values()];
+    const unknown = [native.anchorNode, native.focusNode].filter((node) => node && !registry.textNodeToCaretBase.has(node as Text)) as Node[];
+    const theirs = unknown.filter((node) => !pages.some((mp) => mp.textLayer.contains(node)));
+    const texts = unknown.filter((node) => node.nodeType === 3) as Text[];
+    // Also text on a page that a search has drawn anew: only the browser knows what is selected there. Spaces are
+    // never known, and are fine as long as there is something between them
+    if (texts.some((node) => theirs.includes(node) || node.data.trim())) return true;
+    if (texts.length === 2 && !native.toString().trim()) return true;
+    const onPage = (node: Node) =>
+      pages.some((mp) => mp.pageElement !== node && mp.pageElement.contains(node) && !node.contains(mp.textLayer));
+    return theirs.length === 2 && theirs.every(onPage) && native.toString().trim() !== "";
+  };
+
+  /** Whether a copy belongs to another viewer. The browser may have nothing selected then, so only this tells. */
+  const isOthers = (): boolean => (copying.get(doc)?.disown ?? disown) !== disown;
+
+  /** What the user has elsewhere: a selection in another viewer, a field, or a selection that isn't ours. What happens later must not take that away. */
+  const elsewhere = (): unknown[] => {
+    const native = doc.getSelection();
+    const { anchorNode, focusNode } = native && isForeign(native) ? native : { anchorNode: null, focusNode: null };
+    return [isOthers() && copying.get(doc), focusPath(container).find(isEditableNode), anchorNode, focusNode];
+  };
+  const isElsewhere = (): boolean => elsewhere().some(Boolean);
 
   /** Sync real browser Selection to mounted DOM slice so native Cmd+C & context menu work. */
   const syncNativeSelection = (selection: DocumentSelection | null) => {
@@ -392,11 +640,8 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (!native) return;
 
     if (!selection) {
-      if (ownsCopy && native.rangeCount) {
-        const range = native.getRangeAt(0);
-        if (container.contains(range.commonAncestorContainer)) {
-          native.removeAllRanges();
-        }
+      if (ownsCopy && native.rangeCount && container.contains(native.getRangeAt(0).commonAncestorContainer) && !isForeign(native)) {
+        native.removeAllRanges();
       }
       setOwning(false);
       return;
@@ -442,18 +687,25 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       } catch {
         // Ignore detached-node race
       }
+    } else if (native.rangeCount) {
+      // There is no text to select in its place. A copy would take what was selected before, and the browser may still
+      // have to tell of that one, which would bring it back
+      native.removeAllRanges();
     }
     setOwning(true);
   };
 
-  /** Load and cache a page that was never mounted. Resolves to false when it is unavailable. */
-  const loadLayout = async (page: number, pinned: { startPage: number; endPage: number } | null): Promise<boolean> => {
+  /**
+   * Load and cache a page that was never mounted. Resolves to false when it is unavailable. The pages to keep are
+   * asked for when it arrives, because the selection may be another one by then.
+   */
+  const loadLayout = async (page: number, pinned: typeof pinnedRange): Promise<boolean> => {
     const epoch = documentEpoch;
     try {
       const loaded = await loadPageLayout?.(page);
       if (destroyed || epoch !== documentEpoch) return false;
       // The page may have mounted meanwhile; its measured layout is the one carets refer to
-      if (loaded && !registry.getLayout(page)) registry.cacheLayout(loaded, pinned);
+      if (loaded && !registry.getLayout(page)) registry.cacheLayout(loaded, pinned());
     } catch {
       // Reported as unavailable below
     }
@@ -464,17 +716,18 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   const preloadIncompletePages = (selection: DocumentSelection) => {
     if (!selection.incompletePages.length || !loadPageLayout) return;
     const gen = ++preloadGen;
-    const { anchor, focus, granularity } = selection;
+    pagesLoading = gen;
     const queue = [...selection.incompletePages];
-    const pinned = { startPage: selection.start.page, endPage: selection.end.page };
 
     const worker = async () => {
-      while (queue.length && !destroyed && gen === preloadGen) await loadLayout(queue.shift()!, pinned);
+      while (queue.length && !destroyed && gen === preloadGen) await loadLayout(queue.shift()!, pinnedRange);
     };
     void Promise.all(Array.from({ length: MAX_PARALLEL_LOADS }, worker)).then(() => {
-      if (destroyed || gen !== preloadGen || !current) return;
-      if (!caretEquals(current.anchor, anchor) || !caretEquals(current.focus, focus)) return;
-      const refreshed = buildDocumentSelection(anchor, focus, granularity, false);
+      if (destroyed || gen !== preloadGen) return;
+      pagesLoading = -1;
+      if (!current) return;
+      // Its carets may be new ones for the same place, when a page was rendered again meanwhile
+      const refreshed = buildDocumentSelection(current.anchor, current.focus, current.granularity, current.isDragging);
       if (refreshed) {
         current = refreshed;
         lastCommittedSig = selectionSignature(refreshed);
@@ -504,9 +757,10 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     }, TOUCH_SETTLE_MS);
   };
 
-  const commit = (next: DocumentSelection | null, emitComplete = false): DOMRect => {
+  const commit = (next: DocumentSelection | null, emitComplete = false, sync = true): DOMRect => {
     cancelSettle();
     edgeGen++;
+    if (!growing) changes++;
     goalX = null;
     const sig = selectionSignature(next);
     const wasNonEmpty = current !== null;
@@ -514,12 +768,14 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       return scroller.getBoundingClientRect();
     }
     lastCommittedSig = sig;
+    preloadGen++;
     current = next;
     if (next) collapsedCaret = next.focus;
+    if (!next?.isDragging) registry.trim(pinnedRange());
 
     const scrollerRect = paintOverlays(next);
     if (!next?.isDragging) {
-      syncNativeSelection(next);
+      if (sync) syncNativeSelection(next);
       if (next && emitComplete) preloadIncompletePages(next);
     }
     onChange?.(next);
@@ -576,10 +832,12 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
         g.focus = focus;
         const next = buildDocumentSelection(anchor, focus, g.granularity, true);
         scrollerRect = commit(next, false);
+        // At once, for iOS shows its menu when the finger leaves, and a later change would take that away again
+        if (g.grip) syncNativeSelection(next);
       }
     }
 
-    if (allowAutoscroll && g.moved && g.anchor && stepEdgeAutoscroll(scroller, view, g.client, dt, scrollerRect, undefined, scrollRemainder)) {
+    if (allowAutoscroll && g.moved && g.anchor && stepEdgeAutoscroll(scroller, view, g.client, dt, scrollerRect, options.edgeZonePx?.(), scrollRemainder)) {
       rafId = view.requestAnimationFrame((ts) => updateGestureFrame(true, ts));
     }
   };
@@ -636,6 +894,7 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (!gesture) return;
     const g = gesture;
     releaseCapture(g);
+    if (g.grip) handleEcho = performance.now() + TOUCH_SETTLE_MS;
     lastGestureDragged = g.moved;
     gesture = null;
 
@@ -654,17 +913,22 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
 
   // --- Event handlers ---
 
+  /** On a Mac, Control and a click open the menu, as the right button does. */
+  const isMainButton = (event: MouseEvent) => event.button === 0 && !(event.ctrlKey && isMacPlatform(doc));
+
   const onMouseDown = (event: MouseEvent) => {
-    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.defaultPrevented || !isMainButton(event)) return;
     if (shouldIgnoreTarget?.(event.target) || isEditableNode(event.target)) return;
-    if (event.target instanceof Element && event.target.closest(INTERACTIVE_SELECTOR)) return;
+    if (isElement(event.target) && event.target.closest(INTERACTIVE_SELECTOR)) return;
     if (!registry.isInsideMountedPage(event.target)) return;
     // Suppress native text-selection & HTML5 text-drag reliably on mousedown!
     event.preventDefault();
   };
 
   const onDragStart = (event: DragEvent) => {
-    if (gesture || ownsCopy) event.preventDefault();
+    const target = isElement(event.target) ? event.target : ((event.target as Node | null)?.parentElement ?? null);
+    const isTheirs = shouldIgnoreTarget?.(target) || isEditableNode(target) || target?.closest(INTERACTIVE_SELECTOR);
+    if (gesture || (ownsCopy && !isTheirs)) event.preventDefault();
   };
 
   const onSelectStart = (event: Event) => {
@@ -674,14 +938,30 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   const onPointerDown = (event: PointerEvent) => {
     if (event.defaultPrevented) return;
     if (shouldIgnoreTarget?.(event.target) || isEditableNode(event.target)) return;
-    if (event.target instanceof Element && event.target.closest(INTERACTIVE_SELECTOR)) return;
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (isElement(event.target) && event.target.closest(INTERACTIVE_SELECTOR)) return;
+    // A pen has buttons too, and its other end is one
+    if (!isMainButton(event)) return;
 
     // Ignore clicks on native scrollbar tracks/thumbs
     if (
       event.target === scroller &&
       (event.offsetX >= scroller.clientWidth || event.offsetY >= scroller.clientHeight)
     ) {
+      return;
+    }
+
+    const point: Point = { x: event.clientX, y: event.clientY };
+    // When the button was pressed. While a page renders, this handler can run much later
+    const now = event.timeStamp;
+
+    // Touch: let the OS drive native long-press handles + magnifier and reconcile via `selectionchange`!
+    // Also between the pages, where a finger that scrolls can start
+    if (event.pointerType === "touch") {
+      handleEcho = 0;
+      touchTap =
+        enableTouch && current && event.isPrimary !== false
+          ? { pointerId: event.pointerId, start: point, time: now, sig: lastCommittedSig, from: current }
+          : null;
       return;
     }
 
@@ -693,21 +973,9 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       return;
     }
 
-    const point: Point = { x: event.clientX, y: event.clientY };
-    const now = performance.now();
-
-    // Touch: let the OS drive native long-press handles + magnifier and reconcile via `selectionchange`!
-    if (event.pointerType === "touch") {
-      touchTap =
-        enableTouch && current && event.isPrimary !== false
-          ? { pointerId: event.pointerId, start: point, time: now, sig: lastCommittedSig }
-          : null;
-      return;
-    }
-
     const isStreak =
       !lastGestureDragged &&
-      now - lastClickTime <= 420 &&
+      now - lastClickTime <= CLICK_STREAK_MS &&
       Math.hypot(point.x - lastClickPoint.x, point.y - lastClickPoint.y) <= 8;
     clickCount = isStreak ? Math.min(4, clickCount + 1) : 1;
     lastClickTime = now;
@@ -731,7 +999,7 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       client: point,
       moved: false,
       capturedPointer: false,
-      startedOnLink: event.target instanceof Element && event.target.closest(LINK_SELECTOR) !== null,
+      startedOnLink: isElement(event.target) && event.target.closest(LINK_SELECTOR) !== null,
     };
 
     // Shift+click extends from existing selection or collapsed caret (even when clicking in margin!)
@@ -744,13 +1012,10 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
         if (cmpStart < 0) anchor = current.end;
         else if (cmpEnd > 0) anchor = current.start;
         else {
-          const distStart =
-            Math.abs(hit.caret.page - current.start.page) * 1000 +
-            Math.abs(hit.caret.runIndex - current.start.runIndex);
-          const distEnd =
-            Math.abs(current.end.page - hit.caret.page) * 1000 +
-            Math.abs(current.end.runIndex - hit.caret.runIndex);
-          anchor = distStart <= distEnd ? current.end : current.start;
+          const place = ({ page, runIndex, offset }: DocCaret) =>
+            page * 1e5 + runIndex + offset / (1 + (registry.getLayout(page)?.runs[runIndex]?.text.length ?? offset));
+          const at = place(hit.caret);
+          anchor = at - place(current.start) <= place(current.end) - at ? current.end : current.start;
         }
       }
       gesture = {
@@ -838,13 +1103,56 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (canvas) getVectorInkMask(canvas, pageSize, layout);
   };
 
+  const clientOf = (event: PointerEvent, { grip }: GestureState): Point => ({
+    x: event.clientX + (grip?.x ?? 0),
+    y: event.clientY + (grip?.y ?? 0),
+  });
+
+  /**
+   * Over blank paper, iOS puts a handle on whatever text it finds. It still tells us where the finger is, so once it has
+   * moved the end that the finger took, we follow the finger as we follow a mouse. Whether a touch takes a handle is up
+   * to iOS, which is why its first move is awaited.
+   */
+  const followHandle = (start: DocCaret, end: DocCaret): boolean => {
+    if (!fadesHighlight || !touchTap) return false;
+    const { from, pointerId, start: finger } = touchTap;
+    // The end that stays can be the other one now: over blank paper iOS may jump past it, to the top of the page
+    const isKept = (caret: DocCaret) => caretEquals(caret, start) || caretEquals(caret, end);
+    const taken = isKept(from.start) ? from.end : isKept(from.end) ? from.start : null;
+    const caret = taken && caretClient(taken);
+    if (!caret || Math.hypot(caret.x - finger.x, caret.y - finger.y) > HANDLE_REACH_PX) return false;
+    const line = (c: DocCaret) => registry.getLayout(c.page)?.runs[c.runIndex];
+    touchTap = null;
+    gesture = {
+      pointerId,
+      pointerType: "touch",
+      startClient: finger,
+      client: caret,
+      anchor: taken === from.end ? from.start : from.end,
+      rawFocus: taken,
+      focus: taken,
+      granularity: "char",
+      anchorRange: null,
+      preferredBlockByPage: new Map([[taken.page, line(taken)?.blockId ?? 0]]),
+      previousLineByPage: new Map([[taken.page, line(taken)?.lineId ?? 0]]),
+      pendingMargin: false,
+      moved: true,
+      shift: false,
+      capturedPointer: false,
+      startedOnLink: false,
+      grip: { x: caret.x - finger.x, y: caret.y - finger.y },
+    };
+    return true;
+  };
+
   const onPointerMove = (event: PointerEvent) => {
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+    // Lifted where nobody told us. A pen goes on moving above the page. Events made by a script may not say what is pressed
+    if (event.pointerType && !(event.buttons & 1) && !gesture.grip) {
       finishGesture(true);
       return;
     }
-    gesture.client = { x: event.clientX, y: event.clientY };
+    gesture.client = clientOf(event, gesture);
     if (
       !gesture.moved &&
       Math.hypot(event.clientX - gesture.startClient.x, event.clientY - gesture.startClient.y) >= DRAG_THRESHOLD_PX
@@ -861,14 +1169,14 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       touchTap = null;
       const still = Math.hypot(event.clientX - start.x, event.clientY - start.y) <= TAP_MAX_MOVE_PX;
       // A changed signature means this touch adjusted the selection rather than tapping it away
-      if (current && still && performance.now() - time <= TAP_MAX_MS && sig === lastCommittedSig) {
+      if (current && still && event.timeStamp - time <= TAP_MAX_MS && sig === lastCommittedSig) {
         collapsedCaret = null;
         commit(null, true);
       }
       return;
     }
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    gesture.client = { x: event.clientX, y: event.clientY };
+    gesture.client = clientOf(event, gesture);
     if (gesture.moved) {
       cancelFrame();
       updateGestureFrame(false);
@@ -890,11 +1198,10 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
 
   /** Reconcile native touch selection handles back into geometric state & clear `ownsCopy` when selection leaves. */
   const onSelectionChange = () => {
-    if (gesture) return;
+    if (gesture && !gesture.grip) return;
     const native = doc.getSelection();
     if (!native || native.isCollapsed || !native.rangeCount) return;
-    const range = native.getRangeAt(0);
-    if (!container.contains(range.commonAncestorContainer)) {
+    if (isForeign(native)) {
       setOwning(false);
       return;
     }
@@ -909,14 +1216,24 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       caretEquals(syncedCarets.anchor, carets.anchor) &&
       caretEquals(syncedCarets.focus, carets.focus);
     if (isOwnSync || (current && caretEquals(current.start, start) && caretEquals(current.end, end))) {
+      setOwning(current !== null);
       if (settleTimer !== null) scheduleSettle();
+      return;
+    }
+
+    // What iOS finds for a finger that we follow, or for its last moves once it is gone
+    if (current && (gesture || performance.now() < handleEcho)) {
+      syncNativeSelection(current);
       return;
     }
 
     const reconciled = buildDocumentSelection(carets.anchor, carets.focus, "char", false);
     if (!reconciled) return;
+    followHandle(start, end);
     syncedCarets = null;
     edgeGen++;
+    changes++;
+    preloadGen++;
     goalX = null;
     lastCommittedSig = selectionSignature(reconciled);
     current = reconciled;
@@ -930,21 +1247,14 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   const onCopy = (event: ClipboardEvent) => {
     if (event.defaultPrevented || !current || !current.text) return;
     // Never hijack copy inside ANY editable input/textarea/contenteditable (inside or outside container!)
-    if (isEditableNode(event.target) || isEditableNode(doc.activeElement)) return;
+    const focused = focusPath(container);
+    if (isEditableNode(event.target) || focused.some(isEditableNode)) return;
 
     const native = doc.getSelection();
-    if (
-      native &&
-      !native.isCollapsed &&
-      native.rangeCount &&
-      !container.contains(native.getRangeAt(0).commonAncestorContainer)
-    ) {
-      return;
-    }
+    if (isOthers() || (native && isForeign(native))) return;
 
-    const active = doc.activeElement;
     const inContainer =
-      Boolean(active && container.contains(active)) ||
+      focused.some((el) => container.contains(el)) ||
       Boolean(native?.rangeCount && container.contains(native.getRangeAt(0).commonAncestorContainer)) ||
       ownsCopy;
     if (!inContainer) return;
@@ -968,9 +1278,8 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     const mp = registry.mounted.get(caret.page);
     if (!mp) return;
     const frame = getPageFrameBounds(mp.textLayer, mp.pageElement);
-    const logical = caretRect(mp.layout, caret, mp.dom, frame);
-    if (!logical) return;
-    const box = rotateRectToScreen(logical, mp.layout.mainRotation);
+    const box = caretBox(mp, caret, frame);
+    if (!box) return;
     const port = scroller.getBoundingClientRect();
     const { dx, dy } = scrollDeltaToReveal(
       {
@@ -991,13 +1300,13 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (dy) scroller.scrollTop += dy;
   };
 
-  const extendFocus = (focus: DocCaret, emitComplete = true) => {
+  const extendFocus = (focus: DocCaret, emitComplete = true, sync = true) => {
     const anchor = current?.anchor ?? collapsedCaret;
     if (!anchor) return;
     collapsedCaret = focus;
     // Allow collapsing cleanly to zero and continuing through the anchor!
-    commit(caretEquals(anchor, focus) ? null : buildDocumentSelection(anchor, focus, "char", false), emitComplete);
-    revealCaret(focus);
+    commit(caretEquals(anchor, focus) ? null : buildDocumentSelection(anchor, focus, "char", false), emitComplete, sync);
+    if (sync) revealCaret(focus);
   };
 
   /** Outermost caret among known pages, plus the edge page still to be loaded when `pageCount` reveals one. */
@@ -1028,34 +1337,44 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     return { caret: null, missingPage };
   };
 
-  /** Apply the edges known now, then again (`final`) once unvisited edge pages have loaded. */
+  /** Apply the edges known now, then again (`final`) once unvisited edge pages have loaded. By then the user can be somewhere else. */
   const applyDocumentEdges = (
     edges: DocumentEdge[],
-    apply: (carets: Array<DocCaret | null>, final: boolean) => void,
+    apply: (carets: Array<DocCaret | null>, final: boolean, sync: boolean) => void,
+    sync = true,
   ) => {
     const found = edges.map(findDocumentEdge);
     const carets = found.map((e) => e.caret);
     const missing = found.flatMap((e) => (e.missingPage === null ? [] : [e.missingPage]));
-    apply(carets, missing.length === 0);
+    apply(carets, missing.length === 0, sync);
     if (!missing.length || destroyed) return;
 
+    const before = elsewhere();
     const gen = ++edgeGen;
+    edgesLoading = gen;
     const pinned = { startPage: 1, endPage: Math.max(...missing, ...registry.allKnownPages()) };
-    void Promise.all([...new Set(missing)].map((page) => loadLayout(page, pinned))).then((loaded) => {
+    void Promise.all([...new Set(missing)].map((page) => loadLayout(page, () => (gen === edgeGen ? pinned : pinnedRange())))).then((loaded) => {
       if (destroyed || gen !== edgeGen) return;
+      edgesLoading = -1;
       // A loaded edge page may be blank, in which case the search moves one page inwards
-      if (loaded.every(Boolean)) applyDocumentEdges(edges, apply);
-      else apply(carets, true);
+      const stillHere = sync && elsewhere().every((place, i) => !place || place === before[i]);
+      growing = true;
+      try {
+        if (loaded.every(Boolean)) applyDocumentEdges(edges, apply, stillHere);
+        else apply(carets, true, stillHere);
+      } finally {
+        growing = false;
+      }
     });
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
     // Never steal Escape, Cmd+A, or Shift+Arrow from inputs/editors inside or outside the container!
-    if (isEditableNode(event.target) || isEditableNode(doc.activeElement)) return;
+    const focused = focusPath(container);
+    if (isEditableNode(event.target) || focused.some(isEditableNode)) return;
 
-    const active = doc.activeElement;
-    const focusedInside = Boolean(active && container.contains(active));
+    const focusedInside = focused.some((el) => container.contains(el));
 
     if (event.key === "Escape") {
       if (gesture || (focusedInside && current)) {
@@ -1072,6 +1391,8 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     if (!focusedInside) return;
 
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+      // Without a page of ours, as in a document that forbids copying, the key stays the browser's
+      if (!registry.mounted.size) return;
       event.preventDefault();
       selectAll();
       return;
@@ -1086,10 +1407,10 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
 
     if (target.kind === "document") {
       const { edge } = target;
-      applyDocumentEdges([edge], ([caret], final) => {
+      applyDocumentEdges([edge], ([caret], final, sync) => {
         if (!caret) return;
-        extendFocus(caret, final);
-        if (!registry.mounted.has(caret.page)) scroller.scrollTop = edge === "start" ? 0 : scroller.scrollHeight;
+        extendFocus(caret, final, sync);
+        if (sync && !registry.mounted.has(caret.page)) scroller.scrollTop = edge === "start" ? 0 : scroller.scrollHeight;
       });
       return;
     }
@@ -1113,12 +1434,15 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   doc.addEventListener("copy", onCopy, { capture: true, signal });
   doc.addEventListener("keydown", onKeyDown, { signal });
   view.addEventListener("blur", onBlur, { signal });
+  // The handles keep their size when two fingers zoom
+  if (fadesHighlight) view.visualViewport?.addEventListener("resize", () => current && paintOverlays(current), { signal });
 
   // --- Public API ---
 
   const unregisterPage = (page: number) => {
     pendingMounts.get(page)?.();
     registry.unregister(page);
+    trimSoon();
   };
 
   /** Returns null while the page has no size. */
@@ -1155,11 +1479,17 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
       current = refreshed;
       lastCommittedSig = selectionSignature(refreshed);
       paintOverlays(refreshed);
+      // The render took the browser's own selection with it, and the context menu needs that one
+      if (!refreshed || (ownsCopy && !refreshed.isDragging && !isElsewhere())) syncNativeSelection(refreshed);
       onChange?.(refreshed);
+      if (!refreshed) onClear?.();
     }
 
     if (gesture?.moved) scheduleFrame();
-    return res.dispose;
+    return () => {
+      res.dispose();
+      trimSoon();
+    };
   };
 
   const registerPage = (handle: RegisteredPageHandle): (() => void) => {
@@ -1188,16 +1518,26 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   };
 
   const setSelection = (anchor: DocCaret, focus: DocCaret) => {
-    const anchorLayout = registry.getLayout(anchor.page);
-    const focusLayout = registry.getLayout(focus.page);
-    const mappedAnchor = anchorLayout ? registry.remapCaret(anchor, anchorLayout) : anchor;
-    const mappedFocus = focusLayout ? registry.remapCaret(focus, focusLayout) : focus;
-    commit(buildDocumentSelection(mappedAnchor, mappedFocus, "char", false), true);
+    /** A caret that doesn't fit its run is from before the page was rendered again. */
+    const fit = (caret: DocCaret) => {
+      const layout = registry.getLayout(caret.page);
+      const run = layout?.runs[caret.runIndex];
+      const fits = run?.itemIndex === caret.itemIndex && caret.offset >= 0 && caret.offset <= run.text.length;
+      return !layout || fits ? caret : registry.remapCaret(caret, layout);
+    };
+    const [from, to] = [fit(anchor), fit(focus)];
+    if (current && !current.isDragging && caretEquals(current.anchor, from) && caretEquals(current.focus, to)) {
+      // Put back as it was, such as after the browser selected a word: what is still loading for it goes on
+      syncNativeSelection(current);
+      onComplete?.(current);
+      return;
+    }
+    commit(buildDocumentSelection(from, to, "char", false), true);
   };
 
   const selectAll = () => {
-    applyDocumentEdges(["start", "end"], ([first, last], final) => {
-      if (first && last) commit(buildDocumentSelection(first, last, "char", false), final);
+    applyDocumentEdges(["start", "end"], ([first, last], final, sync) => {
+      if (first && last) commit(buildDocumentSelection(first, last, "char", false), final, sync);
     });
   };
 
@@ -1214,22 +1554,29 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
   const reset = () => {
     documentEpoch++;
     clear();
+    // A selection the host kept has nothing to do with the next document
+    emptySource();
+    source = createSource();
     for (const cancel of [...pendingMounts.values()]) cancel();
     registry.destroy();
     rectSliceCache.clear();
+    textWriter?.reset();
   };
 
   const destroy = () => {
     destroyed = true;
+    emptySource();
     preloadGen++;
     cancelFrame();
     cancelSettle();
+    cancelInk();
     for (const cancel of [...pendingMounts.values()]) cancel();
     if (gesture) releaseCapture(gesture);
     abort.abort();
     setOwning(false);
     registry.destroy();
     rectSliceCache.clear();
+    textWriter?.reset();
     current = null;
     collapsedCaret = null;
     gesture = null;
@@ -1241,6 +1588,17 @@ export function createPdfSelection(options: PdfSelectionOptions): PdfSelectionCo
     registerPage,
     unregisterPage,
     getSelection: () => current,
+    isLoading: () =>
+      edgesLoading === edgeGen || Boolean(current?.incompletePages.length && (settleTimer !== null || pagesLoading === preloadGen)),
+    changes: () => changes,
+    getTextBoxes: () => {
+      const boxes = new Map<number, NormalizedRect[]>();
+      for (const { page, start, end } of current?.pages ?? []) {
+        const mp = registry.mounted.get(page);
+        if (mp) boxes.set(page, computePageTextBoxes(mp.layout, start, end, mp.dom, getPageFrameBounds(mp.textLayer, mp.pageElement)));
+      }
+      return boxes;
+    },
     setSelection,
     selectAll,
     clear,

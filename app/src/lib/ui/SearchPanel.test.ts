@@ -41,7 +41,7 @@ function setup(exact = false) {
   const hits = [...document.querySelectorAll<HTMLButtonElement>("li > button")];
   const press = (key: string, init: KeyboardEventInit = {}) =>
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
-  return { open, input, hits, press, run: app.search.run };
+  return { open, input, hits, press, run: app.search.run, search: app.search };
 }
 
 afterEach(() => {
@@ -197,13 +197,12 @@ describe("search latency", MOUNTING, () => {
     expect(rows.length).toBe(initial);
   });
 
-  it("starts an idle exact scan within one frame and gives composition longer", () => {
+  it("starts an idle exact scan at once and gives composition longer", () => {
     const { input, run } = setup(true);
     vi.useFakeTimers();
     try {
       input.value = "rose";
       input.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      vi.advanceTimersByTime(16);
       expect(run).toHaveBeenCalledExactlyOnceWith("rose");
       input.value = "rose花";
       input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
@@ -216,8 +215,9 @@ describe("search latency", MOUNTING, () => {
     }
   });
 
-  it("coalesces scans and cancels the pending query when pasting", () => {
-    const { input, run } = setup(true);
+  it("coalesces queries typed while a scan runs and cancels the pending one when pasting", () => {
+    const { input, run, search } = setup(true);
+    Object.assign(search, { running: true });
     vi.useFakeTimers();
     try {
       const scan = (value: string, inputType = "insertText") => {

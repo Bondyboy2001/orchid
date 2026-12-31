@@ -12,17 +12,18 @@
   // drag runs on pointer events: Tauri takes the window's native drag-and-drop
   // for files from Finder, so HTML drag events never reach the page. The keys
   // are in treeKeys.ts; the tree is one tab stop, the row the keyboard is on.
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { notifyLayers, showThrough } from "../primitives/layers";
   import type { Orchid } from "../app.svelte";
   import { fileHue, fileIcon, onExtraFileLogosLoaded } from "../icons/fileIcons";
   import FileKindIcon from "./FileKindIcon.svelte";
   import FileMenuItems from "./FileMenuItems.svelte";
-  import { iconName, isHiddenPath, isText, outermost, parentOf, under } from "../paths";
+  import { iconName, isHiddenPath, isPdf, isReservedPath, isText, outermost, parentOf, under } from "../paths";
   import { errorMessage } from "../primitives/errorMessage";
   import Icon from "./Icon.svelte";
   import { iconColorVar } from "../icons/iconMeta";
-  import { preloadViewer, viewerOf } from "../views";
+  import { preloadFile } from "../views";
+  import { openPdfAhead } from "./pdfLoader";
   import { editorFor } from "../editor/active";
   import { samePlace, tabPlaceAt } from "./tabDrop";
   import ContextMenu from "../primitives/ContextMenu.svelte";
@@ -335,13 +336,21 @@
     void focusRow(rowIndex.get(path) ?? -1);
   }
 
+  /** Pointed at for a moment, not passed over on the way to another. */
+  let restTimer = 0;
+  function pointAt(row: { kind: string; path: string }) {
+    clearTimeout(restTimer);
+    if (row.kind !== "folder" && !drag) restTimer = window.setTimeout(() => preloadFile(row.path, app.settings.values.defaultView), 40);
+  }
+  onDestroy(() => clearTimeout(restTimer));
+
   function press(e: PointerEvent, path: string, name: string) {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
     // Overlap both the file read and the first editor import with the press.
     if ((app.vault.has(path) || isHiddenPath(path)) && app.vault.kind(path) !== "folder") {
       if (isText(path)) void app.docs.get(path).load();
-      const viewer = viewerOf(path, app.settings.values.defaultView);
-      if (viewer) void preloadViewer(viewer).catch(() => {});
+      preloadFile(path, app.settings.values.defaultView);
+      if (isPdf(path)) openPdfAhead(app.backend, path);
     }
     if (isHiddenPath(path)) return;
     // Otherwise WebKit turns the press into a text selection and the drag
@@ -496,7 +505,6 @@
   <div class="spacer" class:drop-root={dropTarget === ""} style:height="{rows.length * rowHeight}px" style:--row-px="{rowHeight}px" role="tree">
     {#each shown as at (rows[at].path)}
       {@const row = rows[at]}
-      {@const addable = row.kind === "folder" && !isHiddenPath(row.path)}
       <!-- The rows are drawn a slice at a time: each says where it is. -->
       <div
         class="item"
@@ -547,10 +555,10 @@
             class:hidden-item={isHiddenPath(row.path)}
             class:active={row.path === active}
             class:picked={picked.has(row.path)}
+            class:menu-open={menu?.path === row.path}
             class:drop={dropTarget === row.path}
             class:drop-inside={dropTarget !== null && dropTarget !== "" && row.path.startsWith(`${dropTarget}/`)}
             style:padding-left="{6 + row.depth * indent}px"
-            class:addable
             aria-label={row.name}
             tabindex={at === focusAt ? 0 : -1}
             data-at={at}
@@ -562,26 +570,18 @@
             }}
             onclick={(e) => click(e, row.path, row.kind)}
             oncontextmenu={(e) => openMenu(e, row.path, row.kind === "folder")}
+            onpointerenter={() => pointAt(row)}
+            onpointerleave={() => clearTimeout(restTimer)}
             onpointerdown={(e) => press(e, row.path, row.name)}
             data-drop-folder={row.kind === "folder" ? (isHiddenPath(row.path) ? undefined : row.path) : (isHiddenPath(parentOf(row.path)) ? undefined : parentOf(row.path))}
           >
             {@render lead(row)}
             <span class="name">{shownName(row)}</span>
+            {#if row.kind === "folder" && !isHiddenPath(row.path)}
+              {@const count = app.vault.fileCount(row.path)}
+              {#if count > 0}<span class="count">{count}</span>{/if}
+            {/if}
           </button>
-          {#if addable}
-            <!-- Over the row's right end, not in it: a button can't hold
-                 another. The keys
-                 and screen readers have the + in the row's menu (New note). -->
-            <div class="side" aria-hidden="true">
-              <button
-                class="add"
-                tabindex="-1"
-                data-drop-folder={row.path}
-                onclick={() => attempt(() => app.newNote(row.path))}
-                oncontextmenu={(e) => openMenu(e, row.path, true)}
-              ><Icon name="plus" /></button>
-            </div>
-          {/if}
         {/if}
       </div>
     {/each}
@@ -605,10 +605,11 @@
         <div class="menu-sep" role="separator"></div>
         <button role="menuitem" tabindex="-1" onclick={() => attempt(async () => app.workspace.splitOpen(target, app.workspace.activePane, "right"))}>Split right</button>
         <button role="menuitem" tabindex="-1" onclick={() => attempt(async () => app.workspace.splitOpen(target, app.workspace.activePane, "left"))}>Split left</button>
-        {#if !target.split("/").at(-1)?.startsWith(".") && !/(^|\/)\.(orchid|git|hg|svn|trash)(\/|$)/i.test(target)}
-          <div class="menu-sep" role="separator"></div>
-          <button role="menuitem" tabindex="-1" class="danger" onclick={() => attempt(() => app.remove(target))}>Delete</button>
-        {/if}
+      {/if}
+      {@const paths = picked.has(target) ? outermost(selection) : [target]}
+      {#if !paths.some(isReservedPath)}
+        <div class="menu-sep" role="separator"></div>
+        <button role="menuitem" tabindex="-1" class="danger" onclick={() => attempt(() => app.removeAll(paths).then((done) => done && (selection = [])))}>{paths.length > 1 ? `Delete ${paths.length} items` : "Delete"}</button>
       {/if}
     {:else}
       {#if menu.folder}
@@ -717,39 +718,14 @@
     text-align: left;
     white-space: nowrap;
   }
-  /* Room for the + while it shows. */
-  .item:hover .row.addable {
-    padding-right: calc(var(--row-pad) + var(--icon-size) + 10px);
-  }
-  .side {
-    position: absolute;
-    inset: 0 var(--row-pad) 0 auto;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    pointer-events: none;
-  }
-  .add {
-    display: flex;
-    visibility: hidden;
-    padding: 4px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: none;
+  /* How many files a folder holds; an empty one shows nothing. */
+  .count {
+    flex: none;
+    margin-left: auto;
+    padding-left: 8px;
     color: var(--fg-muted);
-    cursor: pointer;
-    pointer-events: auto;
+    font-variant-numeric: tabular-nums;
   }
-  .item:hover .add {
-    visibility: visible;
-  }
-  .dragging .item .add {
-    visibility: hidden;
-  }
-  .add:hover {
-    color: var(--fg);
-  }
-  /* The + is beside the row, not in it: the row stays lit under it. */
   .item:hover .row:not(.active, .picked, .drop, .drop-inside) {
     color: var(--accent);
   }
@@ -762,11 +738,12 @@
   }
   .row.active {
     background: color-mix(in srgb, var(--accent) 18%, var(--bg-sidebar));
-    color: var(--h1);
+    color: var(--on-soft);
     font-weight: 600;
   }
-  /* The row the keyboard is on. */
-  .row:focus-visible {
+  /* The row the keyboard is on, and the one whose right-click menu is open. */
+  .row:focus-visible,
+  .row.menu-open {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }

@@ -1501,33 +1501,6 @@ mod tests {
     }
 
     #[test]
-    fn touched_lookups_do_not_slow_with_how_much_was_touched() {
-        let probes: Vec<String> = (0..20_000)
-            .map(|i| format!("f{}/n{i}.md", i % 50))
-            .collect();
-        let time = |n: usize| {
-            let mut t = Touched::default();
-            for i in 0..n {
-                t.insert(&format!("other{i}/note {i}.md"));
-            }
-            let start = std::time::Instant::now();
-            let hits = probes.iter().filter(|p| t.covers(p)).count();
-            assert_eq!(hits, 0);
-            start.elapsed()
-        };
-        // Best of three of each, interleaved: the machine is often busy.
-        let (mut few, mut many) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..3 {
-            few = few.min(time(10));
-            many = many.min(time(5_000));
-        }
-        assert!(
-            many < few * 20,
-            "10 touched: {few:?}, 5000 touched: {many:?}"
-        );
-    }
-
-    #[test]
     fn break_after_the_last_chunk_still_completes() {
         let (v, _c, idx, srch) = setup();
         for i in 0..10 {

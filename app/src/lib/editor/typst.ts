@@ -299,12 +299,12 @@ const parser = StreamLanguage.define<State>({
 });
 
 /** Markup as Typst shows it: headings in their level's colour, strong bold,
- *  emphasis slanted; labels and references as code meta. */
+ *  emphasis upright, as all code; labels and references as code meta. */
 const markupHighlight = HighlightStyle.define(
   [
     ...([t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6] as const).map((tag, i) => ({ tag, color: `var(--h${i + 1})`, fontWeight: "var(--heading-weight)" })),
     { tag: t.strong, fontWeight: "700", color: "var(--md-bold)" },
-    { tag: t.emphasis, fontStyle: "italic", color: "var(--md-italic)" },
+    { tag: t.emphasis, color: "var(--md-italic)" },
     { tag: t.link, color: "var(--code-string)", textDecoration: "underline" },
     { tag: t.labelName, color: "var(--code-meta)" },
     { tag: t.monospace, color: "var(--code-string)" },

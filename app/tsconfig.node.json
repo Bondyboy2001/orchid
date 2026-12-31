@@ -13,5 +13,5 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["e2e/**/*.ts", "vite.config.ts", "playwright.config.ts", "test-queue.ts", "src/lib/ipc/index.ts"]
+  "include": ["e2e/**/*.ts", "vite.config.ts", "playwright.config.ts", "test-queue.ts", "perf.ts", "src/lib/ipc/index.ts"]
 }

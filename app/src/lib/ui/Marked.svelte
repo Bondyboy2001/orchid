@@ -14,6 +14,6 @@
     background: var(--mark);
     border-radius: 2px;
     color: var(--h2);
-    font-weight: 650;
+    font-weight: 600;
   }
 </style>

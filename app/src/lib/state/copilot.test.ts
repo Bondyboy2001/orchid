@@ -5,22 +5,22 @@ import { answerConfirm, memoryStorage, openApp, showBeside } from "../test-utils
 import { trackPdf } from "./pdfPanes";
 import type { PdfHandle } from "../pdf/host";
 import { MockBackend } from "../ipc/mock";
+import { MockAgent, nextTurn } from "../ipc/mockAgent";
 import { Orchid } from "../app.svelte";
 
 async function until(check: () => boolean, what = "condition") {
-  for (let i = 0; i < 4000; i++) {
+  const giveUp = Date.now() + 5000;
+  while (Date.now() < giveUp) {
     if (check()) return;
-    await new Promise((r) => setTimeout(r, 1));
+    await nextTurn();
   }
   throw new Error(`timed out waiting for ${what}`);
 }
 
 async function started(files: Record<string, string> = { "Start here.md": "# Start\n", "Other.md": "other" }) {
   const env = await openApp(files);
-  const { app, backend } = env;
-  for (const agent of backend.agents.values()) agent.chunkMs = 1;
+  const { app } = env;
   await app.copilot.start();
-  for (const agent of backend.agents.values()) agent.chunkMs = 1;
   return env;
 }
 
@@ -32,6 +32,11 @@ const replied = (app: Orchid) =>
 
 /** A second agent, for switching between agents (Devin is the only real one). */
 const OTHER: AgentPreset = { id: "other", name: "Other", command: "other-acp", install: "", login: "", prefix: "other/", offers: (models) => models };
+
+// Restarted and reopened agents too.
+const usualChunkMs = MockAgent.chunkMs;
+beforeAll(() => void (MockAgent.chunkMs = 0));
+afterAll(() => void (MockAgent.chunkMs = usualChunkMs));
 
 describe("Copilot", () => {
   beforeAll(() => void AGENTS.push(OTHER));
@@ -364,6 +369,28 @@ describe("Copilot", () => {
     untrack();
   });
 
+  test("a chat whose agent rested is sent a note's changes, not all of it again", async () => {
+    const long = Array.from({ length: 4000 }, (_, i) => `line ${i + 1} of the notebook`).join("\n") + "\n";
+    const short = Array.from({ length: 200 }, (_, i) => `sentence ${i + 1}`).join("\n") + "\n";
+    const { app, backend } = await started({ "Long.md": long, "Short.md": short });
+    const ask = async (path: string, line: number) => {
+      vi.spyOn(app.copilot, "activeContext", "get").mockReturnValue({ path, page: null, line });
+      await app.copilot.send("why?");
+      return sentBy(backend).at(-1)!;
+    };
+    expect(said(await ask("Long.md", 2000))).toContain("line 1990 of the notebook");
+    expect((await ask("Short.md", 5)).some((b) => b.type === "resource")).toBe(true);
+    await app.copilot.rest();
+    backend.externalWrite("Long.md", long.replace("line 2001 of", "line 2001, changed, of"));
+    backend.externalWrite("Short.md", short.replace("sentence 7\n", "sentence seven\n"));
+    const again = said(await ask("Long.md", 2000));
+    expect(again).toContain("+line 2001, changed, of the notebook");
+    expect(again).not.toContain("line 1990 of the notebook");
+    const change = await ask("Short.md", 5);
+    expect(change.some((b) => b.type === "resource")).toBe(false);
+    expect(said(change)).toContain("+sentence seven");
+  });
+
   test("what a turn changed can be shown, shell commands' writes too", async () => {
     const { app } = await started();
     app.open("Start here.md");
@@ -385,53 +412,23 @@ describe("Copilot", () => {
     const { app, backend } = await openApp({ "Home.md": "Hello" });
     backend.skills.set("/Users/me/.agents/skills/my-edit/SKILL.md", "Preserve footnotes.");
     await app.copilot.start();
-    expect(app.copilot.skills.map((s) => s.name)).toEqual(["textbook", "review", "my-edit"]);
+    expect(app.copilot.skills.map((s) => s.name)).toEqual(["review", "my-edit"]);
     await app.copilot.send("/my-edit fix this");
     const prompt = agentOf(backend).received.find((m) => m.method === "session/prompt")!.params!.prompt;
     expect(JSON.stringify(prompt)).toContain("Preserve footnotes.");
-    expect(JSON.stringify(prompt)).not.toContain("Reading order, figures and tables");
+    expect(JSON.stringify(prompt)).not.toContain("strictly read-only");
   });
 
-  test("a blocked textbook command leaves notebook content out of the prompt", async () => {
-    const { app, backend } = await started({ "Books/study.notebook": "private exercise" });
-    app.open("Books/study.notebook");
-    app.copilot.draft = "/textbook clean up this chapter";
-    await app.copilot.send();
-    expect(agentOf(backend).received.some((m) => m.method === "session/prompt")).toBe(false);
-    expect(app.copilot.items.at(-1)).toMatchObject({kind:"notice", text:expect.stringContaining("Textbook review unavailable")});
-  });
-
-  test("textbook cleanup keeps note and reference PDF context without embedding the PDF", async () => {
-    const { app, backend } = await started({ "Books/My book.pdf": "%PDF", "Books/My book.md": "# Chapter 1\n" });
-    app.open("Books/My book.md");
-    app.copilot.attach(["Books/My book.pdf"]);
-    app.copilot.draft = "/textbook clean up this chapter";
-    await app.copilot.send();
-    const prompt = agentOf(backend).received.find((m) => m.method === "session/prompt")!.params!.prompt;
-    const text = JSON.stringify(prompt);
-    expect(text).toContain("Books/My book.md");
-    expect(text).toContain("Books/My book.pdf");
-    // The skill goes too, with its repair part.
-    expect(text).toContain("## Manual Repair Protocol");
-    expect(text).not.toContain("The text of Books/My book.pdf");
-  });
-
-  test("repeated textbook turns deduplicate identical skills and send supplements on mode upgrade", async () => {
-    const { app, backend } = await started({ "Books/My book.pdf": "%PDF", "Books/My book.md": "# Chapter 1\n" });
-    app.open("Books/My book.md");
-    await app.copilot.send("/textbook review this textbook against the PDF (read-only)");
-    await app.copilot.send("/textbook review chapter 2 (read-only)");
-    await app.copilot.send("/textbook clean up confirmed errors");
+  test("a repeated skill goes once, then as a reminder", async () => {
+    const { app, backend } = await started({ "Note.md": "# One\n" });
+    app.open("Note.md");
+    await app.copilot.send("/review this note");
+    await app.copilot.send("/review section 2");
     const prompts = agentOf(backend).received.filter((m) => m.method === "session/prompt").map((m) => JSON.stringify(m.params!.prompt));
-    expect(prompts).toHaveLength(3);
-    // Turn 1: core only (no manual repair supplement).
-    expect(prompts[0]).toContain("Hard Invariants");
-    expect(prompts[0]).not.toContain("## Manual Repair Protocol");
-    // Turn 2: identical digest -> short reminder instead of re-sending full skill.
-    expect(prompts[1]).toContain("Continue applying Orchid skill /textbook");
-    expect(prompts[1]).not.toContain("Hard Invariants");
-    // Turn 3: upgraded to repair mode -> sends skill with Manual Repair Protocol.
-    expect(prompts[2]).toContain("## Manual Repair Protocol");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("strictly read-only");
+    expect(prompts[1]).toContain("Continue applying Orchid skill /review");
+    expect(prompts[1]).not.toContain("strictly read-only");
   });
 
   test("the agent reads its own skills, which are outside the vault", async () => {
@@ -557,17 +554,6 @@ describe("Copilot", () => {
     // The retry's edit can itself be undone.
     expect(await app.copilot.undoLast()).toBe(true);
     expect((await backend.readNote("Start here.md")).text).toBe("# Start\n");
-  });
-
-  test("Retry on a message asks it again in place of its reply", async () => {
-    const { app } = await started();
-    await app.copilot.send("hello there");
-    const message = app.copilot.items.find((i) => i.kind === "user")!;
-    const reply = app.copilot.items.find((i) => i.kind === "agent")!;
-    await app.copilot.regenerate(message.id);
-    expect(app.copilot.items.filter((i) => i.kind === "user")).toHaveLength(1);
-    expect(app.copilot.items.some((i) => i.id === reply.id)).toBe(false);
-    expect(app.copilot.items.filter((i) => i.kind === "agent")).toHaveLength(1);
   });
 
   test("sending an edited message puts back what the turns it replaces changed, newest first", async () => {
@@ -1327,12 +1313,12 @@ describe("Copilot", () => {
   test("the model list has every agent's models, asked for once when it opens", async () => {
     const { app, backend } = await started();
     await app.copilot.surveyModels();
-    expect(backend.agentCommands.slice(1)).toEqual([["opencode", "acp"], ["command-code", "acp"], ["agy", "acp"], ["codex-acp"], ["other-acp"]]);
+    expect(backend.agentCommands.slice(1)).toEqual([["opencode", "acp"], ["command-code", "acp"], ["agy", "acp"], ["codex-acp"], ["claude-agent-acp"], ["other-acp"]]);
     // Each was stopped once it said.
     expect(backend.agents.size).toBe(1);
-    expect(app.copilot.modelChoices().map((c) => c.name)).toEqual(["agy/Big 2", "Big Pickle", "cmd/Big 2", "codex/Big 2", "devin/SWE-2 Flash", "devin/SWE-2.1", "other/Big 2"]);
+    expect(app.copilot.modelChoices().map((c) => c.name)).toEqual(["agy/Big 2", "Big Pickle", "claude/Big 2", "cmd/Big 2", "codex/Big 2", "devin/SWE-2 Flash", "devin/SWE-2.1", "other/Big 2"]);
     await app.copilot.surveyModels();
-    expect(backend.agentCommands).toHaveLength(6);
+    expect(backend.agentCommands).toHaveLength(7);
   });
 
   test("an agent that isn't signed in is listed as such, and picking it says how to sign in", async () => {
@@ -1364,7 +1350,6 @@ describe("Copilot", () => {
     expect(app.copilot.status).toBe("ready");
     expect(app.copilot.modelPicker?.currentValue).toBe(big.value);
     expect(app.copilot.items.some((i) => i.kind === "user" && i.text === "first question")).toBe(true);
-    for (const agent of backend.agents.values()) agent.chunkMs = 1;
     await app.copilot.send("second question");
     // The new agent hears what was said before.
     const prompt = agentOf(backend).received.find((m) => m.method === "session/prompt")!;
@@ -1376,6 +1361,62 @@ describe("Copilot", () => {
     await againCopilot.start();
     expect(backend.agentCommands.at(-1)).toEqual(["other-acp"]);
     expect(againCopilot.modelOption?.currentValue).toBe("big");
+  });
+
+  test("a provider turned off is not asked for its models, nor listed; on again, it is", async () => {
+    const { app, backend } = await started();
+    app.copilot.setProvider("claude", false);
+    await app.copilot.surveyModels();
+    const listed = () => app.copilot.modelChoices().some((c) => c.name === "claude/Big 2");
+    expect(backend.agentCommands).not.toContainEqual(["claude-agent-acp"]);
+    expect(listed()).toBe(false);
+    app.copilot.setProvider("claude", true);
+    await app.copilot.surveyModels();
+    expect(listed()).toBe(true);
+  });
+
+  test("turning off the provider in use moves the chat to another, and on again it's the default still", async () => {
+    const { app, backend } = await started();
+    await app.copilot.surveyModels();
+    const big = app.copilot.modelChoices().find((c) => c.name === "other/Big 2")!;
+    app.copilot.configure({ defaultModel: big.value });
+    await app.copilot.chooseModel(big.value);
+    await app.copilot.send("first question");
+    app.copilot.setProvider("other", false);
+    await until(() => app.copilot.status === "ready" && app.copilot.modelOption?.currentValue === "swe-2-1-medium", "Devin");
+    expect(backend.agents.size).toBe(1);
+    expect(backend.agentCommands.at(-1)![0]).toBe("devin");
+    expect(app.copilot.defaultModel).toBeUndefined();
+    expect(app.copilot.items.some((i) => i.kind === "user" && i.text === "first question")).toBe(true);
+    await app.copilot.send("second question");
+    expect(JSON.stringify(sentBy(backend).at(-1))).toContain("first question");
+    app.copilot.setProvider("other", true);
+    expect(app.copilot.defaultModel).toBe(big.value);
+  });
+
+  test("turned off mid-reply, the provider finishes it, and a waiting message goes to the next", async () => {
+    const { app, backend } = await started();
+    await app.copilot.surveyModels();
+    await app.copilot.chooseModel(app.copilot.modelChoices().find((c) => c.name === "other/Big 2")!.value);
+    const other = agentOf(backend);
+    const sent = app.copilot.send("first question");
+    app.copilot.setProvider("other", false);
+    void app.copilot.send("second question");
+    expect(app.copilot.status).toBe("busy");
+    await sent;
+    await until(() => app.copilot.status === "ready" && !app.copilot.queued && agentOf(backend) !== other, "the second reply");
+    const prompts = (agent: typeof other) => agent.received.filter((m) => m.method === "session/prompt").length;
+    expect(prompts(other)).toBe(1);
+    expect(prompts(agentOf(backend))).toBe(1);
+    expect(app.copilot.items.filter((i) => i.kind === "agent")).toHaveLength(2);
+  });
+
+  test("the last provider on can't be turned off", async () => {
+    const { app } = await started();
+    for (const { id } of app.copilot.providers) if (id !== "devin") app.copilot.setProvider(id, false);
+    app.copilot.setProvider("devin", false);
+    expect(app.copilot.providers.filter((p) => p.on).map((p) => p.id)).toEqual(["devin"]);
+    expect(app.copilot.status).toBe("ready");
   });
 
   test("an agent that can't start can be swapped for another from the model list", async () => {

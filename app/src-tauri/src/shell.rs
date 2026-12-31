@@ -1,5 +1,6 @@
 //! Which vault is open. Plain Rust so it can be tested without Tauri.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -57,9 +58,26 @@ pub struct Shell {
     /// Bumped by every search command: only the newest one's hits are
     /// used, so older scans stop loading documents instead of competing with it.
     pub(crate) search_generation: AtomicUsize,
-    /// The note an `orchid://` link last asked for (or why it can't be
-    /// opened), until the UI takes it.
-    link: Mutex<Option<CmdResult<PathBuf>>>,
+    /// The notes `orchid://` links asked for (or why one can't be opened),
+    /// oldest first, until the UI takes them.
+    links: Mutex<VecDeque<CmdResult<Linked>>>,
+}
+
+/// A note a link asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    pub note: PathBuf,
+    pub clip: Option<Clip>,
+}
+
+/// What an `orchid://new` link wrote of its note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum Clip {
+    Whole,
+    /// Added to a note that may have been there before.
+    Part,
 }
 
 /// A note a link asked for: the vault to show it in, and its path there.
@@ -70,6 +88,8 @@ pub struct OpenRequest {
     pub vault: String,
     /// Vault-relative.
     pub path: String,
+    /// Set when the link wrote the note, which the UI then finishes.
+    pub clip: Option<Clip>,
 }
 
 impl Shell {
@@ -87,7 +107,7 @@ impl Shell {
             recent: Recent::new(config_dir),
             chats: Chats::new(config_dir),
             search_generation: AtomicUsize::new(0),
-            link: Mutex::new(None),
+            links: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -253,25 +273,29 @@ impl Shell {
         self.recent.launch()
     }
 
-    /// Keep the note a link asked for (replacing an untaken one) for the UI.
-    pub fn request_open(&self, note: CmdResult<PathBuf>) {
-        *self.link.lock() = Some(note);
+    /// Keep the note a link asked for, for the UI.
+    pub fn request_open(&self, linked: CmdResult<Linked>) {
+        self.links.lock().push_back(linked);
     }
 
-    /// The vault the waiting link's note will be shown in if no vault is
+    /// The vault the first waiting link's note will be shown in if no vault is
     /// open, so a launch by a link opens that one rather than the last vault.
     pub fn link_vault(&self) -> Option<PathBuf> {
-        let note = self.link.lock().clone()?.ok()?;
-        Some(deep_link::vault_for(&note, None, &self.known_vaults()))
+        let linked = self.links.lock().front()?.clone().ok()?;
+        Some(deep_link::vault_for(
+            &linked.note,
+            None,
+            &self.known_vaults(),
+        ))
     }
 
-    /// The waiting link's note, once (see `deep_link::vault_for` for its
+    /// The first waiting link's note, once (see `deep_link::vault_for` for its
     /// vault), or why it can't be opened.
     pub fn take_open_request(&self) -> CmdResult<Option<OpenRequest>> {
-        let Some(note) = self.link.lock().take() else {
+        let Some(linked) = self.links.lock().pop_front() else {
             return Ok(None);
         };
-        let note = note?;
+        let Linked { note, clip } = linked?;
         let open = self.info().map(|v| PathBuf::from(v.root));
         let vault = deep_link::vault_for(&note, open.as_deref(), &self.known_vaults());
         let path = note
@@ -283,6 +307,7 @@ impl Shell {
         Ok(Some(OpenRequest {
             vault: vault.display().to_string(),
             path,
+            clip,
         }))
     }
 
@@ -401,24 +426,37 @@ mod tests {
         assert_eq!(s.take_open_request(), Ok(None));
         s.open(&a, opts(), true).unwrap();
         s.close();
-        s.request_open(Ok(in_a.clone()));
+        let linked = |note: &Path, clip| {
+            Ok(Linked {
+                note: note.to_path_buf(),
+                clip,
+            })
+        };
+        s.request_open(linked(&in_a, None));
+        s.request_open(linked(&in_a, Some(Clip::Whole)));
         assert_eq!(
             s.link_vault(),
             Some(a.clone()),
             "a launch opens the recent vault"
         );
-        let request = |vault: &Path, path: &str| {
+        let request = |vault: &Path, path: &str, clip| {
             Ok(Some(OpenRequest {
                 vault: vault.display().to_string(),
                 path: path.into(),
+                clip,
             }))
         };
-        assert_eq!(s.take_open_request(), request(&a, "OCR/page 1.md"));
-        assert_eq!(s.take_open_request(), Ok(None), "taken once");
-        s.request_open(Ok(loose));
+        assert_eq!(s.take_open_request(), request(&a, "OCR/page 1.md", None));
         assert_eq!(
             s.take_open_request(),
-            request(&scans, "page 2.md"),
+            request(&a, "OCR/page 1.md", Some(Clip::Whole)),
+            "in the order they came"
+        );
+        assert_eq!(s.take_open_request(), Ok(None), "taken once");
+        s.request_open(linked(&loose, None));
+        assert_eq!(
+            s.take_open_request(),
+            request(&scans, "page 2.md", None),
             "its folder"
         );
         s.request_open(Err(CmdError::NotFound("/gone.md".into())));

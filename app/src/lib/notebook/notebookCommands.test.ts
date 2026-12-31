@@ -58,7 +58,7 @@ describe("notebook commands", () => {
     await app.runCommand("export-pdf");
     expect(app.ui.notice?.text).toBe("Couldn't export: panicked");
     app.open("n.md");
-    expect(app.paletteCommands().map((c) => c.id)).not.toContain("export-pdf");
+    expect(app.paletteCommands().map((c) => c.id)).toContain("export-pdf");
   });
 
   test("an HTML file exports as a PDF beside it, printed as saved, replacing the last", async () => {

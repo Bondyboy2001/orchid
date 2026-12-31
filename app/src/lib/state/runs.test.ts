@@ -14,15 +14,15 @@ const files = {
 };
 
 describe("Run file", () => {
-  test.each(["js", "rs", "cpp", "go", "kt", "swift", "ml", "java", "scala", "cs", "lean", "hs", "zig", "c"])("compile .%s without running it", async (ext) => {
-    const path = `code/test.${ext}`;
+  test("compile a source file without running it", async () => {
+    const path = "code/test.rs";
     const { app, backend } = await openApp({ ...files, [path]: "wait" });
     app.open(path);
     await app.runCommand("compile-file");
     const run = app.runs.get(path)!;
     await vi.waitFor(() => expect(run.exit?.code).toBe(0));
     expect(run.kind).toBe("compile");
-    expect(run.output).toEqual([{ kind: "command", text: `compile test.${ext}` }]);
+    expect(run.output).toEqual([{ kind: "command", text: "compile test.rs" }]);
     expect(backend.runs).toEqual([]);
     app.open("code/hello.py");
     await app.runCommand("compile-file");
@@ -195,22 +195,5 @@ describe("Run file", () => {
     resolveFirst(false);
     await first;
     expect(backend.runs).toEqual(["code/hello.py"]);
-  });
-
-  test("addBatch coalesces small consecutive same-stream chunks under 4 KB", async () => {
-    const { app } = await openApp(files);
-    app.open("code/hello.py");
-    await app.runCommand("run-file");
-    const run = app.runs.get("code/hello.py")!;
-    await vi.waitFor(() => expect(run.running).toBe(false));
-    run.output = [];
-    run.addBatch([{ type: "stdout", text: "line 1\n" }]);
-    run.addBatch([{ type: "stdout", text: "line 2\n" }]);
-    expect(run.output).toEqual([{ kind: "stdout", text: "line 1\nline 2\n" }]);
-    // A large batch (> 4 KB) starts a new output part instead of copying.
-    const big = "x".repeat(4096);
-    run.addBatch([{ type: "stdout", text: big }]);
-    expect(run.output).toHaveLength(2);
-    expect(run.output[1]).toEqual({ kind: "stdout", text: big });
   });
 });

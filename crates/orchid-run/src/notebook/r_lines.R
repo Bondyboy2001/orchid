@@ -40,3 +40,5 @@ local(tryCatch({
   assign("format_stack", now, kernel)
   lockBinding("format_stack", kernel)
 }, error = function(e) NULL))
+# Completion after `library(` lists the packages installed.
+tryCatch(utils::rc.settings(ipck = TRUE), error = function(e) NULL)

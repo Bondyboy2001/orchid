@@ -16,6 +16,7 @@ use super::note_state::NoteState;
 use super::rust_batch::{
     self, Batch, Candidate, MIN_BATCH, Prepared, Ready, RustBatchCache, RustEnv,
 };
+use super::rust_package::{self, Build, PackageCell, Packages};
 use super::rust_source::rust_batch_body;
 use super::session::Session;
 use super::{BatchCellResult, CellExit, CellOutput, CellStatus, Out, show_made};
@@ -31,6 +32,8 @@ pub(super) struct RustNote {
     deferred: Vec<DeferredDef>,
     /// The top-level symbols the live session has ("*": it may have any).
     defined: HashSet<String>,
+    /// What its `%%package` cells wrote.
+    pub packages: Packages,
 }
 
 struct DeferredDef {
@@ -149,8 +152,12 @@ impl Place<'_> {
     /// Which of `codes` need no session, and the rest.
     fn split(&self, codes: &[String]) -> (RustEnv, Vec<Candidate>, Vec<String>) {
         let env = RustEnv::discover(self.folder);
-        let defined = self.note.rust.lock().defined.clone();
-        let (alone, rest) = rust_batch::split_candidates(codes, &defined, &env.crate_names);
+        let (defined, packages) = {
+            let rust = self.note.rust.lock();
+            (rust.defined.clone(), rust.packages.idents(codes))
+        };
+        let (alone, rest) =
+            rust_batch::split_candidates(codes, &defined, &env.crate_names, &packages);
         (env, alone, rest)
     }
 }
@@ -166,6 +173,8 @@ struct BuildAhead {
 pub(super) struct RustCells {
     /// Folders' crates, built once for all their cells.
     deps: PathBuf,
+    /// Notes' `%%package`s, a folder each.
+    packages: PathBuf,
     /// What cells compiled to and printed, kept across repeat Run Alls.
     cache: Arc<parking_lot::Mutex<RustBatchCache>>,
     building: parking_lot::Mutex<Option<BuildAhead>>,
@@ -174,9 +183,10 @@ pub(super) struct RustCells {
 }
 
 impl RustCells {
-    pub fn new(deps: PathBuf) -> RustCells {
+    pub fn new(cache: &Path) -> RustCells {
         RustCells {
-            deps,
+            deps: cache.join("rust-env-deps"),
+            packages: cache.join("rust-packages"),
             cache: Arc::default(),
             building: parking_lot::Mutex::default(),
             count: AtomicU32::new(1),
@@ -184,7 +194,8 @@ impl RustCells {
     }
 
     pub fn prune(&self) {
-        rust_batch::prune_env_deps(&self.deps);
+        rust_batch::prune_env_deps(&self.deps, rust_batch::ENV_DEPS_STAMP);
+        rust_batch::prune_env_deps(&self.packages, rust_package::STAMP);
     }
 
     #[cfg(test)]
@@ -270,6 +281,103 @@ impl RustCells {
         if let Some(built) = built {
             drop(built.lock().await);
         }
+    }
+
+    /// Where the packages of `note`, in `folder`, are.
+    pub fn packages_of(&self, folder: &Path, note: &NoteState) -> PathBuf {
+        let file = super::note_file(folder, &note.name());
+        self.packages.join(orchid_api::hash::fnv1a_64_hex(
+            file.as_os_str().as_encoded_bytes(),
+        ))
+    }
+
+    /// Run the `%%package` cell `code`, whose header has `args`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_package(
+        &self,
+        at: &Place<'_>,
+        code: &str,
+        args: &str,
+        body: &str,
+        key: Key,
+        warnings: bool,
+        out: &Out<'_>,
+    ) -> (Option<u32>, CellStatus) {
+        out(CellOutput::Started {
+            kernel: "Rust".into(),
+        });
+        let cell = match PackageCell::read(code, args, body) {
+            Ok(cell) => cell,
+            Err(message) => return (None, magic::result(Err(message), out)),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        if !at.cells.run_as(key, Running::Batch(Arc::clone(&cancel))) {
+            return (None, CellStatus::Stopped);
+        }
+        let kernel = (at.kernel)();
+        let root = self.packages_of(at.folder, at.note);
+        let work = at.runs.work_dir(at.folder);
+        let count = self.count.fetch_add(1, Ordering::Relaxed);
+        let since = SystemTime::now();
+        let build = Build {
+            root: &root,
+            work: &work,
+            path_env: at.runs.search_path(),
+            kernel_env: kernel.as_ref().and_then(|k| k.spec.env.as_ref()),
+            warnings,
+            count,
+            cancel: &cancel,
+        };
+        let status = build.run(&at.note.rust, cell, out).await;
+        show_made(&work, since, out);
+        (Some(count), status)
+    }
+
+    /// Tell `session` where the packages `code` uses are, and that those of
+    /// the note, or of the cells `queued`, aren't crates to install. How the
+    /// cell ends if one can't be used.
+    pub async fn load_packages(
+        &self,
+        at: &Place<'_>,
+        session: &Session,
+        run: u32,
+        code: &str,
+        queued: &[String],
+        out: &Out<'_>,
+    ) -> Option<CellStatus> {
+        let (used, idents) = {
+            let rust = at.note.rust.lock();
+            (rust.packages.used_by(code), rust.packages.idents(queued))
+        };
+        session.checked.lock().extend(idents);
+        for package in used {
+            let why = match package.unusable() {
+                Some(why) => why,
+                None => {
+                    let dep = package.dep(&self.packages_of(at.folder, at.note));
+                    if session.checked.lock().contains(&dep) {
+                        continue;
+                    }
+                    let (status, printed) = session.query(run, &dep).await;
+                    match status {
+                        CellStatus::Ok => {
+                            session.checked.lock().insert(dep);
+                            continue;
+                        }
+                        CellStatus::Error => printed.trim().to_string(),
+                        ended => return Some(ended),
+                    }
+                }
+            };
+            out(CellOutput::Error {
+                name: "Error".into(),
+                message: why,
+                traceback: vec![],
+                parts: None,
+            });
+            return Some(CellStatus::Error);
+        }
+        None
     }
 
     /// Run cell `code`, with the cells queued behind it prepared alongside,
@@ -470,7 +578,7 @@ impl RustCells {
                 continue;
             }
             let (body, expected) = match magic::parse(code, false) {
-                Some(Magic::Write { .. }) => continue,
+                Some(Magic::Write { .. } | Magic::Package { .. }) => continue,
                 Some(Magic::Error { want, body }) => (body, Some(want)),
                 None => (code.as_str(), None),
             };

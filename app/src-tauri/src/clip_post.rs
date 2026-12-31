@@ -20,14 +20,6 @@ use crate::CoreResultExt as _;
 use crate::shell::Shell;
 use crate::websites;
 
-/// Fast zero-allocation check for whether `markdown` contains any `data:image/` URL.
-pub fn has_data_image_url(markdown: &str) -> bool {
-    markdown
-        .as_bytes()
-        .windows(11)
-        .any(|w| w.eq_ignore_ascii_case(b"data:image/"))
-}
-
 fn is_data_image_url(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     let Some(after) = lower.strip_prefix("data:image/") else {
@@ -508,46 +500,32 @@ fn assets_folder<R: Runtime>(app: &AppHandle<R>, note_path: &Path) -> String {
 }
 
 /// Moves the pictures embedded in a new note into files. They can be megabytes
-/// each, so this comes before the note is opened. Returns the note's current
-/// text so the follow-up polish step can reuse it without re-reading disk.
-pub async fn save_embedded_images<R: Runtime>(
-    app: &AppHandle<R>,
-    note_path: &Path,
-) -> Option<String> {
-    let markdown = tokio::fs::read_to_string(note_path).await.ok()?;
-    if !has_data_image_url(&markdown) {
-        return Some(markdown);
-    }
+/// each, so this comes before the note is opened.
+pub async fn save_embedded_images<R: Runtime>(app: &AppHandle<R>, note_path: &Path) {
+    let Ok(markdown) = tokio::fs::read_to_string(note_path).await else {
+        return;
+    };
     let mut urls = extract_remote_image_urls(&markdown);
     urls.retain(|url| is_data_image_url(url));
     if urls.is_empty() {
-        return Some(markdown);
+        return;
     }
     let folder = assets_folder(app, note_path);
     if let Ok(mapping) = websites::clip_assets(app.clone(), urls, folder).await
         && !mapping.is_empty()
     {
-        let rewritten = rewrite_image_urls(&markdown, &mapping);
-        let _ = orchid_api::fs::write_whole(note_path, &rewritten);
-        return Some(rewritten);
+        let _ = orchid_api::fs::write_whole(note_path, rewrite_image_urls(&markdown, &mapping));
     }
-    Some(markdown)
 }
 
-/// Background post-processor for notes created via `orchid://new`:
+/// Tauri command: finish the note an `orchid://new` link wrote, open by now:
 /// localizes remote images and formats all fenced code blocks, both at once.
-pub async fn polish_clipped_note<R: Runtime>(
-    app: AppHandle<R>,
-    note_path: std::path::PathBuf,
-    initial: Option<String>,
-) {
-    let original = match initial {
-        Some(text) => text,
-        None => match tokio::fs::read_to_string(&note_path).await {
-            Ok(text) => text,
-            Err(_) => return,
-        },
-    };
+#[tauri::command]
+pub async fn website_clip_finish<R: Runtime>(app: AppHandle<R>, path: String) -> CmdResult<()> {
+    let note_path = app.state::<Shell>().vault()?.disk_file(&path).into_cmd()?;
+    let original = tokio::fs::read_to_string(&note_path)
+        .await
+        .map_err(|e| CmdError::Io(e.to_string()))?;
 
     // 1. Download remote images into `<note_folder>/assets` in parallel.
     let urls = extract_remote_image_urls(&original);
@@ -571,10 +549,12 @@ pub async fn polish_clipped_note<R: Runtime>(
     };
 
     if updated != original {
-        let _ =
-            tokio::task::spawn_blocking(move || write_polished(&note_path, &original, &updated))
-                .await;
+        crate::commands::blocking(move || {
+            write_polished(&note_path, &original, &updated).map_err(|e| CmdError::Io(e.to_string()))
+        })
+        .await?;
     }
+    Ok(())
 }
 
 /// Write the polished clip, unless the note changed while it was being

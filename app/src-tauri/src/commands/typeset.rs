@@ -10,8 +10,8 @@ use orchid_typeset::{PagePlace, SourcePlace, Typesetter};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, Runtime, State};
 
-use crate::pdf_kit::{PdfPageSize, PdfTextRun, Previews};
 use crate::shell::Shell;
+use orchid_pdf::{PdfPageSize, PdfTextRun, Previews};
 
 use super::blocking;
 
@@ -179,6 +179,19 @@ pub async fn print_page<R: Runtime>(app: AppHandle<R>, path: String) -> CmdResul
         let pdf = app
             .state::<PagePrinter>()
             .print(&file, &search_path)
+            .map_err(CmdError::CantRun)?;
+        Ok(Response::new(pdf))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn print_html<R: Runtime>(app: AppHandle<R>, html: String) -> CmdResult<Response> {
+    blocking(move || {
+        let search_path = app.state::<Runs>().search_path().clone();
+        let pdf = app
+            .state::<PagePrinter>()
+            .print_html(&html, &search_path)
             .map_err(CmdError::CantRun)?;
         Ok(Response::new(pdf))
     })

@@ -279,7 +279,7 @@ fn mutations_and_reads_refuse_dot_paths() {
         v.write(".obsidian/app.json", "x", "h"),
         Err(Error::InvalidPath(_))
     ));
-    assert!(matches!(v.delete(".obsidian"), Err(Error::InvalidPath(_))));
+    assert!(matches!(v.delete(".git"), Err(Error::InvalidPath(_))));
     assert!(matches!(
         v.rename("Home.md", ".trash/Home.md", true),
         Err(Error::InvalidPath(_))
@@ -329,23 +329,24 @@ fn replace_file_overwrites_only_an_existing_file() {
     let f = Fixture::new(&[("docs/Paper.pdf", "old")]);
     let v = f.open(false);
     let rx = v.subscribe();
-    v.replace_file(ANY_CASE_PAPER, b"%PDF new").unwrap();
+    v.replace_file(ANY_CASE_PAPER, b"%PDF new", false, "main")
+        .unwrap();
     assert_eq!(f.get("docs/Paper.pdf"), "%PDF new", "found in any case");
     let e = wait_for(&rx, |e| matches!(e, VaultEvent::Modified { .. }));
     assert!(
         matches!(e, VaultEvent::Modified { path, origin: Origin::Local, .. } if path == "docs/Paper.pdf")
     );
     assert!(matches!(
-        v.replace_file("docs/Missing.pdf", b"x"),
+        v.replace_file("docs/Missing.pdf", b"x", false, "main"),
         Err(Error::NotFound(_))
     ));
     assert!(!f.root().join("docs/Missing.pdf").exists());
     assert!(matches!(
-        v.replace_file("docs", b"x"),
+        v.replace_file("docs", b"x", false, "main"),
         Err(Error::InvalidPath(_))
     ));
     assert!(matches!(
-        v.replace_file("../out.pdf", b"x"),
+        v.replace_file("../out.pdf", b"x", false, "main"),
         Err(Error::InvalidPath(_))
     ));
 }
@@ -355,9 +356,13 @@ fn replace_file_from_keeps_the_start_only_if_it_is_unchanged() {
     let f = Fixture::new(&[("docs/Paper.pdf", "%PDF-1.7 body %%EOF")]);
     let v = f.open(false);
     let rx = v.subscribe();
-    let put = |from, check, rest: &[u8]| v.replace_file_from(ANY_CASE_PAPER, from, check, rest);
+    let put =
+        |from, check, rest: &[u8]| v.replace_file_from(ANY_CASE_PAPER, from, check, rest, "main");
     // An incremental save: the opened bytes, then more; "%%EOF" checked.
-    assert!(put(14, 5, b"%%EOF\nupdate %%EOF").unwrap());
+    assert_eq!(
+        put(14, 5, b"%%EOF\nupdate %%EOF").unwrap(),
+        FileReplaced::Written
+    );
     assert_eq!(
         f.get("docs/Paper.pdf"),
         "%PDF-1.7 body %%EOF\nupdate %%EOF",
@@ -368,27 +373,83 @@ fn replace_file_from_keeps_the_start_only_if_it_is_unchanged() {
         matches!(e, VaultEvent::Modified { path, origin: Origin::Local, .. } if path == "docs/Paper.pdf")
     );
     // A later save from the same opening: the earlier update goes.
-    assert!(put(14, 5, b"%%EOF\nagain %%EOF").unwrap());
+    assert_eq!(
+        put(14, 5, b"%%EOF\nagain %%EOF").unwrap(),
+        FileReplaced::Written
+    );
     assert_eq!(f.get("docs/Paper.pdf"), "%PDF-1.7 body %%EOF\nagain %%EOF");
     // Nothing after the checked bytes: back to them.
-    assert!(put(14, 5, b"%%EOF").unwrap());
+    assert_eq!(put(14, 5, b"%%EOF").unwrap(), FileReplaced::Written);
     assert_eq!(f.get("docs/Paper.pdf"), "%PDF-1.7 body %%EOF");
     // Changed elsewhere (or shorter): nothing written.
     f.put("docs/Paper.pdf", "%PDF-1.7 else %%EOX");
-    assert!(!put(14, 5, b"%%EOF\nupdate").unwrap());
-    assert!(!put(30, 5, b"%%EOF\nupdate").unwrap());
-    assert!(!put(0, 9, b"short").unwrap());
+    assert_eq!(put(14, 5, b"%%EOF\nupdate").unwrap(), FileReplaced::No);
+    assert_eq!(put(30, 5, b"%%EOF\nupdate").unwrap(), FileReplaced::No);
+    assert_eq!(put(0, 9, b"short").unwrap(), FileReplaced::No);
     assert_eq!(f.get("docs/Paper.pdf"), "%PDF-1.7 else %%EOX");
     assert!(matches!(
-        v.replace_file_from("docs/Missing.pdf", 0, 0, b"x"),
+        v.replace_file_from("docs/Missing.pdf", 0, 0, b"x", "main"),
         Err(Error::NotFound(_))
     ));
     assert!(matches!(
-        v.replace_file_from("docs", 0, 0, b"x"),
+        v.replace_file_from("docs", 0, 0, b"x", "main"),
         Err(Error::InvalidPath(_))
     ));
     let leftovers = fs::read_dir(f.root().join("docs")).unwrap().count();
     assert_eq!(leftovers, 1, "no temp files left");
+}
+
+#[test]
+fn a_pdf_saved_over_keeps_highlights_synced_to_it_while_it_was_open() {
+    use crate::pdf_merge::tests::{base, edges, highlight, page, save};
+    let opened = base(true, "4 0 R");
+    let with = |n: u32| {
+        save(
+            &opened,
+            &[page(&format!("4 0 R {n} 0 R")), (n, highlight(n, None))],
+        )
+    };
+    let put_from = |v: &Vault, bytes: &[u8], window: &str| {
+        let from = opened.len() as u64 - 10;
+        v.replace_file_from("a.pdf", from, 10, &bytes[opened.len() - 10..], window)
+            .unwrap()
+    };
+    let put = |v: &Vault, bytes: &[u8]| put_from(v, bytes, "main");
+    let f = Fixture::new(&[("a.pdf", "")]);
+    let file = f.root().join("a.pdf");
+    fs::write(&file, &opened).unwrap();
+    let v = f.open(false);
+    let shown = || edges(&fs::read(&file).unwrap());
+    // Its own saves replace each other: the highlight made first was undone.
+    assert_eq!(put(&v, &with(6)), FileReplaced::Written);
+    assert_eq!(put(&v, &with(7)), FileReplaced::Written);
+    assert_eq!(shown(), [4, 7]);
+    // Another machine's version arrives; the view saves before it has seen it.
+    fs::write(&file, with(8)).unwrap();
+    assert_eq!(put(&v, &with(7)), FileReplaced::Merged);
+    assert_eq!(shown(), [4, 7, 8]);
+    // And once more, still not having seen it: nothing twice, nothing lost.
+    assert_eq!(put(&v, &with(7)), FileReplaced::Merged);
+    assert_eq!(shown(), [4, 7, 8]);
+    // Sent whole, unless it is to go back to just these bytes.
+    fs::write(&file, with(8)).unwrap();
+    let whole = |keep| v.replace_file("a.pdf", &with(7), keep, "main").unwrap();
+    assert_eq!(whole(true), FileReplaced::Merged);
+    assert_eq!(whole(false), FileReplaced::Written);
+    assert_eq!(shown(), [4, 7]);
+    // Another window's highlight, made since this one opened the PDF.
+    assert_eq!(put_from(&v, &with(9), "window-1"), FileReplaced::Merged);
+    assert_eq!(shown(), [4, 9, 7]);
+    // Erased here as another machine's version, with it and one more, arrives.
+    assert_eq!(whole(false), FileReplaced::Written);
+    assert_eq!(put(&v, &with(6)), FileReplaced::Written);
+    let synced = save(
+        &with(6),
+        &[page("4 0 R 6 0 R 8 0 R"), (8, highlight(8, None))],
+    );
+    fs::write(&file, synced).unwrap();
+    assert_eq!(put(&v, &opened), FileReplaced::Merged);
+    assert_eq!(shown(), [4, 8]);
 }
 
 #[test]
@@ -842,27 +903,6 @@ fn external_rename_pairing_needs_same_kind_and_content() {
         "{events:?}"
     );
     assert_eq!(kind_of(&v, "note.md"), FileKind::Note);
-}
-
-#[test]
-fn external_rename_pairing_hashes_only_same_size_files() {
-    let f = Fixture::new(&[("old.md", "moving body")]);
-    let v = f.open(false);
-    let rx = v.subscribe();
-    // Create the replacement files before deleting `old.md` so Linux ext4/tmpfs
-    // cannot reuse `old.md`'s inode for `new.md` and bypass the hash check.
-    f.put("big.md", "a different, longer body");
-    f.put("pic.png", "moving body");
-    f.put("new.md", "moving body");
-    fs::remove_file(f.root().join("old.md")).unwrap();
-    watch::HASHED.with(|n| n.set(0));
-    v.inner
-        .on_fs_events(fs_events(&f, &["old.md", "big.md", "pic.png", "new.md"]))
-        .unwrap();
-    assert_eq!(watch::HASHED.with(|n| n.get()), 1, "only new.md");
-    assert!(rx.try_iter().any(
-        |e| matches!(e, VaultEvent::Renamed { from, to } if from == "old.md" && to == "new.md")
-    ));
 }
 
 #[test]
@@ -2341,6 +2381,12 @@ fn resolve_link_finds_hidden_companion_pdfs_only() {
     );
     assert_eq!(got(".pdf/Missing.pdf", true), None);
     assert_eq!(got(".secret/Other.pdf", true), None);
+    assert_eq!(
+        v.pdf_file("Books/.pdf/CS229 Notes.pdf").unwrap(),
+        v.root().join("Books/.pdf/CS229 Notes.pdf")
+    );
+    assert!(v.pdf_file("Books/.secret/Other.pdf").is_err());
+    assert!(v.pdf_file("Books/.pdf/../../out.pdf").is_err());
 }
 
 /// What a `NoteObserver` was told, in order.
@@ -2760,35 +2806,35 @@ fn deleting_a_note_cleans_hidden_companion_pdf_only_when_no_other_note_uses_it()
     let f = Fixture::new(&[
         (
             "Books/Book 1.md",
-            "---\nsource: \"Book.pdf\"\n---\n# Book 1\n",
+            "---\nsource: \"My Book.pdf\"\n---\n# Book 1\n",
         ),
         (
             "Books/Book 2.md",
-            "---\nsource: \"Book.pdf\"\n---\n# Book 2\n",
+            "---\nlink: [My Book.pdf](.pdf/My%20Book.pdf)\n---\n# Book 2\n",
         ),
-        ("Books/.pdf/Book.pdf", "%PDF-book"),
+        ("Books/.pdf/My Book.pdf", "%PDF-book"),
         ("Lecture.md", "# Lecture\n"),
         (".pdf/Lecture.pdf", "%PDF-lecture"),
     ]);
     let v = open_with_trash(&f);
 
-    // Deleting Book 1 keeps Books/.pdf/Book.pdf because Book 2 still names it in frontmatter.
+    // Deleting Book 1 keeps Books/.pdf/My Book.pdf because Book 2 still names it in frontmatter.
     v.delete("Books/Book 1.md").unwrap();
-    assert_eq!(f.get("Books/.pdf/Book.pdf"), "%PDF-book");
+    assert_eq!(f.get("Books/.pdf/My Book.pdf"), "%PDF-book");
 
-    // Deleting Book 2 removes Books/.pdf/Book.pdf and prunes empty Books/.pdf/.
+    // Deleting Book 2 removes Books/.pdf/My Book.pdf and prunes empty Books/.pdf/.
     v.delete("Books/Book 2.md").unwrap();
-    assert!(!f.root().join("Books/.pdf/Book.pdf").exists());
+    assert!(!f.root().join("Books/.pdf/My Book.pdf").exists());
     assert!(!f.root().join("Books/.pdf").exists());
 
-    // Restoring Book 2 brings Books/.pdf/Book.pdf back too.
+    // Restoring Book 2 brings Books/.pdf/My Book.pdf back too.
     let book2 = v
         .trash()
         .into_iter()
         .find(|t| t.path == "Books/Book 2.md")
         .unwrap();
     v.restore(&book2.id).unwrap();
-    assert_eq!(f.get("Books/.pdf/Book.pdf"), "%PDF-book");
+    assert_eq!(f.get("Books/.pdf/My Book.pdf"), "%PDF-book");
 
     // Deleting Lecture.md removes exact-stem .pdf/Lecture.pdf and prunes empty .pdf/.
     v.delete("Lecture.md").unwrap();
@@ -3073,7 +3119,11 @@ fn a_pdf_saved_with_highlights_keeps_its_text_without_being_read_again() {
     ];
     v.index_pdf(&path, stamp, &pages).unwrap();
     let len = fs::metadata(f.root().join(&path)).unwrap().len();
-    assert!(v.replace_file_from(&path, len, 0, b" highlights").unwrap());
+    assert_eq!(
+        v.replace_file_from(&path, len, 0, b" highlights", "main")
+            .unwrap(),
+        FileReplaced::Written
+    );
     v.rescan().unwrap();
     let stale = v.stale_pdfs().unwrap();
     assert_eq!(stale, StalePdfs::default());
@@ -3193,7 +3243,8 @@ fn hidden_folder_file_roundtrip() {
     for path in [
         ".git/config",
         ".orchid/keep",
-        "Books/.pdf",
+        ".git",
+        ".orchid",
         "Books/.pdf/../Example.pdf",
     ] {
         assert!(v.delete(path).is_err());
@@ -3204,6 +3255,40 @@ fn hidden_folder_file_roundtrip() {
     let id = v.trash().pop().unwrap().id;
     assert_eq!(v.restore(&id).unwrap(), file);
     assert_eq!(f.get(file), "example");
+}
+
+#[test]
+fn dot_files_and_hidden_folders_go_to_the_trash_and_back() {
+    let f = Fixture::new(&[
+        ("Books/Note.md", "n"),
+        ("Books/.DS_Store", "x"),
+        ("Books/.pdf/Book.pdf", "book"),
+        ("Books/.pdf/.meta.json", "{}"),
+        // Named as the trash's own notes are.
+        (".images/a.png", "a"),
+        (".from", "me"),
+    ]);
+    let v = open_with_trash(&f);
+    for (path, inside) in [
+        ("Books/.DS_Store", "Books/.DS_Store"),
+        ("Books/.pdf", "Books/.pdf/.meta.json"),
+        (".images", ".images/a.png"),
+        (".from", ".from"),
+    ] {
+        let was = f.get(inside);
+        v.check_delete(&[path.to_owned()]).unwrap();
+        v.delete(path).unwrap();
+        assert!(!f.root().join(path).exists(), "{path}");
+        let trashed = v.trash().remove(0);
+        assert_eq!(trashed.path, path);
+        assert_eq!(v.restore(&trashed.id).unwrap(), path);
+        assert_eq!(f.get(inside), was);
+        assert!(v.trash().is_empty());
+    }
+
+    let v = f.open(false);
+    v.delete("Books/.pdf").unwrap();
+    assert!(!f.root().join("Books/.pdf").exists());
 }
 
 fn vault_of(notes: &[(&str, &str)]) -> (Fixture, Vault) {

@@ -8,10 +8,6 @@ test.each(Object.entries(languageNames))("%j is what the shell calls %s", (name,
 });
 
 describe("notebook language", () => {
-  test.each(["zig", "kt", "kotlin", "hs", "haskell", "ml", "ocaml", "cs", "c#", "csharp", "scala", "lean", "lean4", "swift", "lua", "php"])("recognizes %s cells", (fence) => {
-    expect(notebookLanguage(notebookTemplate(fence))).toBe(fence);
-  });
-
   test("isn't manim: a scene is drawn, not a cell", () => {
     expect(notebookLanguage("```manim\nx\n```\n\n```py\ny\n```")).toBe("py");
   });

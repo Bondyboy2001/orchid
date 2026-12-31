@@ -852,19 +852,6 @@
 {/snippet}
 
 <div class="table-frame">
-{#if finding}
-  <FindBar
-    bind:this={findBar}
-    bind:query={findQuery}
-    bind:matchCase={findCase}
-    bind:wholeWord={findWhole}
-    label="Find in table"
-    status={findStatus}
-    hasMatches={matches.length > 0}
-    onfind={(type, previous) => (type && matches.length ? step(!!previous) : void findAll())}
-    onclose={closeFind}
-  />
-{/if}
 <div class="table-view" class:plain class:sorting={sortPending} bind:this={scroller} tabindex="0" role="grid" aria-rowcount={shownRows + 1} aria-colcount={columns} aria-busy={sortPending || undefined} onkeydown={keys} onscroll={onGridScroll} {@attach measure}>
   <table style:--gutter="{gutter}ch">
     <colgroup>
@@ -948,6 +935,19 @@
     </tbody>
   </table>
 </div>
+{#if finding}
+  <FindBar
+    bind:this={findBar}
+    bind:query={findQuery}
+    bind:matchCase={findCase}
+    bind:wholeWord={findWhole}
+    label="Find in table"
+    status={findStatus}
+    hasMatches={matches.length > 0}
+    onfind={(type, previous) => (type && matches.length ? step(!!previous) : void findAll())}
+    onclose={closeFind}
+  />
+{/if}
 </div>
 
 {#if menu}
@@ -972,7 +972,7 @@
     outline: none;
     background: var(--bg);
     font-family: var(--font-ui);
-    font-size: calc(13.5px * var(--ui-scale, 1));
+    font-size: calc(var(--type-md) * var(--ui-scale));
     font-variant-numeric: tabular-nums;
     color: var(--fg);
     overscroll-behavior: contain;
@@ -1060,7 +1060,7 @@
     place-items: center;
     padding: 0 10px;
     border: none;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: none;
     color: var(--fg-faint);
     opacity: 0;

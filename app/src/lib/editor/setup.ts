@@ -24,6 +24,7 @@ import type { EditorDeps, NotebookBundleDeps } from "./deps";
 export type { EditorDeps };
 import { codeBrackets } from "./codeBrackets";
 import { mathPairs } from "./mathPairs";
+import { wrapSelection } from "./wrapSelection";
 import { indentQuoted, unindentQuoted } from "./quoteIndent";
 import { stringBrackets } from "./stringBrackets";
 import { folding, headingLevel } from "./folding";
@@ -46,7 +47,8 @@ import { errorRuler } from "./errorRuler";
 import type { CodeCompleter } from "./codeCompletion";
 import { codeDocs } from "./codeDocs";
 import { codeBlocks, fenceAt, fenceWords, holdsBlocks, languageOf, MAX_PARSED_BLOCK } from "./codeBlocks";
-import { magicAt } from "../notebook/cellMagic";
+import { isRustFile, magicAt, packageFiles } from "../notebook/cellMagic";
+import { isPlainText } from "../notebook/blockLanguages";
 import { canonicalLanguage, isPython } from "../notebook/notebook";
 import { signatureLine } from "./signatureLine";
 import { slashQuery } from "./slashTrigger";
@@ -372,6 +374,12 @@ function markdownSupport(): LanguageSupport {
             const from = text.from + header.body;
             if (from >= text.to) return null;
             overlay = [{ from, to: text.to }];
+            if (header.packageName !== undefined) {
+              overlay = packageFiles(input.read(text.from, text.to), header.body)
+                .filter((f) => isRustFile(f) && f.end > f.start)
+                .map((f) => ({ from: text.from + f.start, to: text.from + f.end }));
+              if (!overlay.length) return null;
+            }
           }
         }
         if (!languages.value && !/^(markdown|md)$/i.test(word)) {
@@ -400,7 +408,8 @@ function markdownSupport(): LanguageSupport {
     }
     return null;
   });
-  const lang = new Language(markdownLanguage.data, noteParser(markdownLanguage.parser as MarkdownParser, [obsidian, { wrap }]), [], "markdown");
+  // No `:emoji:` codes: the `:https:` of `Link:https://…` would be one, not an address.
+  const lang = new Language(markdownLanguage.data, noteParser(markdownLanguage.parser as MarkdownParser, [obsidian, { wrap, remove: ["Emoji"] }]), [], "markdown");
   return new LanguageSupport(lang, [headerIndent, pasteURLAsLink, tightMarkdownKeymapExtension]);
 }
 
@@ -480,7 +489,8 @@ const codeLanguages = new Map<string, Language | LanguageDescription | null>();
 function codeLanguage(info: string, langs: typeof import("./languages").languages | null): Language | LanguageDescription | null {
   // Its first word: the rest (`disabled`) names no language.
   const word = fenceWords(info)[0] ?? "";
-  if (!word) return null;
+  // Not looked up: `text` would match LaTeX's `tex`.
+  if (isPlainText(word)) return null;
   if (/^(markdown|md)$/i.test(word)) return fencedMarkdown;
   if (!langs) return null;
   let cached = codeLanguages.get(word);
@@ -874,6 +884,7 @@ export function editorExtensions(deps: EditorDeps, mode: ViewMode = "edit"): Ext
     EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "on", autocapitalize: "off", writingsuggestions: "false" }),
     markdownSupport(),
     mathPairs,
+    wrapSelection,
     codeBrackets,
     windowedSyntaxHighlighting(noteHighlights),
     lazyCodeHighlights(),
@@ -891,7 +902,7 @@ export function editorExtensions(deps: EditorDeps, mode: ViewMode = "edit"): Ext
     codeFolding({ placeholderText: "…" }),
     folding,
     deps.cells
-      ? lazyNotebook({ backend: deps.backend, path: deps.path, cells: deps.cells, askCopilot: deps.askCopilot, onFollow: deps.onFollow })
+      ? lazyNotebook({ backend: deps.backend, path: deps.path, cells: deps.cells, askCopilot: deps.askCopilot, chooseLanguage: deps.chooseLanguage, onFollow: deps.onFollow })
       : [],
     enterTypedInFull,
     autocompletion({

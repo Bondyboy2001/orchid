@@ -1,11 +1,12 @@
 import type { DeadLink } from "./ipc";
+import type { LanguageAsk } from "./editor/cellsShown";
 import type { LinkTarget } from "./editor/linkTarget";
 import type { Command } from "./state/palette.svelte";
 import { holdPdfs } from "./state/pdfPanes";
 import { REVEAL_LABEL } from "./platform";
 import {
   displayName, hasCodeOutline, isHtml, isJupyter, isLanguage, isWriting, isMarkdown, isNote, isNotebook, isParquet, isPdf,
-  isText, isMarkdownBook, isTypeset, isVersioned, showsWebsite,
+  isText, isTypeset, isVersioned, showsWebsite,
 } from "./paths";
 import { canCompile, runKind } from "./notebook/run";
 import type { ViewMode } from "./state/workspace.svelte";
@@ -18,13 +19,14 @@ export const LEFT_TABS: readonly LeftTab[] = ["files", "search", "outline", "lin
 /** The dialog or picker showing over the window, and what it's about. */
 export type Overlay =
   | { kind: "switcher"; query: string }
-  | { kind: "new-source" | "new-web-link" | "new-language" | "folder-environment"; folder: string }
+  | { kind: "new-source" | "new-web-link" | "new-language"; folder: string }
   /** For a new notebook in `folder`, or to change the one at `path`. */
   | { kind: "notebook-language"; folder: string; path?: undefined }
   | { kind: "notebook-language"; path: string }
+  | { kind: "block-language"; ask: LanguageAsk }
   | { kind: "icons" | "history"; path: string }
   | { kind: "broken-links"; links: DeadLink[] }
-  | { kind: "palette" | "theme" | "interface-font" | "file-font" | "code-font" | "font-sizes" | "settings" | "open-web-viewer" | "trash" | "textbook-review" };
+  | { kind: "palette" | "theme" | "interface-font" | "file-font" | "code-font" | "font-sizes" | "settings" | "open-web-viewer" | "trash" };
 
 export interface UiState {
   overlay: Overlay | null;
@@ -125,14 +127,11 @@ export const steppedZoom = (zoom: number, step: 1 | -1) =>
 
 export const RECENT_COMMANDS_KEY = "orchid:recent-commands";
 export const RECENT_COMMANDS = 5;
-/** The theme last shown. */
+/** The theme last shown (read by public/prepaint.js too). */
 export const THEME_KEY = "orchid:theme";
-/** "1" while the theme follows macOS, and the theme for each of its looks. */
-export const MATCH_SYSTEM_KEY = "orchid:theme-system";
-export const systemThemeKey = (side: "light" | "dark") => `orchid:theme-${side}`;
 /** Minimum pane strip width between sidebars so a PDF toolbar still fits. */
 export const MIN_PANES = 420;
-export const holdPdfsForDrag = () => holdPdfs(150, 0);
+export const holdPdfsForDrag = () => holdPdfs(150);
 
 const anyFile = () => true;
 const noteOrPdf = (path: string) => isNote(path) || isPdf(path);
@@ -141,7 +140,7 @@ const isEdited = (path: string) => isText(path) && !isLanguage(path);
 const findable = (path: string) => isText(path) || isPdf(path) || isParquet(path) || showsWebsite(path);
 
 export const hasOutline = (path: string) => noteOrPdf(path) || isTypeset(path) || hasCodeOutline(path);
-export const exportsPdf = (path: string) => isTypeset(path) || isHtml(path);
+export const exportsPdf = (path: string) => isTypeset(path) || isHtml(path) || isMarkdown(path);
 
 const hasView = (mode: ViewMode) => (path: string) => viewsOf(path).some((v) => v.mode === mode);
 
@@ -176,21 +175,18 @@ const TABLE = [
   { id: "note-history", title: "Note history", when: isVersioned, opensOverlay: true },
   { id: "trash", title: "Trash", needsVault: true, opensOverlay: true },
   { id: "copy-file-path", title: "Copy file path", when: anyFile },
-  { id: "show-in-files", title: "Show in Files", when: anyFile },
+  { id: "show-in-files", title: "Show in files", when: anyFile },
   { id: "reveal-in-finder", title: REVEAL_LABEL, when: anyFile },
   { id: "save", title: "Save now", shortcut: "⌘S", hidden: true },
-  { id: "lint-note", title: "Format file", shortcut: "⌥⌘L", when: isEdited },
-  { id: "lint-vault", title: "Format vault", needsVault: true },
+  { id: "lint-note", title: "Format file", when: isEdited },
   { id: "review-words", title: "Review words", when: isLanguage },
   { id: "correct-writing", title: "Correct writing", when: isWriting },
   { id: "word-count", title: "Word count", when: (path) => isNote(path) || isTypeset(path) || isHtml(path) },
   { id: "copy-page-link", title: "Copy link to page", when: isPdf },
   { id: "unused-images", title: "Show unused images", needsVault: true },
-  { id: "textbook-review", title: "Review textbook cleanup", when: isMarkdownBook, opensOverlay: true },
   { id: "broken-links", title: "Show broken links", needsVault: true, opensOverlay: true },
   { id: "compile-file", title: "Compile to executable…", when: canCompile },
   { id: "run-file", title: "Run file", shortcut: "⌘R", when: (path) => runKind(path) !== null, needsVault: true },
-  { id: "setup-environment", title: "Configure environment…", when: (path) => isNotebook(path) || runKind(path) !== null, needsVault: true, opensOverlay: true },
   { id: "run-all-cells", title: "Run all cells", when: isNote },
   { id: "stop-cell", title: "Stop running cells", when: isNote },
   { id: "restart-sessions", title: "Restart sessions", when: isNote },
@@ -202,7 +198,6 @@ const TABLE = [
   { id: "toggle-reading", title: "Reading view", shortcut: "⌘E", when: hasView("read"), view: "read" },
   { id: "toggle-raw", title: "Raw view", shortcut: "⇧⌘E", when: hasView("raw"), view: "raw" },
   { id: "toggle-split-view", title: "Split view", shortcut: "⌥⌘E", when: isMarkdown },
-  { id: "add-property", title: "Add tag or property", when: isMarkdown },
   { id: "toggle-lock", title: "Lock file", when: isMarkdown },
   { id: "close-tab", title: "Close tab", shortcut: "⌘W", hidden: true },
   { id: "new-tab", title: "New tab", shortcut: "⌘T", hidden: true, needsVault: true },
@@ -227,6 +222,7 @@ const TABLE = [
   { id: "daily-today", title: "Today's daily note", shortcut: "⇧⌘D", needsVault: true },
   { id: "open-tasks", title: "Open tasks", aliases: "todo checklist", needsVault: true },
   { id: "insert-code-block", title: "Insert code block", shortcut: "⇧⌘C", when: isMarkdown },
+  { id: "change-block-language", title: "Change block language…", aliases: "code cell text", when: isNote, opensOverlay: true },
   { id: "paste-plain", title: "Paste as plain text", shortcut: "⇧⌘V", hidden: true },
   { id: "fold-all-headings", title: "Fold all headings", shortcut: "⇧⌘[", when: isNote },
   { id: "unfold-all-headings", title: "Unfold all headings", shortcut: "⇧⌘]", when: isNote },

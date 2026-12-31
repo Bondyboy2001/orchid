@@ -90,38 +90,6 @@ fn reopening_keeps_data_and_version_bump_rebuilds() {
     assert!(idx.files().unwrap().is_empty());
 }
 
-#[test]
-fn a_version_1_index_is_rebuilt() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("index.sqlite");
-    // Version 1's schema, with a row in each table.
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
-                kind TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, hash BLOB);
-             CREATE TABLE notes (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
-                title TEXT NOT NULL, frontmatter TEXT, aliases TEXT NOT NULL, body_line INTEGER NOT NULL);
-             CREATE TABLE links (id INTEGER PRIMARY KEY, src_id INTEGER NOT NULL, target_text TEXT NOT NULL,
-                target_key TEXT NOT NULL, target_id INTEGER, kind TEXT NOT NULL, subpath TEXT, alias TEXT,
-                line INTEGER NOT NULL, col INTEGER NOT NULL);
-             CREATE TABLE tags (file_id INTEGER NOT NULL, tag TEXT NOT NULL, line INTEGER NOT NULL);
-             CREATE INDEX tags_tag ON tags(tag);
-             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO files VALUES (1, 'a.md', 'note', 1, 1, NULL);
-             INSERT INTO notes VALUES (1, 'a', NULL, '[]', 0);
-             INSERT INTO tags VALUES (1, 'x', 0);
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-    let (idx, fresh) = Index::open(&db).unwrap();
-    assert!(fresh, "an old version means a full reindex");
-    assert!(idx.files().unwrap().is_empty());
-    add(&idx, "a.md", "---\naliases: [A]\n---\n[[b]] #t");
-    assert_eq!(idx.aliases_of("a.md").unwrap(), ["A"]);
-    assert_eq!(idx.outgoing("a.md").unwrap().len(), 1);
-}
-
 fn secondary_indexes(idx: &Index) -> Vec<String> {
     let conn = idx.reader();
     let mut stmt = conn
@@ -263,23 +231,6 @@ fn resolving_by_many_keys_reads_the_links_once_during_a_bulk_load() {
 }
 
 #[test]
-fn targeted_link_lookups_use_the_indexes_when_present() {
-    let (_d, idx) = sample();
-    let conn = idx.reader();
-    let plan = |sql: &str| -> String {
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let rows = stmt
-            .query_map(["[\"a\"]"], |r| r.get::<_, String>(3))
-            .unwrap();
-        rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
-    };
-    let by_key = plan(LINKS_TO_KEYS);
-    assert!(by_key.contains("INDEX links_key"), "{by_key}");
-    let by_src = plan(LINKS_FROM);
-    assert!(by_src.contains("INDEX links_src"), "{by_src}");
-}
-
-#[test]
 fn aliases_and_stamps() {
     let (_d, idx) = sample();
     assert_eq!(
@@ -294,28 +245,6 @@ fn aliases_and_stamps() {
         FileKind::Note
     );
     assert_eq!(idx.stamp("nope.md").unwrap(), None);
-}
-
-#[test]
-fn subtree_predicate_uses_the_path_index() {
-    let (_d, idx) = open();
-    for col in ["path", "f.path"] {
-        let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT f.path FROM files f WHERE {}",
-            super::under(col)
-        );
-        let conn = idx.reader();
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let plan: Vec<String> = stmt
-            .query_map(["a"], |r| r.get::<_, String>(3))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        assert!(
-            plan.iter().all(|d| !d.starts_with("SCAN")),
-            "{col}: full table scan in {plan:?}"
-        );
-    }
 }
 
 #[test]

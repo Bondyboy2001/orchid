@@ -1,5 +1,5 @@
-// Lazy-loaded bundle for notebook/code-cell execution, cell selection, and code
-// formatting (~116 KB raw source), kept out of the startup chunk for plain notes.
+// Lazy-loaded bundle for notebook/code-cell execution, and cell
+// selection (~116 KB raw source), kept out of the startup chunk for plain notes.
 import type { Extension } from "@codemirror/state";
 import { hrefLink, isNotebook } from "../paths";
 import type { NotebookBundleDeps } from "./deps";
@@ -8,9 +8,9 @@ import { type CellHooks, cellHooks, NOTE_ACTIONS, type NoteAction, type NoteActi
 export { runCellAt } from "./cells";
 import { notebookMode } from "./notebookMode";
 import { cellSelection } from "./cellSelection";
-import { codeFormatter, formatOnLeave, formatterFor, runAndFormat } from "./codeFormat";
+import { runReactive } from "./reactiveRun";
 
-function noteCells({ cells: books, path, askCopilot, onFollow }: NotebookBundleDeps): CellHooks {
+function noteCells({ cells: books, path, askCopilot, chooseLanguage, onFollow }: NotebookBundleDeps): CellHooks {
   // The path is asked for at each call: a rename changes it.
   const own = (name: NoteAction) => (...args: unknown[]) => (books[name] as (...args: unknown[]) => unknown).call(books, path(), ...args);
   return {
@@ -22,6 +22,7 @@ function noteCells({ cells: books, path, askCopilot, onFollow }: NotebookBundleD
     analyze: (language, codes) => books.analyze(language, codes),
     reactive: () => isNotebook(path()),
     askCopilot: askCopilot ? (block, how) => askCopilot({ path: path(), ...block }, how) : undefined,
+    chooseLanguage,
     openLink: (href) => onFollow(hrefLink(href), false),
   };
 }
@@ -30,10 +31,8 @@ export function buildNotebookExtensions(deps: NotebookBundleDeps): Extension {
   return [
     cellHooks.of(noteCells(deps)),
     cells,
-    reactiveRunner.of(runAndFormat),
+    reactiveRunner.of((view, targets) => void runReactive(view, targets)),
     notebookMode,
     cellSelection,
-    codeFormatter.of(formatterFor(deps.backend, deps.path)),
-    formatOnLeave,
   ];
 }

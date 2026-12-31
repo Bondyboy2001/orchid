@@ -127,8 +127,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "Unfold All Headings",
             "CmdOrCtrl+Shift+]",
         )?)
-        .item(&item("lint-note", "Format File", "CmdOrCtrl+Alt+L")?)
-        .item(&item("lint-vault", "Format Vault", "")?)
+        .item(&item("lint-note", "Format File", "")?)
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("command-palette", "Command Palette…", "CmdOrCtrl+P")?)

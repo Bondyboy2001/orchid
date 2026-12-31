@@ -1,19 +1,20 @@
-// A name's documentation, in a card by it while ⌥ is held over it: what its
+// A name's documentation, in a card by it while ⌘ is held over it: what its
 // language server says (`Docs`), in a source file or a note's code blocks.
-// Nothing runs until ⌥ is held; the card's drawing (docsCard.ts) loads in
+// Nothing runs until ⌘ is held; the card's drawing (docsCard.ts) loads in
 // parallel with the first lookup.
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, showTooltip, type Tooltip, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { BoundedMap } from "../boundedMap";
 import { lazy } from "../lazy";
+import { previewKey } from "./previewKey";
 
 /** The docs, as Markdown, of the name at `pos`: null if it has none,
  *  undefined while its server can't say (it's starting, or indexing). */
 export type Docs = (view: EditorView, pos: number, signal?: AbortSignal) => Promise<string | null | undefined>;
 
-/** Brief delay while sliding across uncached names with ⌥ held so rapid
- *  pointer sweeps don't flood the server. Pressing ⌥ or hovering a cached
+/** Brief delay while sliding across uncached names with ⌘ held so rapid
+ *  pointer sweeps don't flood the server. Pressing ⌘ or hovering a cached
  *  name responds immediately. */
 const MOVE_MS = 35;
 /** How long the card stays once the pointer is off it and its name: long
@@ -121,9 +122,6 @@ function nameAt(view: EditorView, x: number, y: number, active?: (view: EditorVi
   return { from: word.from, to: word.to };
 }
 
-/** Whether only ⌥ is held (⌥⌘, ⌥⇧ and ⌃⌥ are shortcuts). */
-const onlyAlt = (e: MouseEvent | KeyboardEvent) => e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
-
 export function codeDocs(
   docs: Docs,
   openLink: (url: string) => void,
@@ -133,8 +131,7 @@ export function codeDocs(
     class {
       /** Where the pointer is over the text. */
       point: { x: number; y: number } | null = null;
-      held = false;
-      /** The name pointed at with ⌥ held: waited on, asked about, or shown. */
+      /** The name pointed at with ⌘ held: waited on, asked about, or shown. */
       name: Name | null = null;
       /** The card shown, and its name: the last one's while another is asked about. */
       card: { name: Name; dom: HTMLElement } | null = null;
@@ -142,11 +139,11 @@ export function codeDocs(
       leaving: ReturnType<typeof setTimeout> | undefined;
       inflight: AbortController | null = null;
       readonly win: Window;
+      readonly key: ReturnType<typeof previewKey>;
 
       constructor(readonly view: EditorView) {
         this.win = view.dom.ownerDocument.defaultView!;
-        this.win.addEventListener("keydown", this.keydown, true);
-        this.win.addEventListener("keyup", this.keyup, true);
+        this.key = previewKey(this.win, () => this.onCard() || this.look(true), () => this.onCard() || this.close());
         this.win.addEventListener("mousedown", this.mousedown, true);
         this.win.addEventListener("blur", this.blur);
         view.scrollDOM.addEventListener("scroll", this.scroll, { passive: true });
@@ -158,44 +155,17 @@ export function codeDocs(
 
       destroy() {
         this.forget();
-        this.held = false;
-        this.win.removeEventListener("keydown", this.keydown, true);
-        this.win.removeEventListener("keyup", this.keyup, true);
+        this.key.destroy();
         this.win.removeEventListener("mousedown", this.mousedown, true);
         this.win.removeEventListener("blur", this.blur);
         this.view.scrollDOM.removeEventListener("scroll", this.scroll);
       }
 
-      keydown = (e: KeyboardEvent) => {
-        if (e.key === "Alt" && onlyAlt(e)) {
-          if (e.repeat) return;
-          this.held = true;
-          this.look(true);
-          return;
-        }
-        // ⌥ with any other key is typing or a shortcut.
-        if (!this.held) return;
-        this.held = false;
-        this.close();
-      };
-
-      keyup = (e: KeyboardEvent) => {
-        if (e.key !== "Alt") return;
-        this.held = false;
-        if (!this.onCard()) this.close();
-      };
-
       mousedown = (e: MouseEvent) => {
-        if (!this.card?.dom.contains(e.target as Node)) {
-          this.held = false;
-          this.close();
-        }
+        if (!this.card?.dom.contains(e.target as Node)) this.close();
       };
 
-      blur = () => {
-        this.held = false;
-        this.close();
-      };
+      blur = () => this.close();
 
       scroll = () => {
         if (this.name && !this.onCard()) this.close();
@@ -207,8 +177,7 @@ export function codeDocs(
 
       move(e: MouseEvent) {
         this.point = { x: e.clientX, y: e.clientY };
-        this.held = onlyAlt(e) && !e.buttons;
-        if (this.held) this.look(false);
+        if (this.key.moved(e)) this.look(false);
         else this.leave();
       }
 
@@ -255,7 +224,7 @@ export function codeDocs(
           this.showResolved(name, cached);
           return;
         }
-        // Highlight immediately on Option-hover so the gesture feels instant.
+        // Highlight immediately on ⌘-hover so the gesture feels instant.
         this.setMark(name);
         if (immediate) void this.ask(name, 0);
         else this.waiting = setTimeout(() => void this.ask(name, 0), MOVE_MS);
@@ -263,7 +232,7 @@ export function codeDocs(
 
       showResolved(name: Name, text: string | null) {
         if (!text) {
-          this.close(false);
+          this.close();
           this.name = name;
           return;
         }
@@ -271,7 +240,7 @@ export function codeDocs(
           const dom = card.value.docsCardNow(text, openLink);
           if (dom) this.open(name, dom);
           else {
-            this.close(false);
+            this.close();
             this.name = name;
           }
           return;
@@ -282,7 +251,7 @@ export function codeDocs(
           const dom = m.docsCardNow(text, openLink);
           if (dom) this.open(name, dom);
           else {
-            this.close(false);
+            this.close();
             this.name = name;
           }
         }, () => {});
@@ -317,7 +286,7 @@ export function codeDocs(
           const delay = tries < AGAIN_FAST_TRIES ? AGAIN_FAST_MS : AGAIN_MS;
           this.waiting = setTimeout(() => void this.ask(name, tries + 1), delay);
         } else {
-          this.close(true);
+          this.close();
           this.name = name;
         }
         void cardPromise;
@@ -349,9 +318,8 @@ export function codeDocs(
         this.name = this.card = null;
       }
 
-      close = (keepHeld = false) => {
+      close = () => {
         this.forget();
-        if (!keepHeld) this.held = false;
         const st = this.view.state.field(shown, false);
         if (st?.tooltip || st?.target) {
           this.view.dispatch({ effects: [show.of(null), mark.of(null)] });

@@ -80,6 +80,7 @@
     openText: (p: string) => app.docs.openText(p),
     cells: isNote ? app.notebooks : undefined,
     askCopilot: app.askAboutCode.bind(app),
+    chooseLanguage: app.chooseBlockLanguage.bind(app),
     codeCompletion: () => app.settings.values.codeCompletion,
     hoverPreview: () => app.settings.values.hoverPreview,
   });
@@ -98,6 +99,7 @@
   const place = {
     get: () => app.textPlaces.get(shown),
     set: (at: TextPlace) => app.textPlaces.setSoon(shown, at),
+    onQuit: (keep: () => void) => app.onQuitKeep(keep),
   };
 
   /** An embedded image right-clicked: its editor, the embed, and its text. */

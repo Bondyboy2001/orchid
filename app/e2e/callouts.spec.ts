@@ -91,3 +91,72 @@ test("wide display math inside a callout scrolls horizontally", async ({ page })
   expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
   expect(metrics.after).toBeGreaterThan(metrics.before);
 });
+
+test("code in a callout is a box of its own, set in from the callout's edges", async ({ page }) => {
+  await openDemo(page);
+  const note = "Intro\n\n> [!quote] Local\n> Text\n>\n> ```\n> mkdir a\n> cd a\n> ```\n>\n> > [!tip] Inner\n> > ```\n> > deep\n> > ```\n\nOutro\n";
+  await page.evaluate((text) => window.__orchidMock!.createNote("Callout code.md", text), note);
+  await openNote(page, "Callout code");
+
+  const look = (text: string) =>
+    page.locator(".cm-line.cm-code-numbered", { hasText: text }).evaluate((el) => {
+      const [line, box, number] = [getComputedStyle(el), getComputedStyle(el, "::after"), getComputedStyle(el, "::before")];
+      const probe = document.createElement("i");
+      probe.style.color = "var(--bg)";
+      el.parentElement!.append(probe);
+      const pageColour = getComputedStyle(probe).color;
+      probe.remove();
+      return { tint: line.backgroundColor, side: line.borderLeftWidth, onPage: box.backgroundColor === pageColour, number: number.content };
+    });
+  const title = page.locator(".cm-line.cm-callout-title");
+  const tint = await title.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await look("mkdir a")).toEqual({ tint, side: "20px", onPage: true, number: '"1"' });
+  // In a callout in a callout too, where the number and the inner box would share `::before`.
+  expect(await look("deep")).toEqual({ tint, side: "36px", onPage: true, number: '"1"' });
+  // Its row of buttons has the same room over it as in any code block.
+  const room = await page.locator(".cm-line.cm-codeblock-first").first().evaluate((el) => {
+    const buttons = el.querySelector(".cm-cell-button")!.getBoundingClientRect();
+    const line = el.getBoundingClientRect();
+    return { above: buttons.top - line.top, below: line.bottom - buttons.bottom };
+  });
+  expect(room.above).toBeGreaterThan(8);
+  expect(room.below).toBeGreaterThan(4);
+});
+
+test("a long block in a callout scrolls without its lines' `>`", async ({ page }) => {
+  await openDemo(page);
+  const lines = Array.from({ length: 40 }, (_, i) => (i === 12 ? ">\n" : `> value_${i} = ${i}\n`)).join("");
+  await page.evaluate((text) => window.__orchidMock!.createNote("Long callout.md", text), `Intro\n\n> [!tip] Long\n> \`\`\`python\n${lines}> \`\`\`\n`);
+  await openNote(page, "Long callout");
+  await page.getByRole("button", { name: /scroll/i }).first().click();
+  const line = page.locator(".cm-line.cm-code-numbered", { hasText: "value_10 " });
+  const box = (await line.boundingBox())!;
+  await line.hover();
+  await page.mouse.wheel(0, 100);
+  const drawn = page.locator(".cm-code-smooth");
+  await expect(drawn).toBeVisible();
+  expect(await drawn.evaluate((el: HTMLElement) => el.innerText)).not.toContain(">");
+  // Over the code's box, not the callout beside it.
+  expect((await drawn.boundingBox())!.x).toBeCloseTo(box.x + 20, 0);
+});
+
+test("code selected in a callout is highlighted in its box only", async ({ page }) => {
+  await openDemo(page);
+  const note = "Intro\n\n> [!quote] Local\n> Text\n>\n> ```\n> one\n> two\n> three\n> four\n> ```\n>\n> After\n";
+  await page.evaluate((text) => window.__orchidMock!.createNote("Callout pick.md", text), note);
+  await openNote(page, "Callout pick");
+  const behind = page.locator(".cm-selectionBackground:visible");
+  const drag = async (from: string, to: string) => {
+    const [a, b] = [await page.locator(".cm-line", { hasText: from }).boundingBox(), await page.locator(".cm-line", { hasText: to }).boundingBox()];
+    await page.mouse.move(a!.x + 90, a!.y + a!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b!.x + 400, b!.y + b!.height / 2, { steps: 6 });
+    await page.mouse.up();
+  };
+  await drag("one", "three");
+  await expect(page.locator(".cm-code-selection").first()).toBeVisible();
+  await expect(behind).toHaveCount(0);
+  // Text selected with the code is still highlighted.
+  await drag("two", "After");
+  await expect(behind.first()).toBeVisible();
+});

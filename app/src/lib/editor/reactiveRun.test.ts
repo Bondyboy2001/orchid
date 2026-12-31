@@ -8,13 +8,13 @@ import { Notebooks } from "../state/notebooks.svelte";
 import { cells, reactiveRunner, runAllCells, runCellAt } from "./cells";
 import { cellHooks, cellsShown } from "./cellsShown";
 import { codeBlocks } from "./codeBlocks";
-import { codeFormatter, formatOnLeave, formatterFor, runAndFormat } from "./codeFormat";
+import { formatBlocks, formatterFor } from "./codeFormat";
 import { notebookMode } from "./notebookMode";
 import { runReactive } from "./reactiveRun";
 import { obsidian } from "./syntax";
 import { parsed } from "./testing";
 
-vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false }));
+vi.mock("../diagram/render", () => ({ renderDiagram: () => {}, diagramLink: () => {}, diagramFails: () => false, diagramError: () => null }));
 
 beforeAll(() => {
   Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
@@ -26,7 +26,7 @@ afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 const fence = (code: string) => `\`\`\`python\n${code}\n\`\`\`\n\n`;
 const DOC = `---\nlanguage: python\n---\n\n${fence("x = 1")}${fence("y = x + 1\nprint(y)")}${fence("print(5)")}`;
 
-async function editor(doc = DOC, { format = false } = {}) {
+async function editor(doc = DOC) {
   const backend = new MockBackend({ "s.notebook": doc });
   await backend.openVault("/mock/V");
   const books = new Notebooks(backend);
@@ -51,9 +51,8 @@ async function editor(doc = DOC, { format = false } = {}) {
       cellHooks.of(hooks),
       cellsShown.of(true),
       cells,
-      format ? reactiveRunner.of(runAndFormat) : reactiveRunner.of((view, targets) => void runReactive(view, targets)),
+      reactiveRunner.of((view, targets) => void runReactive(view, targets)),
       notebookMode,
-      format ? [codeFormatter.of(formatterFor(backend, () => path)), formatOnLeave] : [],
     ],
   }));
   const view = new EditorView({ state, parent: document.body });
@@ -259,18 +258,18 @@ describe("reactive runs", () => {
     expect(backend.cellsRun).toEqual(["print(x)"]);
   });
 
-  test("⇧↵ runs the cell though the caret leaving formats it while it's analysed", async () => {
-    const { view, books, backend, hooks } = await editor(`---\nlanguage: python\n---\n\n${fence("x=")}${fence("print(x)")}`, { format: true });
+  test("⇧↵ runs the cell though it's formatted while it's analysed", async () => {
+    const { view, books, backend, hooks } = await editor(`---\nlanguage: python\n---\n\n${fence("x=")}${fence("print(x)")}`);
     const analyze = hooks.analyze;
     hooks.analyze = async (language, codes) => {
       await vi.waitFor(() => expect(view.state.doc.toString()).toContain("x = 1"));
       return analyze(language, codes);
     };
-    // Typed into: leaving it formats it.
     const at = codeBlocks(view.state)[0].from + 12;
     view.dispatch({ selection: { anchor: at } });
     view.dispatch({ changes: { from: at, insert: "1" }, selection: { anchor: at + 1 }, userEvent: "input.type" });
     runCellAt(view, view.state.selection.main.head);
+    await formatBlocks(view, formatterFor(backend, () => "s.notebook"));
     await vi.waitFor(() => expect(backend.cellsRun).toEqual(["x = 1", "print(x)"]));
     await vi.waitFor(settled(books));
     expect(Object.values(books.get("s.notebook").cells).map((c) => c.code)).toEqual(["x = 1", "print(x)"]);
@@ -331,6 +330,22 @@ describe("reactive runs", () => {
     book.sliders.n = 7;
     runCellAt(view, codeBlocks(view.state)[1].from + 4, false);
     await vi.waitFor(() => expect(backend.cellsRun.slice(3)).toEqual(["n = 7\nprint(n)", "print(n + 1)"]));
+  });
+
+  test("editing a %%package cell re-runs the cells that use its crate", async () => {
+    const rust = (code: string) => `\`\`\`rust\n${code}\n\`\`\`\n\n`;
+    const [lib, main, uses] = ["%%package a-b\npub fn x() {}", "%%package a-b\nfn main() {}", "use a_b::x;"];
+    const doc = `---\nlanguage: rust\n---\n\n${rust(lib)}${rust("a_c::y();")}${rust(main)}${rust(uses)}`;
+    const { view, backend, books } = await editor(doc);
+    vi.spyOn(backend, "analyzeCells").mockImplementation(async (_, codes) => codes.map(() => ({ defines: [], uses: [], builtins: [], imports: false }) as never));
+    // What it uses runs first.
+    runCellAt(view, codeBlocks(view.state)[3].from + 4, false);
+    await vi.waitFor(() => expect(backend.cellsRun).toEqual([lib, main, uses]));
+    await vi.waitFor(settled(books));
+    const at = view.state.doc.toString().indexOf("fn x()");
+    view.dispatch({ changes: { from: at, to: at + 4, insert: "fn z" } });
+    runCellAt(view, codeBlocks(view.state)[0].from + 4, false);
+    await vi.waitFor(() => expect(backend.cellsRun.slice(3)).toEqual([lib.replace("x", "z"), main, uses]));
   });
 
   test("editing a %%writefile cell re-runs cells that import its module", async () => {

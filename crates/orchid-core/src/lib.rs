@@ -15,6 +15,7 @@ mod links;
 mod merge;
 mod parse;
 mod paths;
+mod pdf_merge;
 mod rewrite;
 mod search;
 mod sync;
@@ -34,9 +35,11 @@ pub use paths::{
     ATTACHMENTS, FileKind, HIDDEN_PDF, child as child_path, is_dataless, is_ignored, is_pdf,
     is_source, kind_of_file, validate as validate_path,
 };
+pub use pdf_merge::merge_pdfs;
 pub use search::{HIT_END, HIT_START, HitLine, PdfStamp, SearchHit, TagCount};
 pub use vault::{
-    DeadLink, DeleteMode, IfExists, Imported, LinkHealth, MergeWriteOutcome, NoteContent,
-    RenameReport, ReplaceReport, Replaced, ResolvedLink, StalePdfs, Trashed, TreeEntry, Vault,
-    VaultOptions, WriteOutcome, disk_file_under_root, read_under_root, write_under_root,
+    DeadLink, DeleteMode, FileReplaced, IfExists, Imported, LinkHealth, MergeWriteOutcome,
+    NoteContent, RenameReport, ReplaceReport, Replaced, ResolvedLink, StalePdfs, Trashed,
+    TreeEntry, Vault, VaultOptions, WriteOutcome, disk_file_under_root, read_under_root,
+    write_under_root,
 };

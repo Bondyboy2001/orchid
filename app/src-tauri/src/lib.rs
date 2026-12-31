@@ -18,7 +18,6 @@ mod menu;
 mod outputs;
 mod pages;
 mod pasted;
-mod pdf_kit;
 mod pdf_search;
 mod pdf_text;
 mod quit;
@@ -31,7 +30,6 @@ mod shell;
 mod skills;
 mod sync_conflicts;
 mod terminals;
-mod textbook;
 mod updates;
 mod vault_state;
 #[cfg(target_os = "macos")]
@@ -264,9 +262,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         commands::vault::list_hidden,
         commands::notes::read_note,
         commands::notes::read_note_lines,
-        commands::notes::note_hashes,
         commands::notes::bibliography_keys,
-        textbook::textbook_preview,
         commands::notes::write_note,
         commands::notes::write_note_merged,
         history::note_history,
@@ -315,8 +311,6 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         commands::vault::open_pdf_in_browser,
         commands::vault::open_media_in_browser,
         commands::run::run_file,
-        commands::run::folder_env_settings,
-        commands::run::setup_folder_env,
         commands::run::scene_file,
         commands::typeset::typeset,
         commands::typeset::forget_typeset,
@@ -327,6 +321,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         commands::run::lean_in_english,
         commands::run::saved_lean_english,
         commands::typeset::print_page,
+        commands::typeset::print_html,
         commands::run::render_scene,
         commands::run::stop_run,
         commands::notebook::cell_languages,
@@ -349,7 +344,6 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         commands::format::format_cells,
         commands::format::format_config,
         outputs::load_outputs,
-        outputs::reformat_outputs,
         outputs::save_outputs,
         commands::agent::agent_start,
         commands::agent::agent_request,
@@ -416,6 +410,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         terminals::terminal_theme,
         websites::website_text,
         clip_post::website_clip_save,
+        clip_post::website_clip_finish,
         live_webviews::website_clip_url,
         live_webviews::website_live_open,
         live_webviews::website_live_warm,
@@ -520,7 +515,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .manage(quit::QuitGate::default())
         .manage(orchid_tables::Tables::default())
         .manage(live_webviews::LiveWebviews::default())
-        .manage(pdf_kit::Previews::default())
+        .manage(orchid_pdf::Previews::default())
         // HTML and SVG pages beside their editor, read off the main thread
         // (`pages`).
         .register_asynchronous_uri_scheme_protocol("page", |ctx, request, responder| {

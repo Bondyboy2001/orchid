@@ -197,6 +197,9 @@ fn parse_inner(text: &str, always_cmark: bool) -> ParsedNote {
         note.tags = tags.into_iter().map(|tag| Tag { tag }).collect();
     }
     let lines = LineIndex::new(text);
+    if let Some(fm) = frontmatter::split(text) {
+        note.links = frontmatter_links(text, fm.yaml, &lines);
+    }
     let base = note.body_start;
     let body = &text[base..];
 
@@ -247,6 +250,25 @@ fn parse_inner(text: &str, always_cmark: bool) -> ParsedNote {
         note.links.sort_by_key(|l| l.target_span.start);
     }
     note
+}
+
+/// The links written in a note's `yaml`, in `text`.
+fn frontmatter_links(text: &str, yaml: &str, lines: &LineIndex<'_>) -> Vec<Link> {
+    let mut found = ParsedNote::default();
+    let base = yaml.as_ptr() as usize - text.as_ptr() as usize;
+    if yaml.contains("](") {
+        for (event, range) in Parser::new_ext(yaml, headings::options()).into_offset_iter() {
+            if let Event::Start(MdTag::Link { dest_url, .. }) = event {
+                found
+                    .links
+                    .extend(markdown_link(yaml, range, &dest_url, false, base, lines));
+            }
+        }
+    }
+    if yaml.contains("[[") {
+        inline::scan(yaml, base, &[], lines, &mut found);
+    }
+    found.links
 }
 
 /// The titles of the `> [!kind] Title` callouts outside `excluded`.

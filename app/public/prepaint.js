@@ -5,13 +5,9 @@
 // `prepaint-shell.js` reads this too.
 var orchidMain = !window.__ORCHID_WINDOW__ && !/[?&]bigVault=/.test(location.search || "");
 try {
-  // `src/lib/startup.ts` keeps the records read here.
-  var saved = JSON.parse(localStorage.getItem("orchid:startup-theme") || "null");
-  var look = saved && (saved.system ? saved.system[matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"] : saved.shown);
-  if (look) {
-    document.documentElement.dataset.theme = look.id;
-    if (look.dark) document.documentElement.dataset.dark = "";
-  }
+  var theme = localStorage.getItem("orchid:theme");
+  if (theme) document.documentElement.dataset.theme = theme;
+  // `src/lib/startup.ts` keeps the tabs read here.
   var startup = orchidMain ? JSON.parse(localStorage.getItem("orchid:startup-tabs") || "null") : null;
   var tabs = (startup && startup.tabs) || [];
   if (orchidMain) {
@@ -34,8 +30,7 @@ try {
     if (shows("editor") || shows("notebook")) preloadAttr("editor");
     if (shows("notebook")) preloadAttr("notebook");
     var vars = JSON.parse(localStorage.getItem("orchid:startup-vars") || "null");
-    // The fonts and sizes kept are the last shown theme's.
-    if (vars && typeof vars === "object" && (!look || look.id === saved.shown.id)) {
+    if (vars && typeof vars === "object") {
       var root = document.documentElement.style;
       for (var k in vars) {
         if (k.indexOf("--") === 0 && typeof vars[k] === "string") {

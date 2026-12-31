@@ -1,4 +1,7 @@
 // Completion in code blocks, as typed: only what fits where the caret is.
+// Where only a few names fit (rustPlace.ts: a `derive`, a `match`'s arms, a
+// literal's fields…; pythonPlace.ts: `except`, `@`, an annotation…;
+// juliaPlace.ts: `::`, `@`, a call's keywords…), those open at once, before a letter is typed.
 // The names the block writes (bare ones only those written bare, nearest the
 // caret first; right after a `.`, those written after that same object, most
 // written first; and only the object's own once the kernel or server knows
@@ -30,7 +33,7 @@ import {
   insertBracket, pickedCompletion, selectedCompletion, startCompletion,
 } from "@codemirror/autocomplete";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { type EditorState, Facet, StateField, type Text } from "@codemirror/state";
+import { type EditorState, Facet, StateField, type Text, Transaction } from "@codemirror/state";
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { rankedNames, scanText } from "../wasm/textWasm";
 import { BoundedMap } from "../boundedMap";
@@ -41,10 +44,14 @@ import { canonicalLanguage, isPython } from "../notebook/notebook";
 import { argumentsFromSignature, knownParameterValues } from "./argumentValues";
 import { BUILTINS } from "./builtins";
 import { blockFromFence, type CodeBlock, codeBlocks, fenceAt, languageOf, MAX_PARSED_BLOCK } from "./codeBlocks";
-import { cellMagic, magicAt } from "../notebook/cellMagic";
+import { cellMagic, isRustFile, magicAt, packageFiles } from "../notebook/cellMagic";
 import { ACCEPT_AGAIN_MS, matching, plainInsert, typedInFull, wordStartAt } from "./completionMatch";
 import { bracketsFit, withMatches } from "./completionKinds";
 import { codeKeywordAt, type Docs } from "./codeDocs";
+import { type JuliaPlace, juliaFits, juliaModules, juliaPlace } from "./juliaPlace";
+import { blanked as withoutStrings, FROM_IMPORT, IMPORT_NEXT, MODULE_HERE, moduleUses, type PythonPlace, pythonFits, pythonPlace } from "./pythonPlace";
+import { rArgument, rFits, rPackages, type RPlace, rPlace } from "./rPlace";
+import { derives, type RustPlace, rustPlace } from "./rustPlace";
 import { openParen, type Signature, type SignatureSource, splitParams, splitTop, takesArguments, withoutReceiver } from "./signatureLine";
 
 export interface CodeCompleter {
@@ -214,16 +221,10 @@ const CALLED: Record<"plain" | "access", Record<Dialect, RegExp>> = {
 };
 /** What comes before an attribute, method or column: `x.`, `df$`, `pkg::`. */
 const ACCESS: Record<Dialect, RegExp> = { python: /\.$/, r: /(\$|@|:::?)$/, rust: /(\.|::)$/, other: /\.$/ };
-/** Where a Python `from module import a, b as c, ` takes its next name. */
-const FROM_IMPORT = /^\s*from\s+\.*[\p{L}_][\p{L}\p{N}_.]*\s+import\s+\(?\s*(?:[\p{L}_][\p{L}\p{N}_]*(?:\s+as\s+[\p{L}_][\p{L}\p{N}_]*)?\s*,\s*)*$/u;
 /** After these a new name is being written: nothing to complete. */
 const NAMING = /\b(def|class|fn|struct|enum|trait|let|mut|mod|as)\s+$/;
 /** The same for Python's loop variables and a `lambda`'s parameters. */
 const PYTHON_NAMING = /\b(?:for\s+(?:\(?\s*\*?[\p{L}_][\p{L}\p{N}_]*\s*,\s*)*\(?|lambda\s+(?:\*{0,2}[\p{L}_][\p{L}\p{N}_]*\s*,\s*)*\*{0,2})$/u;
-/** Where an `import` or `from` line takes a module's name. */
-const MODULE_HERE = /^\s*(?:from\s+\.*|import\s+(?:[\p{L}_][\p{L}\p{N}_.]*(?:\s+as\s+[\p{L}_][\p{L}\p{N}_]*)?\s*,\s*)*)$/u;
-/** `from module `: only `import` comes next. */
-const IMPORT_NEXT = /^\s*from\s+(?:\.+|\.*[\p{L}_][\p{L}\p{N}_.]*)\s+$/u;
 /** Where a statement can start. */
 const STATEMENT_START = /(?:^|[:;]|\basync)\s*$/;
 /** Python's keywords that only start a statement. */
@@ -345,13 +346,26 @@ interface Word {
   /** Python's: where only a module, only `import`, or no statement's
    *  keyword fits; "any" elsewhere. */
   place: "module" | "import" | "inside" | "any";
+  /** Rust's: where only a few names fit, listed before a letter is typed. */
+  rust: RustPlace | null;
+  /** The same for Python's. */
+  python: PythonPlace | null;
+  /** The same for Julia's. */
+  julia: JuliaPlace | null;
+  /** The same for R's. */
+  r: RPlace | null;
 }
 
-/** The part understood by a kernel or language server, in document coordinates. */
-function codeBody(state: EditorState, text: { from: number; to: number }, language: string) {
+/** The part around `pos` understood by a kernel or language server, in document coordinates. */
+function codeBody(state: EditorState, text: { from: number; to: number }, language: string, pos: number) {
   if (!language || text.to - text.from > MAX_PARSED_BLOCK) return null;
   const header = magicAt((a, b) => state.sliceDoc(a, b), text.from, text.to, isPython(language));
   if (header?.foreign) return null;
+  if (header?.packageName !== undefined) {
+    const at = pos - text.from;
+    const file = packageFiles(state.sliceDoc(text.from, text.to), header.body).find((f) => at >= f.start && at <= f.end);
+    return file && isRustFile(file) ? { from: text.from + file.start, to: text.from + file.end } : null;
+  }
   return header ? { from: text.from + header.body, to: text.to } : text;
 }
 
@@ -366,14 +380,15 @@ function wordAt(state: EditorState, pos: number): Word | null {
   const node = fence?.getChild("CodeText");
   if (!fence || !node || pos < node.from || pos > node.to) return null;
   const language = languageOf(fence, (a, b) => state.sliceDoc(a, b));
-  const text = codeBody(state, node, language);
+  const text = codeBody(state, node, language, pos);
   if (!text || pos < text.from || text.from === text.to) return null;
   const dialect = dialectOf(language);
   const line = state.doc.lineAt(pos);
   const before = state.sliceDoc(Math.max(line.from, text.from), pos);
   const code = state.sliceDoc(text.from, text.to);
-  const word = (token: string, access: boolean, key: boolean, call: Call | null = null, quote = false, place: Word["place"] = "any"): Word => ({
-    language, dialect, code, codeFrom: text.from, fenceFrom: fence.from, token, start: pos - token.length - text.from, access, key, call, quote, place,
+  const word = (token: string, at: Partial<Word>): Word => ({
+    language, dialect, code, codeFrom: text.from, fenceFrom: fence.from, token, start: pos - token.length - text.from,
+    access: false, key: false, call: null, quote: false, place: "any", rust: null, python: null, julia: null, r: null, ...at,
   });
   const callHere = (at: number) => {
     if (dialect !== "python") return null;
@@ -390,12 +405,18 @@ function wordAt(state: EditorState, pos: number): Word | null {
       // A dict's key: this very string opens right after the `[`.
       const m = dialect === "python" ? SUBSCRIPT_KEY.exec(before) : null;
       const key = m && n.from === pos - m[3].length - 1 && assigns(codeOnly(state, text.from, text.to), m[1]);
-      if (key) return word(m[3], true, true);
+      if (key) return word(m[3], { access: true, key: true });
       // An argument's plain string, opened with its quote: `how="in`.
       const typed = state.sliceDoc(n.from + 1, pos);
-      if (n.name !== "String" || !/^["']$/.test(state.sliceDoc(n.from, n.from + 1)) || /["'\\\n]/.test(typed)) return null;
+      if (!/^["']$/.test(state.sliceDoc(n.from, n.from + 1)) || /["'\\\n]/.test(typed)) return null;
+      if (dialect === "r") {
+        const r = rPlace(state.sliceDoc(text.from, n.from));
+        if (r?.kind === "package") return word(typed, { quote: true, place: "module", r });
+        return r?.kind === "value" ? word(typed, { quote: true, r }) : null;
+      }
+      if (n.name !== "String") return null;
       const call = callHere(n.from);
-      return call && (call.keyword || call.index !== null) ? word(typed, false, false, call, true) : null;
+      return call && (call.keyword || call.index !== null) ? word(typed, { call, quote: true }) : null;
     }
     if (INTERPOLATION.test(n.name)) break;
   }
@@ -425,8 +446,21 @@ function wordAt(state: EditorState, pos: number): Word | null {
     if (PYTHON_NAMING.test(lead) || namingParameter(state, text.from, pos - token.length)) return null;
     place = MODULE_HERE.test(lead) ? "module" : IMPORT_NEXT.test(lead) ? "import" : STATEMENT_START.test(lead) ? "any" : "inside";
   }
-  return word(token, access, false, access ? null : callHere(pos - token.length), false, place);
+  if (access) return word(token, { access });
+  const above = code.slice(0, pos - token.length - text.from);
+  const rust = dialect === "rust" ? rustPlace(above, code.slice(pos - text.from, pos - text.from + 200)) : null;
+  const python = dialect === "python" ? pythonPlace(above) : null;
+  const julia = canonicalLanguage(language) === "julia" ? juliaPlace(above) : null;
+  const r = dialect === "r" ? rPlace(above) : null;
+  if (julia?.kind === "module" || r?.kind === "package") place = "module";
+  return word(token, { call: callHere(pos - token.length), place, rust, python, julia, r });
 }
+
+/** Whether what fits at `w` is read from the note's code alone. */
+const readable = (w: Word) => !!w.python || ((!!w.julia || !!w.r) && (w.place !== "module" || w.quote));
+
+/** Whether only a few names fit at `w`: its list opens before a letter is typed. */
+const fewFit = (w: Word) => !!w.rust || !!w.python || !!w.julia || !!w.r || w.place === "module" || w.place === "import";
 
 /** Whether `at` is where a `def`'s brackets take a parameter's name (not
  *  its annotation or default). */
@@ -851,6 +885,14 @@ export interface KernelNames {
   variables: Set<string> | null;
   /** Those of `names` hardly ever written (an operator's method). */
   minor?: ReadonlySet<string>;
+  /** Those of `names` that may go here but aren't what's wanted: only once a letter is typed. */
+  waits?: ReadonlySet<string>;
+  /** Where few names fit: those that do, with their icons' kinds. */
+  kinds?: ReadonlyMap<string, string>;
+  /** The arguments R's call here takes, by name. */
+  takes?: readonly string[];
+  /** Nothing but `names` can go here. */
+  only?: boolean;
   /** Types that need an import first, by name, and their paths. */
   imports?: ReadonlyMap<string, string>;
 }
@@ -881,7 +923,7 @@ class Ask<T> {
       void this.answer.then((late) => {
         if (!late || !this.some(late)) return;
         const now = wordAt(view.state, view.state.selection.main.head);
-        if (now && still(now)) startCompletion(view);
+        if (now && still(now)) view.plugin(completing)?.open();
       });
     }
     return found ?? null;
@@ -912,11 +954,23 @@ class Completing {
   sigTakes = new BoundedMap<string, AskedArguments>(100);
   /** The last language server request. */
   served: AskedNames | null = null;
+  /** The document a list was last opened for by itself, not by Tab. */
+  opened: Text | null = null;
   constructor(readonly view: EditorView) {}
+  open() {
+    this.opened = this.view.state.doc;
+    startCompletion(this.view);
+  }
   update(u: ViewUpdate) {
     for (const tr of u.transactions) {
       const taken = tr.annotation(pickedCompletion);
       if (taken) remember(taken);
+    }
+    // A name taken (`derive`) or a new line (in a `match`) may open a list of its own.
+    if (u.docChanged && u.transactions.some((tr) => tr.annotation(pickedCompletion) || tr.annotation(Transaction.userEvent) === "input")) {
+      const w = u.state.facet(codeCompleter)?.enabled() ? wordAt(u.state, u.state.selection.main.head) : null;
+      if (w && !w.token && (fewFit(w) || w.access || w.call)) queueMicrotask(() => this.open());
+      return;
     }
     if (!u.transactions.some((tr) => tr.isUserEvent("input.type")) || completionStatus(u.state) === "active") return;
     const c = u.state.facet(codeCompleter);
@@ -925,24 +979,26 @@ class Completing {
     if (w.call) void resolveArguments(c, w, u.state, this.view);
     // A value's list opens by itself, as `how=` or its quote is typed. That
     // asks as Tab does (`explicit`): no source may list more for it.
-    if (w.quote || (w.call?.keyword && !w.token)) {
-      queueMicrotask(() => startCompletion(this.view));
+    if (w.quote || (w.call && !w.token) || (readable(w) && w.token.length < 2)) {
+      queueMicrotask(() => this.open());
+      // All of R's names join at the second letter: asked for at the first.
+      if (w.r && w.token && !w.quote) void fromKernel(c, w, this.view);
       return;
     }
     this.warm(c, w.language);
     // The kernel and the server are asked at the first letter (the kernel
     // with it, the server too): the list at the second finds their answers in.
-    if (!w.access && w.token.length < 2) {
+    if (!w.access && !fewFit(w) && w.token.length < 2) {
       if (w.token) {
         void fromKernel(c, w, this.view);
         void fromServer(c, w, u.state, this.view);
       }
       return;
     }
-    void fromKernel(c, w, this.view);
+    if (!fewFit(w) || w.token || w.julia || w.r) void fromKernel(c, w, this.view);
     void fromServer(c, w, u.state, this.view);
     // Not within the update: it dispatches.
-    queueMicrotask(() => startCompletion(this.view));
+    queueMicrotask(() => this.open());
   }
   warm(c: CodeCompleter, language: string) {
     const known = this.warming.get(language);
@@ -1038,9 +1094,12 @@ function unquoted(value: string): string {
   return value;
 }
 
+/** What a call's lists are made from. */
+type AtCall = Pick<Word, "call" | "quote" | "code" | "start">;
+
 /** The values `w`'s parameter allows: in its quotes, the strings' text;
  *  else each as code, matched by its text. */
-function valueOptions(args: readonly KernelArgument[] | null, w: Word): Completion[] {
+function valueOptions(args: readonly KernelArgument[] | null, w: AtCall): Completion[] {
   if (!w.call) return [];
   const param = args ? parameterOf(args, w.call) : undefined;
   const name = w.call.keyword ?? param?.name;
@@ -1067,12 +1126,16 @@ function valueOptions(args: readonly KernelArgument[] | null, w: Word): Completi
 
 /** The keywords `w`'s call may still be given, `how=`, in their order; the
  *  list opens again on one whose values are known. */
-function keywordOptions(args: readonly KernelArgument[], w: Word): Completion[] {
+function keywordOptions(args: readonly KernelArgument[], w: AtCall): Completion[] {
   const call = w.call;
   if (!call || call.keyword || w.quote) return [];
   const allParams = args.map((a) => a.name);
+  // Those already given by their place.
+  const before = splitTop(withoutStrings(w.code.slice(call.open + 1, w.start))).slice(0, -1);
+  const named = before.findIndex((part) => KEYWORD_GIVEN.test(part) || part.trim().startsWith("*"));
+  const placed = new Set(args.filter((a) => a.kind === "positional" || a.kind === "either").slice(0, named < 0 ? before.length : named));
   return args
-    .filter((a) => (a.kind === "either" || a.kind === "keyword") && !call.given.has(a.name))
+    .filter((a) => (a.kind === "either" || a.kind === "keyword") && !call.given.has(a.name) && !placed.has(a))
     .map((a): Completion => {
       const hasValues =
         a.values.length > 0
@@ -1095,6 +1158,45 @@ function keywordOptions(args: readonly KernelArgument[], w: Word): Completion[] 
     });
 }
 
+/** Whether `w`'s call, with nothing typed, may as well take a keyword: no
+ *  argument must come first by its place, nor may any number (`print`). */
+function wantsKeyword(args: readonly KernelArgument[], w: AtCall): boolean {
+  const { call } = w;
+  if (!call || w.code[w.start - 1] === ",") return false;
+  if (call.index === null) return true;
+  const placed = args.filter((a) => a.kind === "positional" || a.kind === "either");
+  if (args.some((a) => a.kind === "varargs") && call.index >= placed.length) return false;
+  const next = placed[call.index];
+  return !next || (call.index > 0 && next.default !== null);
+}
+
+/** What a Python file's `call`, written up to the end of `code`, takes there
+ *  with nothing typed: its parameter's values, then the keywords left. */
+export function argumentOptions(params: readonly string[], call: Call, code: string): Completion[] {
+  const args = argumentsFromSignature([...params]);
+  const w: AtCall = { call, quote: false, code, start: code.length };
+  if (code.endsWith(",")) return [];
+  return [...valueOptions(args, w), ...(wantsKeyword(args, w) ? keywordOptions(args, w) : [])];
+}
+
+/** What fits `w`, in one of Python's, Julia's or R's places, from the note's
+ *  code; null for an R function only its kernel may know. */
+function readOptions(state: EditorState, w: Word): Completion[] | null {
+  // The half-typed word is no name the note uses.
+  const here = w.julia || w.r ? w.code.slice(0, w.start) + w.code.slice(w.start + w.token.length) : w.code;
+  const code = [...runningBlocks(state, w.fenceFrom, w).map((b) => b.code), here].join("\n");
+  const called = w.python?.kind === "raise" || w.julia?.kind === "throw" || w.r?.kind === "verb" || w.r?.kind === "layer";
+  const fits = w.r ? rFits(w.r, code, !!w.token) : w.julia ? juliaFits(w.julia, code) : pythonFits(w.python!, code);
+  if (!fits) return null;
+  return fits.filter((fit) => !w.quote || fit.apply || w.place === "module").map((fit) => {
+    const option: Completion = called ? { ...fit, apply: withBrackets(fit.label, true, w.dialect === "other" ? w.language : w.dialect) } : { ...fit };
+    // In its quotes already.
+    if (w.quote) delete option.apply;
+    offered.set(option, { language: "" });
+    return option;
+  });
+}
+
 /** The language and the code before the word: a kernel's answer stands while they do. */
 const keyOf = (w: Word) => `${w.language}\n${w.code.slice(0, w.start)}`;
 
@@ -1108,8 +1210,12 @@ async function kernelNames(c: CodeCompleter, w: Word, token: string): Promise<Ke
   if (!reply || reply.from > w.start) return { names: [], calls, variables: null };
   const repeated = head.slice(reply.from, w.start);
   const names: string[] = [];
+  let takes: string[] | undefined;
   const variables = reply.variables && new Set<string>();
   for (const [i, m] of reply.matches.entries()) {
+    // R's arguments, `na.rm = `, in their order; its `...` as such.
+    const argument = w.dialect === "r" ? /^([\w.]+) = $|^`(\.\.\.)`$/.exec(m) : null;
+    if (argument) (takes ??= []).push(argument[1] ?? argument[2]!);
     if (!m.startsWith(repeated) || (w.key ? !reply.keys[i] : /\s/.test(m))) continue;
     const name = m.slice(repeated.length);
     names.push(name);
@@ -1117,7 +1223,7 @@ async function kernelNames(c: CodeCompleter, w: Word, token: string): Promise<Ke
     if (call !== null && call !== undefined) calls.set(name, call);
     if (reply.variables?.[i]) variables?.add(name);
   }
-  return { names: names.sort(byName), calls, variables };
+  return { names: names.sort(byName), calls, variables, takes };
 }
 
 /** `make`'s names for `w` (given the word to ask with), asked once per
@@ -1131,7 +1237,7 @@ function askOnce(slot: "asked" | "served", w: Word, view: EditorView | undefined
   let a = own?.[slot];
   // An answer of none (no kernel, or a busy one) isn't kept for a longer word.
   if (!a || a.key !== key || !w.token.startsWith(a.token) || !a.ask.stands || (a.ask.found === null && a.token !== token)) {
-    a = { key, token, ask: new Ask(make(token), (found) => found.names.length > 0) };
+    a = { key, token, ask: new Ask(make(token), (found) => found.names.length > 0 || !!found.takes?.length) };
     if (own) own[slot] = a;
   }
   const { ask } = a;
@@ -1387,6 +1493,8 @@ interface Offer {
   minor?: boolean;
   /** Brings an import: from the third letter, and last. */
   importing?: boolean;
+  /** Not what's wanted here: only once a letter is typed. */
+  waits?: boolean;
 }
 
 /** The options code completion made (Tab takes them at once). */
@@ -1451,6 +1559,9 @@ function calledIn(code: string, w: Word): Map<string, boolean> {
   return found;
 }
 
+/** Modules hardly ever imported by hand: only once a letter is typed. */
+const UNWANTED_MODULE = /^(?:builtins|Main|Core)$|_jll$/;
+
 /** The list for `w`, best first: its block's names, the kernel's, the
  *  server's, then the language's own words, each once, a function with its
  *  brackets. After a `.` the block's names may be any object's: only those
@@ -1465,6 +1576,7 @@ function pool(
   code: string,
   called?: Calls,
   usage?: ReadonlyMap<string, number>,
+  fits: readonly string[] = [],
 ): Completion[] {
   // rust-analyzer knows the block's scope, and which keywords fit: once it
   // answers, the words kept here and the kernel's (other cells') are noise.
@@ -1475,14 +1587,47 @@ function pool(
   // After `import` or `from`: the modules the kernel and server find, alone.
   const language = w.dialect === "other" ? w.language : w.dialect;
   if (w.place === "module" || w.place === "import") {
-    const names = w.place === "import" ? ["import"] : new Set([...(kernel?.names ?? []), ...(server?.names ?? [])]);
+    let names = w.place === "import" ? ["import"] : [...new Set([...fits, ...(kernel?.names ?? []), ...(server?.names ?? [])])];
+    if (w.place === "module" && usage) {
+      // Those the note imports most.
+      const uses = (name: string) => usage.get(name) ?? 0;
+      names = names.filter((name) => w.token || !UNWANTED_MODULE.test(name)).sort((a, b) => uses(b) - uses(a));
+    }
     for (const name of names) {
-      const option: Completion = { label: name, type: w.place === "import" ? "keyword" : "namespace" };
+      const option: Completion = w.place === "import" ? { label: name, type: "keyword", apply: "import " } : { label: name, type: "namespace" };
       offered.set(option, { language });
       out.push(option);
     }
     return out;
   }
+  if (w.julia?.kind === "macro") {
+    return [...new Set([...fits, ...(kernel?.names ?? [])])].map((name) => {
+      const option: Completion = { label: name, type: "function" };
+      offered.set(option, { language: "" });
+      return option;
+    });
+  }
+  if (w.rust?.kind === "derive") {
+    const can = derives(w.rust.given, server?.names);
+    // Those the note's blocks derive most come first.
+    const uses = (name: string) => usage?.get(name) ?? 0;
+    return [...can].sort(([a], [b]) => uses(b) - uses(a)).map(([name, apply]) => {
+      const option: Completion = { label: name, type: "class", apply };
+      offered.set(option, { language: "" });
+      return option;
+    });
+  }
+  if (server?.only) {
+    return server.names.map((name) => {
+      const args = server.calls.get(name);
+      const type = server.kinds?.get(name);
+      const option: Completion = args === undefined ? { label: name, type } : { label: name, type, apply: withBrackets(name, args, language) };
+      offered.set(option, { language: "" });
+      return option;
+    });
+  }
+  // Nothing typed, and the server hasn't said what fits.
+  if (w.rust && !w.token && !server) return out;
   const serverNames = server && new Set(server.names);
   const q = w.token ? w.token.toLowerCase() : "";
   const hidePrivate = !!q && w.dialect !== "r" && !w.key && !w.token.startsWith("_");
@@ -1509,13 +1654,15 @@ function pool(
         const open = name === "vec!" ? "[" : "(";
         plainInsert.set(option, (state, pos) => state.sliceDoc(pos, pos + 1) === open || !bracketsFit(state, pos, language));
       }
-      offered.set(option, { language, inBlock: own.has(name), minor: server?.minor?.has(name) });
+      offered.set(option, { language, inBlock: own.has(name), minor: server?.minor?.has(name), waits: !!w.rust && !server?.kinds?.has(name) });
       out.push(option);
     }
   };
   // A macro is written without its `!` here: the server's name has it.
   const named = scoped ? written.map((name) => (!serverNames!.has(name) && serverNames!.has(name + "!") ? name + "!" : name)) : written;
   const own = new Set(named);
+  // What fits one of Python's or Julia's places leads.
+  add(fits);
   if (w.access && (kernel?.names.length || serverNames?.size)) {
     const kernelNames = kernel && new Set(kernel.names);
     add(written.filter((name) => kernelNames?.has(name) || serverNames?.has(name)));
@@ -1567,7 +1714,7 @@ function chosen(options: readonly Completion[], typed: string, w: Word, state: E
   // Python's and Rust's private names wait for a `_`.
   const hides = w.dialect !== "r" && !w.key && !typed.startsWith("_");
   const shown = options.filter((o) =>
-    !(hides && o.label.startsWith("_")) && !(!typed && offered.get(o)?.minor) && !(offered.get(o)?.importing && (typed.length < 3 || !o.label.startsWith(typed))));
+    !(hides && o.label.startsWith("_")) && !(!typed && (offered.get(o)?.minor || offered.get(o)?.waits)) && !(offered.get(o)?.importing && (typed.length < 3 || !o.label.startsWith(typed))));
   let found = matching(shown, typed, 0, startsAWord);
   // Two letters are inside too many names: those starting so are enough,
   // but for the block's own.
@@ -1597,7 +1744,7 @@ function chosenAll(
   const matchedValues = typed ? matching(values, typed) : values;
   const own = [...matchedValues, ...matching(keywords, typed)];
   const seen = new Set(own.map((o) => o.label));
-  const includeNames = typed.length >= 2 || (typed && !own.length) || w.access || w.key;
+  const includeNames = fewFit(w) || typed.length >= 2 || (typed && !own.length) || w.access || w.key;
   const rest = includeNames ? (chosen(names, typed, w, state, pos) ?? []) : [];
   const found = [...own, ...rest.filter((o) => !seen.has(o.label))];
   return found.length && !done(found, typed, state, pos) ? found : null;
@@ -1634,6 +1781,7 @@ const LINE_MAGICS =
   + "unalias unload_ext who who_ls whos xdel xmode";
 const magicOptions = (prefix: string, names: string) => names.split(" ").map((name): Completion => ({ label: prefix + name, type: "keyword" }));
 const SHARED = magicOptions("%%", "error writefile");
+const RUST = magicOptions("%%", "error package writefile");
 const CELL = magicOptions("%%", CELL_MAGICS);
 const LINE = magicOptions("%", LINE_MAGICS);
 const MAGICS = { cell: CELL, line: LINE, both: [...CELL, ...LINE] };
@@ -1685,7 +1833,7 @@ function magicsAt(state: EditorState, pos: number): { from: number; typed: strin
   }
   const cell = chained || typed.startsWith("%%");
   if ((cell || !python) && !first) return null;
-  const options = matching(!python ? SHARED : !first ? MAGICS.line : cell ? MAGICS.cell : MAGICS.both, typed);
+  const options = matching(!python ? (dialectOf(language) === "rust" ? RUST : SHARED) : !first ? MAGICS.line : cell ? MAGICS.cell : MAGICS.both, typed);
   return options.length && !typedInFull(options, typed) ? { from: pos - typed.length, typed, options } : null;
 }
 
@@ -1700,24 +1848,60 @@ function magicResult(state: EditorState, pos: number): CompletionResult | null {
   return withMatches({ from: found.from, options: found.options, filter: false, update }, found.typed);
 }
 
+const FILE_LINE_TYPED = /^[ \t]*(--?(?: +[\w./-]*)?)$/;
+
+/** The `-- lib.rs --` lines a `%%package` cell may want next, as one is
+ *  typed: the modules it declares and has no file for, then the usual files. */
+function packageFileResult(state: EditorState, pos: number): CompletionResult | null {
+  const line = state.doc.lineAt(pos);
+  if (pos !== line.to) return null;
+  const typed = FILE_LINE_TYPED.exec(state.sliceDoc(line.from, pos))?.[1];
+  if (!typed) return null;
+  const fence = fenceAt(state, pos);
+  const text = fence?.getChild("CodeText");
+  if (!fence || !text || line.from <= text.from || pos > text.to) return null;
+  const code = state.sliceDoc(text.from, text.to);
+  const header = cellMagic(code);
+  if (header?.packageName === undefined || line.from - text.from < header.body) return null;
+  const files = packageFiles(code, header.body);
+  const has = new Set(files.map((f) => f.path.replace(/^src\//, "")));
+  const modules = files.filter(isRustFile).flatMap((f) =>
+    [...code.slice(f.start, f.end).matchAll(/^[ \t]*(?:pub(?:\([^)]*\))? +)?mod +(\w+) *;/gm)].map((m) => {
+      const parent = f.path.replace(/^src\//, "").replace(/\.rs$/, "").replace(/\/mod$/, "");
+      return parent && !/^(?:lib|main)$|^bin\//.test(parent) ? `${parent}/${m[1]}` : m[1];
+    }));
+  const wanted = [...modules.filter((m) => !has.has(`${m}/mod.rs`)).map((m) => `${m}.rs`), "lib.rs", "main.rs", "Cargo.toml"];
+  const name = typed.replace(/^--? */, "");
+  const options = [...new Set(wanted)]
+    .filter((path) => !has.has(path) && path.startsWith(name))
+    .map((path): Completion => ({ label: `-- ${path} --`, type: "keyword" }));
+  return options.length ? { from: pos - typed.length, options, filter: false } : null;
+}
+
 export const codeCompletionSource: CompletionSource = async (cx: CompletionContext) => {
   const c = cx.state.facet(codeCompleter);
   if (!c?.enabled()) return null;
   const magics = magicResult(cx.state, cx.pos);
   if (magics) return magics;
+  const files = packageFileResult(cx.state, cx.pos);
+  if (files) return files;
   const w = wordAt(cx.state, cx.pos);
-  const value = !!w && (w.quote || !!w.call?.keyword);
-  if (!w || (!cx.explicit && !w.access && !value && w.token.length < 2)) return null;
+  const value = !!w && (w.quote || !!w.call?.keyword || (!!w.call && !w.token));
+  if (!w || (!cx.explicit && !w.access && !fewFit(w) && !value && w.token.length < 2)) return null;
+  // Opened by itself, not by Tab.
+  const unasked = !cx.explicit || cx.view?.plugin(completing)?.opened === cx.state.doc;
+  const fits = w.python || w.julia || w.r ? readOptions(cx.state, w) : [];
+  if (readable(w) && w.token.length < 2) return earlyList(fits ?? takenByR(await fromKernel(c, w, cx.view), w, unasked), w, cx);
   const takes = w.call ? resolveArguments(c, w, cx.state, cx.view) : null;
   const code = codeOnly(cx.state, w.codeFrom, w.codeFrom + w.code.length);
-  const named = !w.quote && (w.access || w.token.length >= 2 || (cx.explicit && !!w.token));
+  const named = !w.quote && (w.access || fewFit(w) || w.token.length >= 2 || (cx.explicit && !!w.token));
   const { written, own, calls } = w.key || !named ? { written: [], own: null, calls: undefined } : writtenNames(code, w);
   // The note's own functions (not an attribute's): read while the kernel and server answer.
   const defs = named && !w.access && w.dialect === "python" ? definitionsFor(cx.state, w.fenceFrom) : NO_DEFS;
   // Ask `orchid-cells` in parallel with the kernel/server when filtering variables may be needed.
   const mayFilter = named && !w.access && w.place !== "module" && !!c.analyze;
   const [answer, args, served, theirs] = await Promise.all([
-    named ? fromKernel(c, w, cx.view) : null,
+    named && w.place !== "import" && (!fewFit(w) || w.token || w.julia || w.r) ? fromKernel(c, w, cx.view) : null,
     takes,
     named ? fromServer(c, w, cx.state, cx.view) : null,
     mayFilter ? analyzedElsewhere(c, cx.state, w) : null,
@@ -1727,11 +1911,13 @@ export const codeCompletionSource: CompletionSource = async (cx: CompletionConte
   const ownSet = own ?? new Set(Array.from(namesIn(code, w), ([name]) => name));
   const empty = new Set<string>();
   // A module may share its name with another block's variable.
-  const strip = (found: KernelNames | null) => (found?.names.length && !w.access && w.place !== "module" ? withoutOtherBlocks(found, ownSet, theirs ?? empty) : found);
+  const strip = (found: KernelNames | null) => (found?.names.length && !found.only && !w.access && w.place !== "module" ? withoutOtherBlocks(found, ownSet, theirs ?? empty) : found);
   const [kernel, server] = [strip(answer), strip(served)];
-  const values = valueOptions(args, w);
-  const keywords = args ? keywordOptions(args, w) : [];
-  const names = named ? withoutBareKeywords(pool(written, kernel, w, server, definedIn(code), defs, code, calls, w.dialect === "rust" ? rustUsage(runningBlocks(cx.state, w.fenceFrom, w)) : undefined), keywords, kernel, server, defs) : [];
+  // R's arguments and values aren't names, so they lead by themselves.
+  const apart = !!w.r && readable(w);
+  const values = apart ? (fits ?? takenByR(answer, w, false)) : valueOptions(args, w);
+  const keywords = args && (w.token || !unasked || wantsKeyword(args, w)) ? keywordOptions(args, w) : [];
+  const names = named ? withoutBareKeywords(pool(written, kernel, w, server, definedIn(code), defs, code, calls, usageFor(cx.state, w), apart ? [] : fits?.map((o) => o.label)), keywords, kernel, server, defs) : [];
   const options = chosenAll(values, keywords, names, w.token, w, cx.state, cx.pos);
   if (!options) return null;
   const from = w.codeFrom + w.start;
@@ -1739,6 +1925,8 @@ export const codeCompletionSource: CompletionSource = async (cx: CompletionConte
   const update = (current: CompletionResult, at: number, _to: number, ucx: CompletionContext): CompletionResult | null => {
     const now = wordAt(ucx.state, ucx.pos);
     if (!now || now.quote !== w.quote) return null;
+    // Opened early, without the kernel: by the second letter it has its say.
+    if (w.place === "module" && w.token.length < 2 && now.token.length >= 2) return null;
     if (!w.token && !now.token && w.call?.keyword && now.call?.keyword === w.call.keyword && now.codeFrom + now.start >= from) {
       const all = chosenAll(values, keywords, names, "", w, ucx.state, ucx.pos);
       return all && withMatches({ ...current, from: now.codeFrom + now.start, options: all }, "");
@@ -1749,6 +1937,45 @@ export const codeCompletionSource: CompletionSource = async (cx: CompletionConte
   };
   return withMatches({ from, options, filter: false, update }, w.token);
 };
+
+/** How often the note's earlier blocks write Rust's names, or import Python's modules. */
+const usageFor = (state: EditorState, w: Word): ReadonlyMap<string, number> | undefined =>
+  w.dialect === "rust"
+    ? rustUsage(runningBlocks(state, w.fenceFrom, w))
+    : w.place === "module"
+      ? (w.r ? rPackages : w.julia ? juliaModules : moduleUses)(runningBlocks(state, w.fenceFrom, w).map((b) => b.code).join("\n"))
+      : undefined;
+
+/** The arguments left to `w`'s call that R's kernel says it takes. Opened by
+ *  itself, none where any number may come by place. */
+function takenByR(found: KernelNames | null, w: Word, unasked: boolean): Completion[] {
+  const at = w.r;
+  if (at?.kind !== "argument" || !found?.takes || (unasked && !w.token && !at.given.length && found.takes.includes("..."))) return [];
+  const left = found.takes.filter((name) => name !== "..." && !at.given.includes(name));
+  return left.slice(at.placed).map((name) => {
+    const option: Completion = { ...rArgument(name) };
+    offered.set(option, { language: "" });
+    return option;
+  });
+}
+
+/** `options`, what fits `w`, until its second letter: then all names join. */
+function earlyList(options: Completion[], w: Word, cx: CompletionContext): CompletionResult | null {
+  const from = w.codeFrom + w.start;
+  const pick = (typed: string, state: EditorState, pos: number) => {
+    const found = matching(options, typed, 0, startsAWord);
+    return found.length && !done(found, typed, state, pos) ? found : null;
+  };
+  const found = pick(w.token, cx.state, cx.pos);
+  if (!found) return null;
+  const update = (current: CompletionResult, at: number, _to: number, ucx: CompletionContext): CompletionResult | null => {
+    const now = wordAt(ucx.state, ucx.pos);
+    if (!now || !readable(now) || at !== from || now.codeFrom + now.start !== from || now.token.length >= 2) return null;
+    const narrowed = pick(now.token, ucx.state, ucx.pos);
+    return narrowed && withMatches({ ...current, options: narrowed }, now.token);
+  };
+  return withMatches({ from, options: found, filter: false, update }, w.token);
+}
 
 /** Put `option`, code completion's, in place of the word being typed. */
 function take(view: EditorView, option: Completion, w: Word) {
@@ -1777,7 +2004,11 @@ export function tabComplete(view: EditorView): boolean {
   const c = view.state.facet(codeCompleter);
   if (!c?.enabled() || !main.empty) return false;
   const w = wordAt(view.state, main.head);
-  if (!w || (!w.token && !w.access && !w.call)) return false;
+  if (!w || (!w.token && !w.access && !w.call && !fewFit(w))) return false;
+  // Nothing to list there: Tab indents.
+  if (!w.token && !w.call && readable(w) && readOptions(view.state, w)?.length === 0) return false;
+  const own = view.plugin(completing);
+  if (own) own.opened = null;
   startCompletion(view);
   return true;
 }
@@ -1795,7 +2026,7 @@ function codeAt(state: EditorState, pos: number) {
   const node = fence?.getChild("CodeText");
   if (!fence || !node || pos < node.from || pos >= node.to) return null;
   const language = languageOf(fence, (a, b) => state.sliceDoc(a, b));
-  const body = codeBody(state, node, language);
+  const body = codeBody(state, node, language, pos);
   return body && pos >= body.from ? { fence, language, from: body.from, code: state.sliceDoc(body.from, body.to) } : null;
 }
 

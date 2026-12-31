@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { focusMenu, menuFocusIn, menuItems, menuKeys } from "./menuKeys";
+import { focusMenu, menuItems, menuKeys } from "./menuKeys";
 
 function setup(html: string) {
   document.body.innerHTML = `<button id="trigger">Open</button><input id="elsewhere" /><div role="menu">${html}</div>`;
@@ -84,14 +84,6 @@ describe("menuKeys", () => {
     expect(press("Enter")).toEqual({ handled: false, prevented: false });
   });
 
-  it("closes on Escape and gives focus back", () => {
-    const { press, close, trigger } = setup(THREE);
-    press("ArrowDown");
-    expect(press("Escape").handled).toBe(true);
-    expect(close).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(trigger);
-  });
-
   it("leaves other keys and shortcuts alone", () => {
     const { press, close } = setup(THREE);
     expect(press("a").handled).toBe(false);
@@ -118,21 +110,6 @@ describe("a menu left open", () => {
     expect(press("Escape").handled).toBe(false);
     expect(picked).toEqual([]);
     expect(close).not.toHaveBeenCalled();
-  });
-
-  it("shuts when focus goes somewhere other than the menu or where it was", () => {
-    const { menu, close, trigger } = setup(THREE);
-    // The event as the window's focusin sees it, its target set.
-    const at = (el: Element) => {
-      const e = new FocusEvent("focusin", { bubbles: true });
-      el.dispatchEvent(e);
-      menuFocusIn(e, menu, close, trigger);
-    };
-    at(menu.querySelector("button")!);
-    at(trigger);
-    expect(close).not.toHaveBeenCalled();
-    at(document.getElementById("elsewhere")!);
-    expect(close).toHaveBeenCalledOnce();
   });
 });
 

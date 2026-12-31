@@ -29,7 +29,7 @@ test("Change text font previews each font as the arrows move; Enter keeps it, Es
   await expect.poll(() => fileFont(page)).toBe(DEFAULT_TEXT_FONT);
 
   const picker = await openPicker(page, "text");
-  await expect(picker.getByRole("option")).toHaveText(["System", "Avenir Next", "Atkinson Hyperlegible", "Computer Modern", "Source Serif", "Literata", "iA Writer Quattro", "Anthropic Sans", "Anthropic Serif", "Inter", "JetBrains Mono"]);
+  await expect(picker.getByRole("option")).toHaveText(["System", "Avenir Next", "Atkinson Hyperlegible", "Computer Modern", "Source Serif", "Literata", "New York", "Charter", "Courier Prime", "iA Writer Quattro", "Anthropic Sans", "Anthropic Serif", "Inter", "JetBrains Mono"]);
   await page.keyboard.press(NEXT);
   await expect.poll(() => fileFont(page)).toBe(nextFont);
   await page.keyboard.press("Escape");
@@ -64,7 +64,7 @@ test("Change code font offers monospaced fonts and sets code blocks' font", asyn
   await openNote(page, "Code");
   await expect.poll(() => codeFont(page)).toBe(DEFAULT_CODE_FONT);
   const picker = await openPicker(page, "code");
-  await expect(picker.getByRole("option")).toHaveText(["System", "JetBrains Mono", "Fira Code", "Source Code Pro", "IBM Plex Mono", "iA Writer Mono", "SF Mono", "Computer Modern Typewriter"]);
+  await expect(picker.getByRole("option")).toHaveText(["System", "JetBrains Mono", "Fira Code", "Source Code Pro", "IBM Plex Mono", "iA Writer Mono", "SF Mono", "Courier Prime", "Computer Modern Typewriter"]);
   await picker.getByRole("option", { name: "Fira Code" }).click();
   await expect(picker).toBeHidden();
   const block = page.locator(".cm-codeblock").first();
@@ -94,11 +94,11 @@ async function expectLoaded(page: Page, which: "text" | "code", faces: string[])
 }
 
 test("every bundled code font loads", async ({ page }) => {
-  await expectLoaded(page, "code", ["JetBrains Mono Variable", "Fira Code Variable", "Source Code Pro Variable", "IBM Plex Mono", "iA Writer Mono"]);
+  await expectLoaded(page, "code", ["JetBrains Mono Variable", "Fira Code Variable", "Source Code Pro Variable", "IBM Plex Mono", "iA Writer Mono", "Courier Prime"]);
 });
 
 test("every bundled font loads, upright and italic", async ({ page }) => {
-  const families = ["Atkinson Hyperlegible Next Variable", "CMU Serif", "Source Serif 4 Variable", "Literata Variable", "iA Writer Quattro", "Inter Variable"];
+  const families = ["Atkinson Hyperlegible Next Variable", "CMU Serif", "Source Serif 4 Variable", "Literata Variable", "Courier Prime", "iA Writer Quattro", "Inter Variable"];
   await expectLoaded(page, "text", families.flatMap((f) => [f, `italic ${f}`]));
 });
 

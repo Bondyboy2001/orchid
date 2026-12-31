@@ -116,14 +116,14 @@ test("a selection from a code block's opening fence covers just that line's text
   const fence = page.locator(".cm-line", { hasText: "```python" });
   await expect(page.locator(".cm-code-selection").first()).toBeVisible();
   const [line, marks] = [(await fence.boundingBox())!, await page.locator(".cm-code-selection").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()))];
-  // One box on the fence's row, its height (below the block's top padding),
+  // One box on the fence's row, its height (inside the line's padding),
   // as far as `python` (and the break) goes.
-  const pad = await fence.evaluate((l) => parseFloat(getComputedStyle(l).paddingTop));
+  const [pad, gap] = await fence.evaluate((l) => [parseFloat(getComputedStyle(l).paddingTop), parseFloat(getComputedStyle(l).paddingBottom)]);
   const onFence = marks.filter((m) => m.bottom > line.y + 1 && m.top < line.y + line.height - 1);
   expect(onFence).toHaveLength(1);
   expect(onFence[0].width).toBeLessThan(line.width / 2);
   expect(Math.abs(onFence[0].top - (line.y + pad))).toBeLessThan(2);
-  expect(Math.abs(onFence[0].bottom - (line.y + line.height))).toBeLessThan(2);
+  expect(Math.abs(onFence[0].bottom - (line.y + line.height - gap))).toBeLessThan(2);
 });
 
 test("dragging over a line that begins with bold selects all of it, its ** included", async ({ page }) => {
@@ -246,4 +246,26 @@ test("a drag from a quote's left edge selects it", async ({ page }) => {
   await page.mouse.move(box.x + 400, box.y + 12, { steps: 4 });
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => String(getSelection()))).toContain("Quoted words here");
+});
+
+test("the highlight covers the text from its left edge, whatever line comes first", async ({ page }) => {
+  await openDemo(page);
+  const firsts = { Properties: "---\ntitle: x\n---", Quote: "> quoted", Code: "```js\nlet a = 1\n```", Callout: "> [!note] Title\n> body" };
+  for (const [name, first] of Object.entries(firsts)) {
+    await page.evaluate(([path, text]) => window.__orchidMock!.createNote(path, text), [`${name} first.md`, `${first}\n\nMiddle line\n\nLast line`]);
+    await openNote(page, `${name} first`);
+    await page.locator(".cm-line", { hasText: "Last line" }).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    // How far the lowest highlight starts from the left of the text, and the widest ends from the right.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const content = document.querySelector(".cm-content")!.getBoundingClientRect();
+          const rects = [...document.querySelectorAll(".cm-selectionBackground")].map((e) => e.getBoundingClientRect());
+          if (!rects.length) return null;
+          const last = rects.reduce((a, b) => (b.bottom > a.bottom ? b : a));
+          return [Math.round(last.left - content.left), Math.round(content.right - Math.max(...rects.map((r) => r.right)))];
+        }), name)
+      .toEqual([6, 2]);
+  }
 });

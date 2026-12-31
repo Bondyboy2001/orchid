@@ -36,7 +36,7 @@ type CachedInkMask = {
   canvasHeight: number;
   /** Increases on every rebuild for the same canvas. */
   revision: number;
-  /** True while the canvas still looks unfinished and the mask may be rebuilt. */
+  /** True while the canvas still looks unfinished and the mask is rebuilt. */
   provisional: boolean;
   /** Builds so far for this exact canvas size and layout. */
   attempts: number;
@@ -50,26 +50,24 @@ type CachedInkMask = {
 const maskCache = new WeakMap<HTMLCanvasElement, CachedInkMask>();
 
 /**
- * Rebuild schedule for a canvas that looks unfinished: 120 ms, 240 ms, ... capped at 2 s.
- * The last attempt settles whatever it finds, so text that never shows ink (invisible OCR
- * layers, white on white) costs a handful of rebuilds and then nothing.
+ * A canvas that looks unfinished is read again after 120 ms, 240 ms, 480 ms and so on. A page is found painted at most
+ * about as long after it as the painting took, and text that never shows ink (invisible OCR layers, white on white)
+ * costs 16 rebuilds in the first hour and then next to nothing.
  */
-const MAX_BUILD_ATTEMPTS = 8;
 const FIRST_RETRY_MS = 120;
-const MAX_RETRY_MS = 2000;
 
 const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /**
- * Revision and completeness of the cached mask for `canvas` (revision 0 when none exists).
- * Include `revision` in any cache key derived from the mask.
+ * Revision of the cached mask for `canvas` (0 when none exists), and the time when an unfinished one is due to be read
+ * again (`Infinity` for a finished one). Include `revision` in any cache key derived from the mask.
  */
 export function inkMaskState(canvas: HTMLCanvasElement | null | undefined): {
   revision: number;
-  provisional: boolean;
+  retryAt: number;
 } {
   const existing = canvas ? maskCache.get(canvas) : undefined;
-  return { revision: existing?.revision ?? 0, provisional: existing?.provisional ?? false };
+  return { revision: existing?.revision ?? 0, retryAt: existing?.provisional ? existing.retryAt : Infinity };
 }
 
 /** Per-channel contrast from white that counts as ink; scaled down for darker or tinted paper. */
@@ -79,54 +77,29 @@ const NEUTRAL_CHROMA = 45;
 /** Squared cosine between a pixel's and a text colour's offset from paper (cos 0.97). */
 const COLOR_MATCH_COS2 = 0.97 * 0.97;
 const MAX_LEARNED_COLORS = 14;
-
-/** True on little-endian hosts (every x86_64 and ARM64 consumer CPU), where RGBA packs as 0xAABBGGRR. */
-const IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+/** A bracket needs no more detail than a page has at about 150 %, whatever the zoom is. */
+const MAX_MASK_PIXELS = 1_000_000;
 
 /** Most common colour on the page, or white when no single colour dominates. */
-function estimatePaper(data: Uint8ClampedArray, words?: Uint32Array): [number, number, number] {
+function estimatePaper(data: Uint8ClampedArray): [number, number, number] {
   const counts = new Uint32Array(4096);
   const sums = new Float64Array(4096 * 3);
+  // Uneven steps of 1 to 32 pixels: even ones can land on every line of a grid.
+  const isLarge = data.length > 400_000;
   let total = 0;
-  if (IS_LE && words) {
-    // A prime stride samples every column instead of locking onto a few of them.
-    const wordStride = words.length > 100_000 ? 7 : 1;
-    let white = 0;
-    for (let p = 0; p < words.length; p += wordStride) {
-      const w = words[p];
-      // Unpainted canvas (alpha < 40) shows white paper; exact white skips float math.
-      if (w === 0xffffffff || (w >>> 24) < 40) {
-        white++;
-      } else {
-        const r = w & 255;
-        const g = (w >>> 8) & 255;
-        const b = (w >>> 16) & 255;
-        const bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-        counts[bin]++;
-        sums[bin * 3] += r;
-        sums[bin * 3 + 1] += g;
-        sums[bin * 3 + 2] += b;
-      }
-      total++;
-    }
-    counts[4095] += white;
-    sums[4095 * 3] += white * 255;
-    sums[4095 * 3 + 1] += white * 255;
-    sums[4095 * 3 + 2] += white * 255;
-  } else {
-    const stride = data.length > 400_000 ? 28 : 4;
-    for (let i = 0; i < data.length; i += stride) {
-      const clear = data[i + 3] < 40;
-      const r = clear ? 255 : data[i];
-      const g = clear ? 255 : data[i + 1];
-      const b = clear ? 255 : data[i + 2];
-      const bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-      counts[bin]++;
-      sums[bin * 3] += r;
-      sums[bin * 3 + 1] += g;
-      sums[bin * 3 + 2] += b;
-      total++;
-    }
+  for (let i = 0, step = 0; i < data.length; i += isLarge ? 4 * (step + 1) : 4) {
+    step = (step * 5 + 3) & 31;
+    // Unpainted canvas is transparent and shows the white page behind it.
+    const clear = data[i + 3] < 40;
+    const r = clear ? 255 : data[i];
+    const g = clear ? 255 : data[i + 1];
+    const b = clear ? 255 : data[i + 2];
+    const bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    counts[bin]++;
+    sums[bin * 3] += r;
+    sums[bin * 3 + 1] += g;
+    sums[bin * 3 + 2] += b;
+    total++;
   }
   let best = 4095;
   for (let bin = 0; bin < 4096; bin++) if (counts[bin] > counts[best]) best = bin;
@@ -155,7 +128,7 @@ function looksUnfinished(boxes: readonly InkTextBox[], inked: Uint8Array): boole
 }
 
 /**
- * Classify an RGBA page image into a text-erased ink mask. Pure: no canvas or DOM.
+ * Classify an RGBA page image into a text-erased ink mask. No canvas or DOM, but the text is erased in `data` itself.
  *
  * Paper is read from the page, and each text run teaches the mask its own ink colour, so
  * brackets in dark-themed PDFs and coloured equations are found. Coloured rules and callout
@@ -169,11 +142,7 @@ function classifyInkPixels(
 ): InkClassification {
   const fromWasm = classifyInkPixelsWasm(data, width, height, boxes);
   if (fromWasm) return fromWasm;
-  // Whole pixels as single integers: neighbours are usually identical, so the loops below
-  // reuse the previous answer instead of recomputing it.
-  const aligned = data.byteOffset % 4 === 0 ? data : data.slice();
-  const words = new Uint32Array(aligned.buffer, aligned.byteOffset, width * height);
-  const paper = estimatePaper(aligned, words);
+  const paper = estimatePaper(data);
   const [pr, pg, pb] = paper;
   const lightPaper = pr * 0.299 + pg * 0.587 + pb * 0.114 >= 128;
   // On white paper this is exactly "every channel below 190".
@@ -209,22 +178,11 @@ function classifyInkPixels(
     return dr > dg ? (dr > db ? dr : db) : dg > db ? dg : db;
   };
 
-  // Fast-path exact pure-white paper (0xFFFFFFFF on little-endian RGBA), the overwhelming common case.
-  const isWhitePaper = IS_LE && pr === 255 && pg === 255 && pb === 255;
-  const whiteWord = isWhitePaper ? 0xffffffff : -1;
-  // Exact integer thresholds matching floating-point comparisons `c < limit` / `c > limit`.
-  const lrInt = Math.ceil(lr);
-  const lgInt = Math.ceil(lg);
-  const lbInt = Math.ceil(lb);
-  const lrHi = Math.floor(lr);
-  const lgHi = Math.floor(lg);
-  const lbHi = Math.floor(lb);
-  const isNeutralInkFast = (r: number, g: number, b: number): boolean => {
-    if (lightPaper ? !(r < lrInt && g < lgInt && b < lbInt) : !(r > lrHi && g > lgHi && b > lbHi)) return false;
-    const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
-    const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-    return maxC - minC < NEUTRAL_CHROMA;
-  };
+  // Whole pixels as single integers: neighbours are usually identical, so the loops below
+  // reuse the previous answer instead of recomputing it.
+  const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
+  /** No pixel stands out from the paper more than this. */
+  const mostContrast = Math.max(pr, pg, pb, 255 - pr, 255 - pg, 255 - pb);
 
   const boxLabels = new Uint8Array(boxes.length);
   const inked = new Uint8Array(boxes.length);
@@ -232,28 +190,26 @@ function classifyInkPixels(
   for (let bi = 0; bi < boxes.length; bi++) {
     const box = boxes[bi];
     if (!box.sample) continue;
-    const x0 = box.x0 > 0 ? box.x0 : 0;
-    const x1 = box.x1 < width - 1 ? box.x1 : width - 1;
-    const y0 = box.y0 > 0 ? box.y0 : 0;
-    const y1 = box.y1 < height - 1 ? box.y1 : height - 1;
+    const x0 = Math.max(0, box.x0);
+    const x1 = Math.min(width - 1, box.x1);
+    const y0 = Math.max(0, box.y0);
+    const y1 = Math.min(height - 1, box.y1);
     let peak = 0;
     let peakAt = 0;
     let covered = 0;
-    let lastWord = whiteWord;
+    let lastWord = -1;
     let lastContrast = 0;
-    for (let y = y0; y <= y1; y++) {
+    // The strongest pixel is a glyph core, so a neutral one settles the common case. Nothing is stronger than black on white.
+    let neutral = false;
+    for (let y = y0; y <= y1 && !(neutral && peak === mostContrast); y++) {
       for (let p = y * width + x0, end = y * width + x1; p <= end; p++) {
-        const w = words[p];
-        if (w !== lastWord) {
-          lastWord = w;
-          if (w === whiteWord) {
-            lastContrast = 0;
-            continue;
-          }
+        if (words[p] !== lastWord) {
+          lastWord = words[p];
           lastContrast = contrastAt(p * 4);
           if (lastContrast > peak) {
             peak = lastContrast;
             peakAt = p * 4;
+            neutral = isNeutralInk(data[peakAt], data[peakAt + 1], data[peakAt + 2]);
           }
         }
         if (lastContrast >= 32) covered++;
@@ -261,22 +217,17 @@ function classifyInkPixels(
     }
     if (covered) inked[bi] = 1;
     // Mostly filled boxes are text on a coloured panel: the fill is not an ink colour.
-    if (peak < INK_CONTRAST || covered > (x1 - x0 + 1) * (y1 - y0 + 1) * 0.65) continue;
-
-    // The strongest pixel is a glyph core, so a neutral one settles the common case.
-    if (isNeutralInkFast(data[peakAt], data[peakAt + 1], data[peakAt + 2])) continue;
+    if (neutral || peak < INK_CONTRAST || covered > (x1 - x0 + 1) * (y1 - y0 + 1) * 0.65) continue;
 
     // Averaging the glyph cores cancels the red/blue fringes of subpixel antialiasing.
     let sr = 0;
     let sg = 0;
     let sb = 0;
     let n = 0;
-    const coreMin = peak * 0.7;
     for (let y = y0; y <= y1; y++) {
-      for (let p = y * width + x0, end = y * width + x1; p <= end; p++) {
-        if (words[p] === whiteWord) continue;
-        const i = p * 4;
-        if (contrastAt(i) < coreMin) continue;
+      for (let x = x0; x <= x1; x++) {
+        const i = (y * width + x) * 4;
+        if (contrastAt(i) < peak * 0.7) continue;
         sr += data[i];
         sg += data[i + 1];
         sb += data[i + 2];
@@ -290,6 +241,8 @@ function classifyInkPixels(
     const vr = r - pr;
     const vg = g - pg;
     const vb = b - pb;
+    // Two colours can cancel out to that of the paper
+    if (Math.hypot(vr, vg, vb) < 1e-3) continue;
     let label = matchColor(vr, vg, vb);
     if (!label && dirs.length < MAX_LEARNED_COLORS) {
       const len = Math.hypot(vr, vg, vb);
@@ -299,47 +252,32 @@ function classifyInkPixels(
     boxLabels[bi] = label;
   }
 
-  const bits = new Uint8Array(width * height);
-  const hasDirs = dirs.length > 0;
-  let lastWord = whiteWord;
-  let label = 0;
-  const totalPixels = bits.length;
-  for (let p = 0; p < totalPixels; p++) {
-    const w = words[p];
-    if (w !== lastWord) {
-      lastWord = w;
-      if (w === whiteWord) {
-        label = 0;
-        continue;
-      }
-      const i = p * 4;
-      if (data[i + 3] < 40) {
-        label = 0;
-      } else {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        if (isNeutralInkFast(r, g, b)) label = 1;
-        else if (hasDirs && contrastAt(i) >= INK_CONTRAST) label = matchColor(r - pr, g - pg, b - pb);
-        else label = 0;
-      }
-    }
-    if (label) bits[p] = label;
-  }
-
-  // Erase every text box (padded by 1px) so only vector graphics remain.
+  // Erase every text box (padded by 1px) so only vector graphics remain. What is left is nearly all paper.
   for (const box of boxes) {
     const x0 = Math.max(0, box.x0 - 1);
     const x1 = Math.min(width - 1, box.x1 + 1);
     const y1 = Math.min(height - 1, box.y1 + 1);
     if (x1 < x0) continue;
-    for (let y = Math.max(0, box.y0 - 1); y <= y1; y++) bits.fill(0, y * width + x0, y * width + x1 + 1);
+    for (let y = Math.max(0, box.y0 - 1); y <= y1; y++) words.fill(0, y * width + x0, y * width + x1 + 1);
+  }
+
+  const bits = new Uint8Array(width * height);
+  for (let p = 0, end = 0; p < bits.length; p = end) {
+    const word = words[p];
+    while (++end < bits.length && words[end] === word);
+    const i = p * 4;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    if (data[i + 3] < 40) continue;
+    if (isNeutralInk(r, g, b)) bits.fill(1, p, end);
+    else if (dirs.length && contrastAt(i) >= INK_CONTRAST) bits.fill(matchColor(r - pr, g - pg, b - pb), p, end);
   }
 
   return { bits, paper, boxLabels, unfinished: looksUnfinished(boxes, inked) };
 }
 
-/** Read the canvas once at CSS-pixel resolution; null when it cannot be read. */
+/** Read the canvas once, scaled to the given size; null when it cannot be read. */
 function readCanvasPixels(canvas: HTMLCanvasElement, w: number, h: number): Uint8ClampedArray | null {
   try {
     let offCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
@@ -362,21 +300,22 @@ function readCanvasPixels(canvas: HTMLCanvasElement, w: number, h: number): Uint
 /**
  * Build (or retrieve) the cached vector-only ink mask for `canvas`.
  *
- * The canvas is copied and read back once per canvas size and layout, so dragging does no
+ * The canvas is copied and read back once per canvas size and layout, at CSS-pixel resolution or less, so dragging does no
  * GPU readbacks. All text-run boxes are erased up front, which leaves only vector graphics
  * (stretched `( )`, `[ ]`, `{ }`, `√`, fraction bars) and means a highlight can never grow
  * over unselected glyphs.
  *
  * PDF.js finishes the text layer before the canvas, so an early call can see a half-painted
- * page. Such a mask is provisional and is rebuilt on later calls, on a bounded schedule.
+ * page. Such a mask is provisional and is rebuilt on later calls, less and less often.
  */
 export function getVectorInkMask(
   canvas: HTMLCanvasElement,
   pageSize: { width: number; height: number },
   layout: PageLayout,
 ): CachedInkMask | null {
-  const w = Math.max(1, Math.round(pageSize.width));
-  const h = Math.max(1, Math.round(pageSize.height));
+  const scale = Math.min(1, Math.sqrt(MAX_MASK_PIXELS / (pageSize.width * pageSize.height)));
+  const w = Math.max(1, Math.round(pageSize.width * scale));
+  const h = Math.max(1, Math.round(pageSize.height * scale));
   if (!(canvas.width > 0 && canvas.height > 0 && w > 2 && h > 2)) return null;
 
   const cached = maskCache.get(canvas);
@@ -392,8 +331,9 @@ export function getVectorInkMask(
       : null;
   if (existing && (!existing.provisional || now() < existing.retryAt)) return existing;
 
-  const data = readCanvasPixels(canvas, w, h);
-  if (!data) return existing;
+  // A canvas that can't be read, such as one with an image from elsewhere, counts as empty.
+  // Then it is tried again a few times like one that isn't painted yet, and not on every move of the pointer.
+  const data = readCanvasPixels(canvas, w, h) ?? new Uint8ClampedArray(w * h * 4);
 
   const boxes =
     existing?.boxes ??
@@ -418,9 +358,9 @@ export function getVectorInkMask(
     canvasWidth: canvas.width,
     canvasHeight: canvas.height,
     revision: (cached?.revision ?? 0) + 1,
-    provisional: unfinished && attempts < MAX_BUILD_ATTEMPTS,
+    provisional: unfinished,
     attempts,
-    retryAt: now() + Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** (attempts - 1)),
+    retryAt: now() + FIRST_RETRY_MS * 2 ** (attempts - 1),
     bits,
     boxes,
     boxLabels,
@@ -444,7 +384,9 @@ export function expandRectsToVectorInk(
   layout: PageLayout,
   unselectedObstacles: readonly NormalizedRect[] = [],
 ): NormalizedRect[] {
-  if (!rects.length || !canvas) return rects as NormalizedRect[];
+  // On a page lying on its side the brackets are above and below, and what is beside a line is a fraction bar.
+  // A selection in thousands of pieces is a drawing.
+  if (!rects.length || rects.length > 2000 || !canvas || layout.mainRotation % 180 !== 0) return rects as NormalizedRect[];
 
   const mask = getVectorInkMask(canvas, pageSize, layout);
   if (!mask) return rects as NormalizedRect[];

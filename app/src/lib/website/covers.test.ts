@@ -76,13 +76,11 @@ const overlays: Overlay[] = [
   { kind: "new-source", folder: "" },
   { kind: "open-web-viewer" },
   { kind: "new-language", folder: "" }, { kind: "new-web-link", folder: "" },
-  { kind: "folder-environment", folder: "" },
   { kind: "notebook-language", folder: "" },
   { kind: "settings" },
   { kind: "icons", path: "a.md" },
   { kind: "history", path: "a.md" },
   { kind: "trash" },
-  { kind: "textbook-review" },
   { kind: "broken-links", links: [] },
 ];
 

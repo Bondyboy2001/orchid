@@ -188,12 +188,15 @@ fn estimate_paper(words: &[u32], counts: &mut [u32; 4096], sums: &mut [f64; 4096
     counts.fill(0);
     sums.fill(0.0);
 
-    let stride = if words.len() > 100_000 { 7 } else { 1 };
+    // Uneven steps of 1 to 32 pixels: even ones can land on every line of a grid.
+    let large = words.len() > 100_000;
+    let mut step = 0usize;
     let mut white: u32 = 0;
     let mut total: u32 = 0;
     let mut p = 0;
     let len = words.len();
     while p < len {
+        step = (step * 5 + 3) & 31;
         let w = unsafe { *words.get_unchecked(p) };
         if w == WHITE_WORD || (w >> 24) < 40 {
             white += 1;
@@ -208,7 +211,7 @@ fn estimate_paper(words: &[u32], counts: &mut [u32; 4096], sums: &mut [f64; 4096
             sums[bin * 3 + 2] += b as f64;
         }
         total += 1;
-        p += stride;
+        p += if large { step + 1 } else { 1 };
     }
     counts[4095] += white;
     let wf = (white as f64) * 255.0;
@@ -369,6 +372,10 @@ pub extern "C" fn classify_ink(width: u32, height: u32, box_count: u32) -> u32 {
         let vr = r - pr;
         let vg = g - pg;
         let vb = b - pb;
+        // Two colours can cancel out to that of the paper
+        if (vr * vr + vg * vg + vb * vb).sqrt() < 1e-3 {
+            continue;
+        }
         let mut label = match_color(&dirs_buf[..dirs_len], vr, vg, vb);
         if label == 0 && dirs_len < MAX_LEARNED_COLORS {
             let len = (vr * vr + vg * vg + vb * vb).sqrt();

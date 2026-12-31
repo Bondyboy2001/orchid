@@ -17,7 +17,7 @@
   import RenderedMedia from "./RenderedMedia.svelte";
   import { OUTPUT_LIMIT } from "../notebook/run";
   import { canCopyOutput, hasFailed, outputHead, trimmedPlain } from "../state/cellOutputView";
-  import { svgFails } from "../renderError";
+  import { svgError } from "../renderError";
   import { markFrames } from "../notebook/traceback";
 
   let { cell, hold = 0, onClear, onStop, onAnswer, mediaUrl, onAsk, onLink, onLine }: {
@@ -161,7 +161,7 @@
         {#if o.type === "stream"}
           {@const view = cell.stream(i)}
           {#if view.pages.length || view.tail.length}
-            <pre>{#each view.pages as page, p (p)}{@render spans(page)}{/each}{@render spans(view.tail)}</pre>
+            <pre>{#each view.pages as page, p (p)}<span class="output-page">{@render spans(page)}</span>{/each}{@render spans(view.tail)}</pre>
           {/if}
         {:else if o.type === "value"}
           <pre class="value">{#if o.parts}{@render spans(o.parts)}{:else}{@render coloured(o.text)}{/if}</pre>
@@ -170,9 +170,9 @@
             {@const CellMarkup = cellMarkup.value}
             <CellMarkup mime={o.mime} text={o.text} {onLink} />
           {/if}
-        {:else if o.type === "image" && o.mime === "image/svg+xml" && svgFails(o.data)}
+        {:else if o.type === "image" && o.mime === "image/svg+xml" && svgError(o.data)}
           <!-- An SVG that can't show: its source, marked Error. -->
-          <div class="svg-error"><span class="render-error">Error</span><pre>{o.data}</pre></div>
+          <div class="svg-error"><span class="render-error">{svgError(o.data)}</span><pre>{o.data}</pre></div>
         {:else if o.type === "image"}
           <img src={src(o.mime, o.data)} alt="Cell output" loading="lazy" decoding="async" />
         {:else if o.type === "media"}
@@ -223,7 +223,7 @@
       /* The block's buttons' gap and inset, so the icons line up under them. */
       gap: 4px;
       padding: 8px 6px 2px 10px;
-      font: calc(12px * var(--ui-scale)) var(--font-ui);
+      font: calc(var(--type-sm) * var(--ui-scale)) var(--font-ui);
       color: var(--fg-muted);
     }
     /* A head with no output under it keeps as much room below as above. */
@@ -246,13 +246,16 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    /* Laid out by itself: a line printed doesn't lay out those before again. */
+    .cell-output .output-page { display: block; }
     .cell-output .stderr { background: color-mix(in srgb, var(--danger) 7%, transparent); }
-    .cell-output .note { font: calc(12px * var(--ui-scale)) var(--font-ui); color: var(--fg-muted); }
+    .cell-output .note { font: calc(var(--type-sm) * var(--ui-scale)) var(--font-ui); color: var(--fg-muted); }
     .cell-output .error-note { color: var(--danger); }
     .cell-output .ansi-red { color: var(--danger); }
-    .cell-output .ansi-green { color: var(--code-string); }
-    .cell-output .ansi-yellow, .cell-output .ansi-magenta { color: var(--code-number); }
-    .cell-output .ansi-blue, .cell-output .ansi-cyan { color: var(--code-function); }
+    .cell-output .ansi-green { color: var(--success); }
+    .cell-output .ansi-yellow { color: var(--warn); }
+    .cell-output .ansi-magenta { color: var(--code-number); }
+    .cell-output .ansi-blue, .cell-output .ansi-cyan { color: var(--code-type); }
     .cell-output .ansi-bold { font-weight: 700; }
   }
   .cell-output-hold {

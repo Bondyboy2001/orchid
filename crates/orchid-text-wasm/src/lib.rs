@@ -10,7 +10,6 @@ mod citations;
 mod code_outline;
 mod completion;
 mod footnotes;
-pub mod format;
 #[allow(dead_code)]
 #[path = "../../orchid-core/src/parse/frontmatter.rs"]
 mod frontmatter;
@@ -19,7 +18,6 @@ mod grid;
 mod headings;
 #[path = "../../orchid-core/src/js_space.rs"]
 mod js_space;
-pub mod lint;
 mod navigation;
 mod numbering;
 pub mod outline;
@@ -92,67 +90,6 @@ pub extern "C" fn outline_markdown_wasm(len: usize) -> usize {
                 ou.push(h.line);
                 ou.push(start);
                 ou.push(tlen);
-            }
-            ou.len()
-        })
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn note_changes_wasm(len: usize) -> usize {
-    let Some(changes) = with_input(len, |text| {
-        (!lint::reads_differently(text)).then(|| format::note_changes(text))
-    }) else {
-        return usize::MAX;
-    };
-    OUTPUT_BYTES.with(|bytes_cell| {
-        OUTPUT_U32.with(|u32_cell| {
-            let mut ob = bytes_cell.borrow_mut();
-            let mut ou = u32_cell.borrow_mut();
-            ob.clear();
-            ou.clear();
-            ou.reserve(changes.len() * 4);
-            for c in changes {
-                let start = ob.len() as u32;
-                ob.extend_from_slice(c.insert.as_bytes());
-                let ilen = (ob.len() as u32) - start;
-                ou.push(c.from as u32);
-                ou.push(c.to as u32);
-                ou.push(start);
-                ou.push(ilen);
-            }
-            ou.len()
-        })
-    })
-}
-
-/// Runs `typedBulletChanges`, `wideBulletChanges`, `inlineCodeChanges`, and `noteChanges`.
-/// Returns `usize::MAX` for a note to be left to the JS passes (`lint_body_passes`).
-/// Otherwise writes `[pass0_u16_len, pass0_change_count, from, to, start, len, ...]` to `OUTPUT_U32`
-/// and returns the number of `u32` words written (`0` means already tidy).
-#[unsafe(no_mangle)]
-pub extern "C" fn lint_passes_wasm(len: usize) -> usize {
-    let Some(passes) = with_input(len, lint::lint_body_passes) else {
-        return usize::MAX;
-    };
-    OUTPUT_BYTES.with(|bytes_cell| {
-        OUTPUT_U32.with(|u32_cell| {
-            let mut ob = bytes_cell.borrow_mut();
-            let mut ou = u32_cell.borrow_mut();
-            ob.clear();
-            ou.clear();
-            for p in passes {
-                ou.push(p.length as u32);
-                ou.push(p.changes.len() as u32);
-                for c in p.changes {
-                    let start = ob.len() as u32;
-                    ob.extend_from_slice(c.insert.as_bytes());
-                    let ilen = (ob.len() as u32) - start;
-                    ou.push(c.from as u32);
-                    ou.push(c.to as u32);
-                    ou.push(start);
-                    ou.push(ilen);
-                }
             }
             ou.len()
         })

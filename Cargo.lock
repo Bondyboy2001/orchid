@@ -1430,7 +1430,6 @@ dependencies = [
  "cssparser",
  "foldhash 0.2.0",
  "html5ever",
- "memchr",
  "precomputed-hash",
  "selectors",
  "tendril",
@@ -4364,34 +4363,27 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "crossbeam-channel",
- "dom_query",
  "fastrand",
- "fdeflate",
  "gtk",
- "hayro-interpret 0.9.0",
  "libc",
  "objc2",
  "objc2-web-kit",
  "orchid-api",
  "orchid-cells",
  "orchid-core",
+ "orchid-pdf",
  "orchid-run",
  "orchid-sites",
  "orchid-tables",
  "orchid-typeset",
  "parking_lot 0.13.0",
  "percent-encoding",
- "png",
  "portable-pty",
- "pulldown-cmark",
- "regex",
  "reqwest",
- "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
- "similar 3.3.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
@@ -4401,12 +4393,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
- "toml 1.2.3+spec-1.1.0",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-java",
  "ts-rs",
- "unicode-normalization",
  "url",
  "walkdir",
  "webkit2gtk",
@@ -4498,6 +4485,21 @@ name = "orchid-paste-wasm"
 version = "0.1.0"
 dependencies = [
  "orchid-sites",
+]
+
+[[package]]
+name = "orchid-pdf"
+version = "0.1.0"
+dependencies = [
+ "fdeflate",
+ "hayro-interpret 0.9.0",
+ "libc",
+ "objc2",
+ "parking_lot 0.13.0",
+ "png",
+ "serde",
+ "tempfile",
+ "ts-rs",
 ]
 
 [[package]]
@@ -7455,16 +7457,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter-bash"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
 name = "tree-sitter-c"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7489,16 +7481,6 @@ name = "tree-sitter-go"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-java"
-version = "0.23.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0aa6cbcdc8c679b214e616fd3300da67da0e492e066df01bcf5a5921a71e90d6"
 dependencies = [
  "cc",
  "tree-sitter-language",

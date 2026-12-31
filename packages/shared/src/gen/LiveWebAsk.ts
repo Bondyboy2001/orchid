@@ -2,6 +2,7 @@
 
 /**
  * A page's `alert` or `confirm`, waiting for `website_live_answer`.
+ * Elsewhere WebKit asks them itself.
  */
 export type LiveWebAsk = { id: string, question: number, url: string, text: string, 
 /**

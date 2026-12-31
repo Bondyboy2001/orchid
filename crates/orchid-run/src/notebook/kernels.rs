@@ -320,18 +320,4 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].spec.argv[0], now.to_str().unwrap());
     }
-
-    #[test]
-    fn data_dirs_include_homebrew() {
-        assert!(data_dirs().contains(&PathBuf::from("/opt/homebrew/share/jupyter")));
-    }
-
-    #[test]
-    fn hints_name_the_install_command() {
-        assert!(install_hint("julia").unwrap().contains("IJulia"));
-        assert!(install_hint("r").unwrap().contains("IRkernel"));
-        assert!(install_hint("ts").is_none());
-        assert!(install_hint("typescript").unwrap().contains("deno jupyter"));
-        assert!(install_hint("lua").is_none());
-    }
 }
